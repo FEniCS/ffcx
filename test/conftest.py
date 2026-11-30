@@ -12,7 +12,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True, scope="session")
-def add_cwd_to_syspath():
+def add_cwd_to_syspath() -> None:
     """Ensure the current working directory is in sys.path.
 
     CFFI compiles files into CWD by default. Without this,
@@ -26,7 +26,7 @@ def add_cwd_to_syspath():
 
 
 @pytest.fixture(scope="module")
-def compile_args():
+def compile_args() -> list[str]:
     """Compiler arguments."""
     if sys.platform.startswith("win32"):
         return ["-Od"]
