@@ -34,7 +34,7 @@ ENTITY_ORIENTATION_VARIANTS = {
 }
 
 
-def reference_vertex_permutations(entity_celltype):
+def reference_vertex_permutations(entity_celltype: basix.CellType) -> list[list[int]]:
     """Return the reference-vertex permutation induced by each orientation variant.
 
     One entry per variant of `ENTITY_ORIENTATION_VARIANTS`, each a list

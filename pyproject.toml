@@ -93,6 +93,14 @@ module = ["ffcx.ir.*", "ffcx.codegeneration.*"]
 check_untyped_defs = false
 disallow_untyped_defs = false
 
+# Test helpers are gradually being brought under mypy. Only the fully
+# annotated helper modules are listed here; as more of test/ is annotated
+# the modules can be moved into the strict default (see issue #802).
+[[tool.mypy.overrides]]
+module = ["conftest", "utils"]
+disallow_untyped_defs = true
+disallow_any_unimported = false
+
 [tool.ruff]
 line-length = 100
 indent-width = 4
