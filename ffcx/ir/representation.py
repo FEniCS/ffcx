@@ -1,5 +1,6 @@
 # Copyright (C) 2009-2026 Anders Logg, Martin Sandve Alnæs, Marie E. Rognes,
-# Kristian B. Oelgaard, Matthew W. Scroggs, Chris Richardson, and others
+#   Kristian B. Oelgaard, Matthew W. Scroggs, Chris Richardson, Jørgen S. Dokken,
+#   Paul T. Kühner, and others
 #
 # This file is part of FFCx. (https://www.fenicsproject.org)
 #
@@ -29,6 +30,7 @@ if typing.TYPE_CHECKING:
 import warnings
 
 import basix
+import basix.ufl
 import numpy as np
 import numpy.typing as npt
 import ufl.algorithms
@@ -36,8 +38,18 @@ from ufl.classes import Integral
 from ufl.sorting import sorted_expr_sum
 
 from ffcx import naming
-from ffcx.analysis import UFLData
+from ffcx.analysis import (
+    ProxyCoefficient,
+    UFLData,
+    integral_sub_kernel_targets,
+    required_coefficients,
+    required_constants,
+    sub_kernel_coefficients,
+    sub_kernel_constants,
+    sub_kernel_targets,
+)
 from ffcx.definitions import entity_types, supported_integral_types
+from ffcx.ir.elementtables import interpolated_elements
 from ffcx.ir.integral import CommonExpressionIR, TensorPart, compute_integral_ir
 from ffcx.ir.representationutils import (
     QuadratureRule,
@@ -100,6 +112,30 @@ class QuadratureIR(typing.NamedTuple):
     weights: npt.NDArray[np.float64]
 
 
+class SubKernelIR(typing.NamedTuple):
+    """Intermediate representation of a call to a sub-kernel.
+
+    The kernel is passed the coefficients and constants it reads packed into
+    contiguous arrays. The sub-kernel of an interpolation evaluates the
+    interpolated expression at the interpolation points of the target element,
+    and writes ``[point][component][dof]...``, with one dof axis for each
+    argument the expression is linear in.
+    """
+
+    #: What the sub-kernel builds: the degrees of freedom of a proxy
+    #: coefficient, or the table of an interpolation built for each cell
+    target: ProxyCoefficient | ufl.Interpolate
+    #: Name of the sub-kernel, which each backend names its function from
+    name: str
+    #: The coefficients the kernel reads, in the order it reads them
+    coefficients: list[ufl.Coefficient]
+    #: The constants the kernel reads, in the order it reads them
+    constants: list[ufl.Constant]
+    #: Shape of the values the kernel writes: the number of points, the
+    #: reference value size and the number of dofs of each argument
+    shape: tuple[int, ...]
+
+
 class IntegralIR(typing.NamedTuple):
     """Intermediate representation of an integral."""
 
@@ -107,6 +143,9 @@ class IntegralIR(typing.NamedTuple):
     rank: int
     enabled_coefficients: list[bool]
     part: TensorPart
+    #: The sub-kernels the kernel calls, for its proxy coefficients and the
+    #: tables it builds for each cell
+    sub_kernels: list[SubKernelIR]
     kernel_name: str | None
     kernel_name_is_explicit: bool
 
@@ -119,6 +158,12 @@ class ExpressionIR(typing.NamedTuple):
     coefficient_names: list[str]
     constant_names: list[str]
     name_from_uflfile: str
+    #: The sub-kernels the kernel calls, see `IntegralIR`
+    sub_kernels: list[SubKernelIR]
+    #: Whether it evaluates an interpolation for the kernels that hold it,
+    #: rather than being an expression asked for. Such a kernel is internal to
+    #: the generated code, and not exported as an expression.
+    is_sub_kernel: bool
 
 
 class DataIR(typing.NamedTuple):
@@ -267,12 +312,25 @@ def compute_ir(
                 prefix,
             )
 
+    # The sub-kernels of the proxy coefficients are named apart from the
+    # expressions that were asked for, which they could otherwise share a
+    # signature with while being compiled differently. Interpolations that
+    # differ only in their coefficients share a kernel.
+    kernel_indices = set(analysis.sub_kernels.values())
+    expression_names = [
+        naming.expression_name(
+            (org_expr, points), f"{prefix}_sub_kernel" if i in kernel_indices else prefix
+        )
+        for i, (_, points, org_expr) in enumerate(analysis.expressions)
+    ]
+    sub_kernel_names = {target: expression_names[i] for target, i in analysis.sub_kernels.items()}
     irs = [
         _compute_integral_ir(
             fd,
             i,
             analysis.element_numbers.keys(),
             integral_names,
+            sub_kernel_names,
             object_names,
             prefix,
             options,
@@ -314,20 +372,27 @@ def compute_ir(
         )
         for (i, fd) in enumerate(analysis.form_data)
     ]
-
-    ir_expressions = [
-        _compute_expression_ir(
-            expr,
-            i,
-            prefix,
-            analysis,
-            options,
-            visualise,
-            object_names,
+    ir_expressions = []
+    generated: set[str] = set()
+    for i, expr in enumerate(analysis.expressions):
+        if expression_names[i] in generated:
+            # Generated once, before any kernel that calls it
+            continue
+        generated.add(expression_names[i])
+        ir_expressions.append(
+            _compute_expression_ir(
+                expr,
+                i,
+                expression_names[i],
+                i in kernel_indices,
+                prefix,
+                analysis,
+                options,
+                visualise,
+                object_names,
+                sub_kernel_names,
+            )
         )
-        for i, expr in enumerate(analysis.expressions)
-    ]
-
     return DataIR(
         integrals=ir_integrals,
         forms=ir_forms,
@@ -340,6 +405,7 @@ def _compute_integral_ir(
     form_index: int,
     unique_elements: typing.Iterable[basix.ufl._ElementBase],
     integral_names: dict[tuple[int, int], str],
+    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
     object_names: dict[int, str],
     prefix: str,
     options,
@@ -352,6 +418,8 @@ def _compute_integral_ir(
         form_index: Index of form in the sequence of forms.
         unique_elements: Set of unique elements in the form.
         integral_names: Map from `(form_index, integral_index)` to the name of the integral.
+        kernel_names: Map from a proxy coefficient, or an interpolation whose table is
+            built for each cell, to the name of its sub-kernel.
         object_names: Map from object Python id to object name.
         prefix: Namespace prefix for generated code.
         options: Options for the intermediate representation. 'part': If the full tensor or
@@ -518,9 +586,23 @@ def _compute_integral_ir(
             coefficient_offsets[coeff] = _offset
             _offset += width * element_dimensions[el]
 
+        # The proxy coefficients are not coefficients of the form, but built in
+        # the kernel into an array of their own, see
+        # `ffcx.codegeneration.interpolation`.
+        targets = integral_sub_kernel_targets(itg_data)
+        proxy_coefficient_numbering: dict[ProxyCoefficient, int] = {}
+        proxy_coefficient_offsets: dict[ProxyCoefficient, int] = {}
+        _offset = 0
+        for i, proxy in enumerate(t for t in targets if isinstance(t, ProxyCoefficient)):
+            proxy_coefficient_numbering[proxy] = i
+            proxy_coefficient_offsets[proxy] = _offset
+            _offset += width * element_dimensions[proxy.ufl_element()]
+
         # Add Coefficient numbering and offsets to IR
         expression_ir["coefficient_numbering"] = coefficient_numbering
         expression_ir["coefficient_offsets"] = coefficient_offsets
+        expression_ir["proxy_coefficient_numbering"] = proxy_coefficient_numbering
+        expression_ir["proxy_coefficient_offsets"] = proxy_coefficient_offsets
 
         # Similar procedure with constants, but they are not removed
         # as they usually contain very little data.
@@ -533,7 +615,7 @@ def _compute_integral_ir(
         expression_ir["original_constant_offsets"] = original_constant_offsets
 
         # Create map from number of quadrature points -> integrand
-        integrand_map: dict[basix.CellType, dict[QuadratureRule, Expr]] = {
+        integrand_map: dict[basix.CellType | str, dict[QuadratureRule, Expr]] = {
             cell_type: {rule: integral.integrand() for rule, integral in cell_integrals.items()}
             for cell_type, cell_integrals in sorted_integrals.items()
         }
@@ -550,6 +632,10 @@ def _compute_integral_ir(
             integral_names[(form_index, itg_data_index)],
         )
 
+        # The sub-kernels called in this integral, in the order their targets
+        # were collected in `ffcx.analysis.analyze_ufl_objects`.
+        ir["sub_kernels"] = _compute_sub_kernel_irs(targets, kernel_names)
+
         expression_ir.update(integral_ir)
 
         # Fetch name
@@ -558,6 +644,41 @@ def _compute_integral_ir(
         irs.append(IntegralIR(**ir))
 
     return irs
+
+
+def _compute_sub_kernel_irs(
+    targets: typing.Iterable[ProxyCoefficient | ufl.Interpolate],
+    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+) -> list[SubKernelIR]:
+    """Compute intermediate representation of the sub-kernels a kernel calls.
+
+    Args:
+        targets: The proxy coefficients and the interpolations whose table is
+            built for each cell.
+        kernel_names: Map from a target to the name of its sub-kernel.
+    """
+    sub_kernels: list[SubKernelIR] = []
+    for target in targets:
+        element = target.ufl_element()
+        assert isinstance(element, basix.ufl._ElementBase)
+        # The values of the expression at the points of the target element
+        shape: tuple[int, ...] = (
+            element.basix_element.points.shape[0],
+            element.reference_value_size,
+        )
+        if isinstance(target, ufl.Interpolate):
+            # One dof axis for each argument the expression is linear in
+            shape += tuple(e.dim for e in interpolated_elements(target))
+        sub_kernels.append(
+            SubKernelIR(
+                target=target,
+                name=kernel_names[target],
+                coefficients=sub_kernel_coefficients(target),
+                constants=sub_kernel_constants(target),
+                shape=shape,
+            )
+        )
+    return sub_kernels
 
 
 def _compute_form_ir(
@@ -589,7 +710,7 @@ def _compute_form_ir(
     else:
         ir["rank"] = len(form_data.original_form.arguments())
 
-    ir["num_coefficients"] = len(form_data.reduced_coefficients)
+    ir["num_coefficients"] = len(form_data.original_coefficient_positions)
 
     ir["coefficient_names"] = [
         object_names.get(id(obj), f"w{j}") for j, obj in enumerate(form_data.reduced_coefficients)
@@ -639,31 +760,51 @@ def _compute_form_ir(
 
 
 def _compute_expression_ir(
-    expr,
-    index,
-    prefix,
-    analysis,
-    options,
-    visualise,
+    analysis_expr: tuple[ufl.core.expr.Expr, np.ndarray, ufl.core.expr.Expr],
+    index: int,
+    name: str,
+    is_sub_kernel: bool,
+    prefix: str,
+    analysis: UFLData,
+    options: dict,
+    visualise: str | None,
     object_names,
+    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
 ):
-    """Compute intermediate representation of an Expression."""
+    """Compute intermediate representation of an Expression.
+
+    Args:
+        analysis_expr: The processed expression, its evaluation points and the
+            expression it was processed from.
+        index: Index of the expression in `analysis.expressions`.
+        name: Name of the expression kernel.
+        is_sub_kernel: Whether the expression evaluates an interpolation, for
+            the kernels of the integrals and expressions that hold it, rather
+            than being an expression asked for.
+        prefix: Namespace prefix for generated code.
+        analysis: The analysed UFL objects.
+        options: Options for the intermediate representation.
+        visualise: If set, the image format in which to store the graph
+            representation of the expression.
+        object_names: Map from object Python id to object name.
+        kernel_names: Map from a sub-kernel's target to its name, see `_compute_integral_ir`.
+    """
     logger.info(f"Computing IR for Expression {index}")
 
     # Compute representation
-    ir = {}
-    base_ir = {}
-    original_expr = (expr[2], expr[1])
+    ir: dict[str, typing.Any] = {}
+    base_ir: dict[str, typing.Any] = {}
 
-    base_ir["name"] = naming.expression_name(original_expr, prefix)
+    base_ir["name"] = name
 
-    original_expr = expr[2]
-    points = expr[1]
-    expr = expr[0]
+    original_expr = analysis_expr[2]
+    points = analysis_expr[1]
+    expr = analysis_expr[0]
 
     expr_domain = max(
         ufl.domain.extract_domains(expr), default=None, key=lambda d: d.topological_dimension
     )
+    assert expr_domain is None or isinstance(expr_domain, ufl.Mesh)
     cell = expr_domain.ufl_cell() if expr_domain else None
 
     # Prepare dimensions of all unique element in expression, including
@@ -673,55 +814,54 @@ def _compute_expression_ir(
     # Extract dimensions for elements of arguments only
     arguments = ufl.algorithms.extract_arguments(expr)
     argument_elements = tuple(f.ufl_function_space().ufl_element() for f in arguments)
-    argument_dimensions = [element_dimensions[element] for element in argument_elements]
+    argument_dimensions = tuple(element_dimensions[element] for element in argument_elements)
 
     tensor_shape = argument_dimensions
     base_ir["tensor_shape"] = tensor_shape
 
     base_ir["shape"] = list(expr.ufl_shape)
 
-    coefficients = ufl.algorithms.extract_coefficients(expr)
-    coefficient_numbering = {}
-    for i, coeff in enumerate(coefficients):
-        coefficient_numbering[coeff] = i
-
-    # Add coefficient numbering to IR
-    base_ir["coefficient_numbering"] = coefficient_numbering
-
-    original_coefficient_positions = []
-    original_coefficients = ufl.algorithms.extract_coefficients(original_expr)
-    for coeff in coefficients:
-        original_coefficient_positions.append(original_coefficients.index(coeff))
-
-    ir["coefficient_names"] = [
-        object_names.get(id(obj), f"w{j}") for j, obj in enumerate(coefficients)
-    ]
-
-    ir["constant_names"] = [
-        object_names.get(id(obj), f"c{j}")
-        for j, obj in enumerate(ufl.algorithms.analysis.extract_constants(expr))
-    ]
-
     expr_name = object_names.get(id(original_expr), index)
     ir["name_from_uflfile"] = f"expression_{prefix}_{expr_name}"
 
-    if len(argument_elements) > 1:
-        raise RuntimeError("Expression with more than one Argument not implemented.")
+    if len(argument_elements) > 2:
+        raise RuntimeError("Expression with more than two Arguments not implemented.")
 
-    ir["original_coefficient_positions"] = original_coefficient_positions
+    # The coefficients passed to the kernel. Those of a proxy coefficient are
+    # passed in its place, to evaluate it from. A sub-kernel reads them in the
+    # order that its callers pack them, see `ffcx.analysis.sub_kernel_coefficients`.
+    original_coefficients = required_coefficients(original_expr)
+    coefficients = original_coefficients if is_sub_kernel else required_coefficients(expr)
+    targets = sub_kernel_targets([expr])
+    proxies = [c for c in targets if isinstance(c, ProxyCoefficient)]
 
-    coefficient_elements = tuple(f.ufl_element() for f in coefficients)
-
-    offsets = {}
+    coefficient_numbering: dict[ufl.Coefficient, int] = {}
+    coefficient_offsets: dict[ufl.Coefficient, int] = {}
+    proxy_coefficient_numbering: dict[ProxyCoefficient, int] = {}
+    proxy_coefficient_offsets: dict[ProxyCoefficient, int] = {}
     _offset = 0
-    for i, el in enumerate(coefficient_elements):
-        offsets[coefficients[i]] = _offset
-        _offset += element_dimensions[el]
+    for i, coeff in enumerate(coefficients):
+        coefficient_numbering[coeff] = i
+        coefficient_offsets[coeff] = _offset
+        _offset += element_dimensions[coeff.ufl_element()]
+    _offset = 0
+    for i, proxy in enumerate(proxies, start=len(coefficients)):
+        proxy_coefficient_numbering[proxy] = i
+        proxy_coefficient_offsets[proxy] = _offset
+        _offset += element_dimensions[proxy.ufl_element()]
 
-    # Copy offsets also into IR
-    base_ir["coefficient_offsets"] = offsets
+    ir["original_coefficient_positions"] = [original_coefficients.index(c) for c in coefficients]
+    base_ir["coefficient_numbering"] = coefficient_numbering
+    base_ir["coefficient_offsets"] = coefficient_offsets
+    base_ir["proxy_coefficient_numbering"] = proxy_coefficient_numbering
+    base_ir["proxy_coefficient_offsets"] = proxy_coefficient_offsets
 
     base_ir["integral_type"] = "expression"
+    ir["coefficient_names"] = [
+        object_names.get(id(obj), f"w{j}") for j, obj in enumerate(coefficients)
+    ]
+    ir["sub_kernels"] = _compute_sub_kernel_irs(targets, kernel_names)
+
     if cell is not None:
         if (tdim := cell.topological_dimension) == (pdim := points.shape[1]):
             base_ir["entity_type"] = "cell"
@@ -740,10 +880,13 @@ def _compute_expression_ir(
         # For spatially invariant expressions, all expressions are evaluated in the cell
         base_ir["entity_type"] = "cell"
 
-    # Build offsets for Constants
+    # Build offsets for Constants, which are passed for those of an
+    # interpolation too, as for the coefficients
+    constants = required_constants(original_expr)
+    ir["constant_names"] = [object_names.get(id(obj), f"c{j}") for j, obj in enumerate(constants)]
     original_constant_offsets = {}
     _offset = 0
-    for constant in ufl.algorithms.analysis.extract_constants(original_expr):
+    for constant in constants:
         original_constant_offsets[constant] = _offset
         _offset += np.prod(constant.ufl_shape, dtype=int)
 
@@ -760,14 +903,15 @@ def _compute_expression_ir(
 
     weights = np.array([1.0] * points.shape[0])
     rule = QuadratureRule(points, weights)
-    integrands = {"": {rule: expr}}
+    integrands: dict[basix.CellType | str, dict[QuadratureRule, ufl.core.expr.Expr]] = {
+        "": {rule: expr}
+    }
 
     if cell is None:
         assert (
             len(ir["original_coefficient_positions"]) == 0
             and len(base_ir["original_constant_offsets"]) == 0
         )
-
     expression_ir = compute_integral_ir(
         cell,
         base_ir["integral_type"],
@@ -781,4 +925,5 @@ def _compute_expression_ir(
 
     base_ir.update(expression_ir)
     ir["expression"] = CommonExpressionIR(**base_ir)
+    ir["is_sub_kernel"] = is_sub_kernel
     return ExpressionIR(**ir)
