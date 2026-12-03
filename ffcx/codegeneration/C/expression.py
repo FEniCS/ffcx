@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import textwrap
 
 import numpy as np
 
@@ -45,7 +46,7 @@ def generator(ir: ExpressionIR, options):
     parts = eg.generate()
 
     format = Formatter(options["scalar_type"])
-    d["tabulate_expression"] = format(parts)
+    d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
     d["scalar_type"] = dtype_to_c_type(options["scalar_type"])
     d["geom_type"] = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
 
