@@ -859,8 +859,14 @@ class IntegralGenerator:
                 continue
             v = attr["expression"]
 
-            # Generate code only if the expression is not already in cache
-            if not self.get_var(quadrature_rule, domain, v):
+            # Generate code only if the expression is not already in cache.
+            # Varying expressions skip the shared piecewise scope, which can
+            # hold their value at the point of a one-point rule.
+            if mode == "varying" and not v._ufl_is_literal_:
+                cached = self.scopes[(domain, quadrature_rule)].get(v)
+            else:
+                cached = self.get_var(quadrature_rule, domain, v)
+            if not cached:
                 if v._ufl_is_literal_:
                     vaccess = L.ufl_to_lnodes(v)
                 elif mt := attr.get("mt"):

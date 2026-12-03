@@ -2596,3 +2596,52 @@ def test_bessel_functions(compile_args):
 
     # Vertex rule on [a, b]: (b - a) / 2 * (f(a) + f(b))
     assert np.isclose(J[0], 0.5 * (b - a) * (f(a) + f(b)))
+
+
+@pytest.mark.parametrize("degree", [1, 2])
+@pytest.mark.parametrize("integral_type", ["cell", "exterior_facet"])
+def test_single_point_rule_does_not_leak_into_other_rules(compile_args, integral_type, degree):
+    """Test a kernel with a one-point rule and a rule with several points.
+
+    Under a rule with a single point, every table is piecewise. The value of
+    a coefficient at that point must not be reused at the points of another
+    rule, so the kernel of ``quadratic + linear`` must give the sum of the element vectors
+    of ``quadratic`` and ``linear`` compiled as separate forms, with the same rules.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    element = basix.ufl.element("Lagrange", "triangle", degree)
+    space = ufl.FunctionSpace(domain, element)
+    u, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    measure = ufl.Measure("dx" if integral_type == "cell" else "ds", domain=domain)
+
+    quadratic = u * v * measure(degree=2 * degree)
+    linear = (u * v.dx(0) + u.dx(0) * v) * measure(degree=1)
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [quadratic + linear, quadratic, linear], cffi_extra_compile_args=compile_args
+    )
+
+    ffi = module.ffi
+    num_dofs = element.dim
+    coefficients = np.linspace(1.0, 5.0, num_dofs) ** 2
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    entity = np.zeros(1, dtype=np.int32)
+    permutation = np.zeros(1, dtype=np.uint8)
+
+    def element_vector(form):
+        A = np.zeros(num_dofs)
+        offsets = form.form_integral_offsets
+        integral = form.form_integrals[offsets[getattr(module.lib, integral_type)]]
+        integral.tabulate_tensor_float64(
+            ffi.cast("double *", A.ctypes.data),
+            ffi.cast("double *", coefficients.ctypes.data),
+            ffi.NULL,
+            ffi.cast("double *", coords.ctypes.data),
+            ffi.cast("int *", entity.ctypes.data),
+            ffi.cast("uint8_t *", permutation.ctypes.data),
+            ffi.NULL,
+        )
+        return A
+
+    combined = element_vector(compiled_forms[0])
+    separate = element_vector(compiled_forms[1]) + element_vector(compiled_forms[2])
+    np.testing.assert_allclose(combined, separate, rtol=1e-13)
