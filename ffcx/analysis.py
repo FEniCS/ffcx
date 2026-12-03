@@ -33,6 +33,8 @@ from ufl.corealg.dag_traverser import DAGTraverser
 from ufl.corealg.traversal import unique_pre_traversal
 from ufl.utils.sorting import sorted_by_count
 
+from ffcx.ir.representationutils import integral_type_to_entity_dim
+
 logger = logging.getLogger("ffcx")
 
 
@@ -725,10 +727,18 @@ def _analyze_form(
             # number once a derivative has been pushed into the interpolation.
             elements = ufl.algorithms.extract_elements(integrand)
 
-            # Vertex integrals do not support discontinuous integrands.
-            if integral.integral_type() == "vertex":
-                if any(e.discontinuous for e in elements):
-                    raise TypeError("Vertex integrals not supported for discontinuous elements.")
+            # Patch assembly not supported
+            if integral.integral_type() in ("ridge", "peak"):
+                entity_dim = integral_type_to_entity_dim(
+                    integral.integral_type(), integral.ufl_domain().topological_dimension
+                )
+                if any(
+                    e.discontinuous and e.cell.topological_dimension > entity_dim for e in elements
+                ):
+                    raise TypeError(
+                        f"{integral.integral_type().capitalize()} integrals not supported for "
+                        "discontinuous elements."
+                    )
 
             # If form contains a quadrature element, use the custom
             # quadrature scheme

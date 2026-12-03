@@ -1387,9 +1387,9 @@ def test_interpolation_on_interior_facet(compile_args):
         np.testing.assert_allclose(A, A_ref, rtol=1e-13)
 
 
-@pytest.mark.parametrize("measure", ["ds", "dP", "dr"])
+@pytest.mark.parametrize("measure", ["ds", "dp", "dr"])
 def test_interpolation_on_cell_entities(compile_args, measure):
-    """Interpolations in exterior facet, vertex and ridge integrals.
+    """Interpolations in exterior facet, ridge and peak integrals.
 
     Each integral is tabulated on every entity of its kind of a tetrahedron.
     Interpolating into the space the argument or coefficient lives in is the
@@ -1405,8 +1405,8 @@ def test_interpolation_on_cell_entities(compile_args, measure):
     v, u, f, g = ufl.TestFunction(V), ufl.TrialFunction(V), ufl.Coefficient(V), ufl.Coefficient(V1)
     x = ufl.SpatialCoordinate(domain)
     dm = ufl.Measure(measure, domain=domain)
-    integral_type = {"ds": "exterior_facet", "dP": "vertex", "dr": "ridge"}[measure]
-    num_entities = {"ds": 4, "dP": 4, "dr": 6}[measure]
+    integral_type = {"ds": "exterior_facet", "dp": "peak", "dr": "ridge"}[measure]
+    num_entities = {"ds": 4, "dp": 4, "dr": 6}[measure]
 
     coords = np.array(
         [[0.1, 0.2, 0.0], [2.0, 0.3, 0.1], [0.4, 1.7, 0.2], [0.3, 0.4, 1.5]], dtype=np.float64
@@ -1463,9 +1463,9 @@ def test_interpolation_on_cell_entities(compile_args, measure):
         coefficients_ref=w[: V1.ufl_element().dim],
         rtol=1e-13,
     )
-    if measure == "dP":
+    if measure == "dp":
         # A coefficient on a submesh of vertices is not supported yet in a
-        # vertex integral, interpolated or not.
+        # peak integral, interpolated or not.
         return
     # A proxy coefficient in a space on a submesh of the entities, built on the
     # entity of the cell. Its nodes are those of V on the entity, so it is the
