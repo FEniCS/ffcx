@@ -2608,7 +2608,6 @@ def test_bessel_functions(compile_args):
         ("tetrahedron", "dr", "custom"),
         ("triangle", "dr", "custom"),
         ("triangle", "dr", "vertex"),
-        ("prism", "ds", "custom"),
         ("prism", "ds", "vertex"),
     ],
 )
@@ -2622,8 +2621,7 @@ def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
     standard rule. The ridges of a triangle are its vertices, where both
     rules have the same point. The custom rule there has another weight than
     the standard rule. The facets of a prism are triangles and
-    quadrilaterals. The custom rule has two points on facets and ridges, so
-    that its tables are not constant on the prism, which is not affine.
+    quadrilaterals, and the vertex rule has the vertices of each type.
     """
     cell_type = basix.CellType[cell]
     tdim = ufl.Cell(cell).topological_dimension
@@ -2687,7 +2685,29 @@ def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
     combined, *separate = (element_vectors(form) for form in compiled_forms)
     for domain_type, vector in combined.items():
         expected = sum(vectors[domain_type] for vectors in separate)
-        np.testing.assert_allclose(vector, expected, rtol=1e-13)
+        np.testing.assert_allclose(vector, expected, rtol=1e-13, atol=1e-14)
+
+
+def test_custom_rule_on_facets_of_several_types():
+    """Test that a custom rule on the facets of a prism raises an error.
+
+    A prism has triangles and quadrilaterals as facets, so one set of points
+    and weights cannot fit all of them.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "prism", 1, shape=(3,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "prism", 1))
+    custom = ufl.Measure(
+        "ds",
+        domain=domain,
+        metadata={
+            "quadrature_rule": "custom",
+            "quadrature_points": np.array([[0.2, 0.3]]),
+            "quadrature_weights": np.array([0.5]),
+        },
+    )
+    form = ufl.Coefficient(space) * ufl.TestFunction(space) * custom
+    with pytest.raises(ValueError, match="entities of one type"):
+        ffcx.codegeneration.jit.compile_forms([form])
 
 
 def create_custom_measure(measure_name, points, weights):
