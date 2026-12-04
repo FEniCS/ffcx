@@ -68,7 +68,11 @@ class QuadratureRule:
             This identifier is used to provide unique names to tables and symbols
             in generated code.
         """
-        return self.hash_obj.hexdigest()[-3:]
+        # The identifier must be long enough that two rules in one file are
+        # unlikely to share it. Rules with the same identifier share names in
+        # generated code, which gives unintended behaviour that depends on the
+        # backend.
+        return self.hash_obj.hexdigest()[-8:]
 
 
 def create_quadrature_points_and_weights(
