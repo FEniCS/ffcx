@@ -93,9 +93,6 @@ class UniqueTableReferenceT(typing.NamedTuple):
     tensor_permutation: np.typing.NDArray[np.int32] | None = None
     #: Set when the table has to be built for each cell rather than tabulated.
     interpolation: InterpolatedTableT | None = None
-    #: True if the values are equal at every point of the reference cell. A
-    #: piecewise table only has equal values at the points of its rule.
-    is_constant: bool = False
 
     @property
     def has_tensor_factorisation(self):
@@ -369,64 +366,6 @@ def get_modified_terminal_element(mt: ModifiedTerminal) -> ModifiedTerminalEleme
         ld.count(i) for i in range(num_derivatives_per_ref_component)
     )
     return ModifiedTerminalElement(element, mt.averaged, local_derivatives, fc)
-
-
-# Groups of reference directions, such that the Lagrange space of degree n on
-# a cell holds the polynomials of degree n in each group. A pyramid has no
-# groups: its spaces of degree one and higher hold rational functions.
-_POLYNOMIAL_DIRECTIONS: dict[basix.CellType, tuple[tuple[int, ...], ...]] = {
-    basix.CellType.interval: ((0,),),
-    basix.CellType.triangle: ((0, 1),),
-    basix.CellType.tetrahedron: ((0, 1, 2),),
-    basix.CellType.quadrilateral: ((0,), (1,)),
-    basix.CellType.hexahedron: ((0,), (1,), (2,)),
-    basix.CellType.prism: ((0, 1), (2,)),
-}
-
-
-def is_constant_table(
-    element: basix.ufl._ElementBase,
-    averaged: str | None,
-    local_derivatives: tuple[int, ...],
-    flat_component: int,
-) -> bool:
-    """Check if a table has equal values at every point of the reference cell.
-
-    A piecewise table has equal values at the points of its quadrature rule.
-    At other points, the values can differ. For example, every table of a
-    rule with a single point is piecewise. An element lies in the Lagrange
-    space of degree ``n`` on its cell, where ``n`` is the embedded
-    superdegree. That space holds the polynomials of degree ``n`` in each
-    group of directions in ``_POLYNOMIAL_DIRECTIONS``. A derivative of order
-    ``n`` or higher in each group therefore has equal values at every point.
-
-    Args:
-        element: The element the table is built for.
-        averaged: The entity the terminal is averaged over, if any.
-        local_derivatives: The number of derivatives in each reference
-            direction.
-        flat_component: The component of the element.
-
-    Returns:
-        True if the values are equal at every point. False if the degree does
-        not show equal values, e.g. for a quadrature element.
-    """
-    if averaged is not None:
-        return True
-    component_element, _, _ = element.get_component_element(flat_component)
-    if isinstance(component_element, basix.ufl._QuadratureElement):
-        return False
-    degree = component_element.embedded_superdegree
-    if degree == 0:
-        return True
-    if len(local_derivatives) != component_element.cell.topological_dimension:
-        # The derivatives are along the directions of another cell, e.g. for
-        # an element on a submesh
-        return False
-    groups = _POLYNOMIAL_DIRECTIONS.get(component_element.cell_type, ())
-    return bool(groups) and all(
-        sum(local_derivatives[i] for i in group) >= degree for group in groups
-    )
 
 
 def permute_quadrature_interval(points, reflections=0):
@@ -912,8 +851,6 @@ def build_optimized_tables(
             is_permuted=is_permuted,
             tensor_factors=tensor_factors,
             tensor_permutation=tensor_perm,
-            is_constant=interpolation is None
-            and is_constant_table(element, avg, local_derivatives, flat_component),
         )
     return mt_tables
 

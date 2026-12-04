@@ -196,20 +196,17 @@ class IntegralGenerator:
 
     def init_scopes(self):
         """Initialize variable scope dicts."""
-        # Reset variables, separate sets for each quadrature rule
+        # One scope per quadrature rule. The piecewise values of a rule hold
+        # at the points of that rule only, so no rule reads another's scope.
         self.scopes = {
             quadrature_rule: {} for quadrature_rule in self.ir.expression.integrand.keys()
         }
-        self.scopes[(None, None)] = {}
 
     def set_var(self, quadrature_rule, domain, v, vaccess):
         """Set a new variable in variable scope dicts.
 
-        Scope is determined by quadrature_rule which identifies the
-        quadrature loop scope or None if outside quadrature loops.
-
         Args:
-            quadrature_rule: Quadrature rule
+            quadrature_rule: The quadrature rule whose partition defines v
             domain: The domain of the integral
             v: the ufl expression
             vaccess: the LNodes expression to access the value in the code
@@ -217,29 +214,14 @@ class IntegralGenerator:
         self.scopes[(domain, quadrature_rule)][v] = vaccess
 
     def get_var(self, quadrature_rule, domain, v):
-        """Lookup ufl expression v in variable scope dicts.
+        """Lookup ufl expression v in the scope of a quadrature rule.
 
-        Scope is determined by quadrature rule which identifies the
-        quadrature loop scope or None if outside quadrature loops.
-
-        If v is not found in quadrature loop scope, the piecewise
-        scope (None) is checked. The piecewise scope only holds values that
-        are equal at every point of the cell, so every rule may reuse them.
-        The scope of a rule holds the piecewise values at the points of that
-        rule only.
-
-        Returns the LNodes expression to access the value in the code.
+        Returns the LNodes expression to access the value in the code, or
+        None if the partitions of the rule have not defined v.
         """
         if v._ufl_is_literal_:
             return L.ufl_to_lnodes(v)
-
-        # quadrature loop scope
-        f = self.scopes[(domain, quadrature_rule)].get(v)
-
-        # piecewise scope
-        if f is None:
-            f = self.scopes[(None, None)].get(v)
-        return f
+        return self.scopes[(domain, quadrature_rule)].get(v)
 
     def new_temp_symbol(self, basename, dtype=L.DataType.SCALAR):
         """Create a new code symbol named basename + running counter."""
@@ -857,26 +839,10 @@ class IntegralGenerator:
         definitions = []
         intermediates = []
 
-        # The backend reads a piecewise value at the first point of the rule
-        access_rule = None if mode == "piecewise" else quadrature_rule
-
-        # A kernel with a single rule shares its piecewise values with no
-        # other rule
-        single_rule = len(self.ir.expression.integrand) == 1
-
         for i, attr in F.nodes.items():
             if attr["status"] != mode:
                 continue
             v = attr["expression"]
-
-            # The kernel computes a piecewise value once, before the
-            # quadrature loops. All rules of the kernel share a value that is
-            # equal at every point of the cell. Any other piecewise value
-            # holds only at the points of this rule, e.g. a rule with a
-            # single point. That value stays in the scope of this rule, and
-            # its name includes the rule.
-            shared = mode == "piecewise" and (single_rule or attr["cellwise_constant"])
-            per_rule = mode == "piecewise" and not shared
 
             # Generate code only if the expression is not already in cache
             if self.get_var(quadrature_rule, domain, v) is None:
@@ -885,13 +851,13 @@ class IntegralGenerator:
                 elif mt := attr.get("mt"):
                     tabledata = attr.get("tr")
 
-                    # Backend specific modified terminal translation
-                    vaccess = self.backend.access.get(mt, tabledata, access_rule)
-                    if per_rule and isinstance(vaccess, L.Symbol):
-                        vaccess = L.Symbol(
-                            f"{vaccess.name}_Q{quadrature_rule.id()}", dtype=vaccess.dtype
-                        )
-                    sections = self.backend.definitions.get(mt, tabledata, access_rule, vaccess)
+                    # Backend specific modified terminal translation. A
+                    # piecewise value is read at the first point of the rule
+                    # and defined before the quadrature loops, where every
+                    # rule of the kernel shares one scope, under a name that
+                    # carries the rule.
+                    vaccess = self.backend.access.get(mt, tabledata, quadrature_rule)
+                    sections = self.backend.definitions.get(mt, tabledata, quadrature_rule, vaccess)
                     for section in sections:
                         # Only add if definition is unique.
                         # This can happen when using sub-meshes
@@ -911,13 +877,10 @@ class IntegralGenerator:
                     intermediates.append(L.VariableDecl(vaccess, vexpr))
 
                 # Store access node for future reference
-                if shared:
-                    self.set_var(None, None, v, vaccess)
-                else:
-                    self.set_var(quadrature_rule, domain, v, vaccess)
+                self.set_var(quadrature_rule, domain, v, vaccess)
 
         # Optimize definitions
-        definitions = optimize(definitions, access_rule)
+        definitions = optimize(definitions, quadrature_rule)
 
         # Fold scalar chains that round-trip through exact powers of two
         # (e.g. a symmetric gradient's 1/2 undoing an earlier *2) into a
