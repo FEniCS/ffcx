@@ -234,10 +234,17 @@ def _group_integrands_by_quadrature_rule(
         tensor_factors = None
         rules = {}
         if scheme == "custom":
-            # The points are on the reference entity of the integral. Entities
-            # of several types, e.g. the facets of a prism, get the same points.
-            for entity_type in _integration_entity_types(integral_type, ufl_cell):
-                rules[entity_type] = (md["quadrature_points"], md["quadrature_weights"], None)
+            # The points are on the reference entity of the integral. One set
+            # of points and weights cannot fit entities of several types,
+            # e.g. the triangles and quadrilaterals of a prism.
+            entity_types = _integration_entity_types(integral_type, ufl_cell)
+            if len(entity_types) != 1:
+                raise ValueError(
+                    f"A custom quadrature rule needs entities of one type, but the entities of "
+                    f"{integral_type} integrals on a {ufl_cell.cellname} are of the types "
+                    f"{', '.join(entity_type.name for entity_type in entity_types)}."
+                )
+            rules[entity_types[0]] = (md["quadrature_points"], md["quadrature_weights"], None)
         elif scheme == "vertex":
             # The vertex scheme, i.e., averaging the function value in the
             # vertices and multiplying with the simplex volume, is only of
