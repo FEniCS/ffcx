@@ -2601,6 +2601,115 @@ def test_bessel_functions(compile_args):
     assert np.isclose(J[0], 0.5 * (b - a) * (f(a) + f(b)))
 
 
+@pytest.mark.parametrize(
+    ("cell", "measure_name", "scheme"),
+    [
+        ("triangle", "ds", "custom"),
+        ("tetrahedron", "dr", "custom"),
+        ("triangle", "dr", "custom"),
+        ("triangle", "dr", "vertex"),
+        ("prism", "ds", "vertex"),
+    ],
+)
+def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
+    """Test a custom or vertex rule and a standard rule on the entities of a cell.
+
+    Both rules have points on the facets or ridges, so FFCx must compile them
+    into one kernel for each type of entity. The kernel of the sum then gives
+    the sum of the kernels of the two forms. The form with the custom or
+    vertex rule has a derivative, so UFL orders it before the form with the
+    standard rule. The ridges of a triangle are its vertices, where both
+    rules have the same point. The custom rule there has another weight than
+    the standard rule. The facets of a prism are triangles and
+    quadrilaterals, and the vertex rule has the vertices of each type.
+    """
+    cell_type = basix.CellType[cell]
+    tdim = ufl.Cell(cell).topological_dimension
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    u, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    measure = ufl.Measure(measure_name, domain=domain)
+    entity_dimension = {"ds": tdim - 1, "dr": tdim - 2}[measure_name]
+    if scheme == "custom" and entity_dimension == 0:
+        metadata = {
+            "quadrature_rule": "custom",
+            "quadrature_points": np.zeros((1, 0)),
+            "quadrature_weights": np.array([0.4]),
+        }
+    elif scheme == "custom":
+        metadata = {
+            "quadrature_rule": "custom",
+            "quadrature_points": np.array([[0.2, 0.3], [0.6, 0.1]])[:, :entity_dimension],
+            "quadrature_weights": np.array([0.4, 0.1]),
+        }
+    else:
+        metadata = {"quadrature_rule": "vertex", "quadrature_degree": 1}
+    standard = u * v * measure(degree=2)
+    with_other_rule = u.dx(0) * v * measure(metadata=metadata)
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [standard + with_other_rule, standard, with_other_rule],
+        cffi_extra_compile_args=compile_args,
+    )
+
+    ffi = module.ffi
+    integral_type = getattr(module.lib, standard.integrals()[0].integral_type())
+    entity_types = basix.cell.subentity_types(cell_type)[entity_dimension]
+    geometry = basix.geometry(cell_type)
+    coefficients = 1.0 + geometry @ np.arange(1.0, tdim + 1.0) ** 2
+    coords = np.zeros((geometry.shape[0], 3))
+    coords[:, :tdim] = geometry
+
+    def element_vectors(form):
+        """The element vector of each kernel, on an entity of its type."""
+        offsets = form.form_integral_offsets
+        kernels = form.form_integrals[offsets[integral_type] : offsets[integral_type + 1]]
+        assert sorted(kernel.domain for kernel in kernels) == sorted(
+            {t.value for t in entity_types}
+        )
+        vectors = {}
+        for kernel in kernels:
+            entity = np.array([[t.value for t in entity_types].index(kernel.domain)], dtype=np.intc)
+            A = np.zeros(space.ufl_element().dim)
+            kernel.tabulate_tensor_float64(
+                ffi.cast("double *", A.ctypes.data),
+                ffi.cast("double *", coefficients.ctypes.data),
+                ffi.NULL,
+                ffi.cast("double *", coords.ctypes.data),
+                ffi.cast("int *", entity.ctypes.data),
+                ffi.NULL,
+                ffi.NULL,
+            )
+            vectors[kernel.domain] = A
+        return vectors
+
+    combined, *separate = (element_vectors(form) for form in compiled_forms)
+    for domain_type, vector in combined.items():
+        expected = sum(vectors[domain_type] for vectors in separate)
+        np.testing.assert_allclose(vector, expected, rtol=1e-13, atol=1e-14)
+
+
+def test_custom_rule_on_facets_of_several_types():
+    """Test that a custom rule on the facets of a prism raises an error.
+
+    A prism has triangles and quadrilaterals as facets, so one set of points
+    and weights cannot fit all of them.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "prism", 1, shape=(3,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "prism", 1))
+    custom = ufl.Measure(
+        "ds",
+        domain=domain,
+        metadata={
+            "quadrature_rule": "custom",
+            "quadrature_points": np.array([[0.2, 0.3]]),
+            "quadrature_weights": np.array([0.5]),
+        },
+    )
+    form = ufl.Coefficient(space) * ufl.TestFunction(space) * custom
+    with pytest.raises(ValueError, match="entities of one type"):
+        ffcx.codegeneration.jit.compile_forms([form])
+
+
 def create_custom_measure(measure_name, points, weights):
     """Create a measure with a custom quadrature rule.
 
