@@ -9,6 +9,8 @@ import ufl
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.definitions import entity_types
+from ffcx.ir.elementtables import UniqueTableReferenceT
+from ffcx.ir.representationutils import QuadratureRule
 
 
 def ufcx_restriction_postfix(restriction):
@@ -137,16 +139,47 @@ class FFCXBackendSymbols:
         """Table of quadrature points (points on the reference integration entity)."""
         return L.Symbol(f"points_{quadrature_rule.id()}", dtype=L.DataType.REAL)
 
-    def x_component(self, mt):
-        """Physical coordinate component."""
-        return L.Symbol(format_mt_name("x", mt), dtype=L.DataType.REAL)
+    def computed_value(
+        self,
+        name: str,
+        mt,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        dtype: L.DataType,
+    ) -> L.Symbol:
+        """Symbol for a value the kernel computes from a table of a modified terminal.
 
-    def J_component(self, mt):
+        A varying value is computed inside the quadrature loop of its rule,
+        a scope of its own. A piecewise value is computed before the loops,
+        in the one scope the rules of the kernel share, and holds at the
+        points of its rule only: under a rule with a single point every
+        value is piecewise. Its name therefore carries the rule.
+
+        Args:
+            name: The name of the terminal, e.g. ``w0`` or ``x``.
+            mt: The modified terminal.
+            tabledata: The table the value is computed from, if any.
+            quadrature_rule: The rule of the loop, or ``None`` outside of
+                every loop of a kernel with one set of points.
+            dtype: The data type of the value.
+        """
+        name = format_mt_name(name, mt)
+        if (
+            tabledata is not None
+            and tabledata.is_piecewise
+            and isinstance(quadrature_rule, QuadratureRule)
+        ):
+            name = f"{name}_Q{quadrature_rule.id()}"
+        return L.Symbol(name, dtype=dtype)
+
+    def x_component(self, mt, tabledata=None, quadrature_rule=None):
+        """Physical coordinate component."""
+        return self.computed_value("x", mt, tabledata, quadrature_rule, L.DataType.REAL)
+
+    def J_component(self, mt, tabledata=None, quadrature_rule=None):
         """Jacobian component."""
-        return L.Symbol(
-            format_mt_name(f"J{ufl.domain.extract_unique_domain(mt.expr).ufl_id()}", mt),
-            dtype=L.DataType.REAL,
-        )
+        name = f"J{ufl.domain.extract_unique_domain(mt.expr).ufl_id()}"
+        return self.computed_value(name, mt, tabledata, quadrature_rule, L.DataType.REAL)
 
     def domain_dof_access(self, dof, component, gdim, num_scalar_dofs, restriction):
         """Domain DOF access."""
@@ -179,13 +212,13 @@ class FFCXBackendSymbols:
         original_access = w[coeff_offset + index * block_size + dof_offset]
         return unit_stride_access, original_access
 
-    def coefficient_value(self, mt):
+    def coefficient_value(self, mt, tabledata=None, quadrature_rule=None):
         """Symbol for variable holding value or derivative component of coefficient."""
         if mt.terminal in self.proxy_coefficient_numbering:
             name = f"pw{self.proxy_coefficient_numbering[mt.terminal]:d}"
         else:
             name = f"w{self.coefficient_numbering[mt.terminal]:d}"
-        return L.Symbol(format_mt_name(name, mt), dtype=L.DataType.SCALAR)
+        return self.computed_value(name, mt, tabledata, quadrature_rule, L.DataType.SCALAR)
 
     def constant_index_access(self, constant, index):
         """Constant index access."""
