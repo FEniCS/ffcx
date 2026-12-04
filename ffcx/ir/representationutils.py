@@ -42,7 +42,10 @@ class QuadratureRule:
     def __hash__(self):
         """Hash."""
         if self._hash is None:
+            # Rules with equal points and other weights are different rules,
+            # so their names in generated code must differ
             self.hash_obj = hashlib.sha1(self.points)
+            self.hash_obj.update(np.ascontiguousarray(self.weights, dtype=np.float64))
             self._hash = int(self.hash_obj.hexdigest(), 32)
         return self._hash
 

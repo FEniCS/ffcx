@@ -54,6 +54,7 @@ from ffcx.ir.integral import CommonExpressionIR, TensorPart, compute_integral_ir
 from ffcx.ir.representationutils import (
     QuadratureRule,
     create_quadrature_points_and_weights,
+    integral_type_to_entity_dim,
 )
 
 logger = logging.getLogger("ffcx")
@@ -174,6 +175,22 @@ class DataIR(typing.NamedTuple):
     expressions: list[ExpressionIR]
 
 
+def _integration_entity_types(integral_type: str, ufl_cell: ufl.Cell) -> list[basix.CellType]:
+    """The cell types of the entities that an integral integrates over.
+
+    Args:
+        integral_type: The type of (FFCx) integral.
+        ufl_cell: The UFL cell of the integration domain.
+
+    Returns:
+        The cell types of the entities, e.g. an interval for the facets of a
+        triangle, and a triangle and a quadrilateral for the facets of a prism.
+    """
+    cell_type = basix_cell_from_string(ufl_cell.cellname)
+    entity_dim = integral_type_to_entity_dim(integral_type, ufl_cell.topological_dimension)
+    return sorted(set(basix.cell.subentity_types(cell_type)[entity_dim]), key=lambda t: t.value)
+
+
 def _group_integrands_by_quadrature_rule(
     integrals: list[ufl.Integral],
     argument_elements: tuple[basix.ufl._ElementBase, ...],
@@ -186,9 +203,8 @@ def _group_integrands_by_quadrature_rule(
     Given a sequence of integrals, group them by the quadrature
     (after explicit computation of it).
     The grouping is nested, meaning that it is first grouped
-    by the cell used for the integration (in most cases the integration domain).
-    However, for integrals with vertex-quadrature, the celltype is changed
-    to be of the correct sub-entity, so that one fetches the correct quadrature points.
+    by the cell type of the entities that the rule integrates over, e.g. an
+    interval for the facets of a triangle, and then by the rule.
 
     Args:
         integrals: List of itegrals to group
@@ -204,8 +220,6 @@ def _group_integrands_by_quadrature_rule(
     """
     #
     grouped_integrands: dict[basix.CellType, dict[QuadratureRule, list[Expr]]] = {}
-    # NOTE: this variable changes throughout the loop
-    cell_type = basix_cell_from_string(ufl_cell.cellname)
     # A tensor product rule is only useful if every argument factorises,
     # otherwise the integral is not sum factorised
     use_sum_factorization = (
@@ -220,9 +234,10 @@ def _group_integrands_by_quadrature_rule(
         tensor_factors = None
         rules = {}
         if scheme == "custom":
-            points = md["quadrature_points"]
-            weights = md["quadrature_weights"]
-            rules[cell_type] = (points, weights, None)
+            # The points are on the reference entity of the integral. Entities
+            # of several types, e.g. the facets of a prism, get the same points.
+            for entity_type in _integration_entity_types(integral_type, ufl_cell):
+                rules[entity_type] = (md["quadrature_points"], md["quadrature_weights"], None)
         elif scheme == "vertex":
             # The vertex scheme, i.e., averaging the function value in the
             # vertices and multiplying with the simplex volume, is only of
@@ -233,24 +248,20 @@ def _group_integrands_by_quadrature_rule(
             # prescribed in certain cases.
 
             degree = md["quadrature_degree"]
-            if "facet" in integral_type:
-                facet_types = basix.cell.subentity_types(cell_type)[-2]
-                assert len(set(facet_types)) == 1
-                cell_type = facet_types[0]
-            elif integral_type == "ridge":
-                ridge_types = basix.cell.subentity_types(cell_type)[-3]
-                assert len(set(ridge_types)) == 1
-                cell_type = ridge_types[0]
-
             if degree > 1:
                 warnings.warn(
                     "Explicitly selected vertex quadrature (degree 1), "
                     f"but requested degree is {degree}."
                 )
-            points = basix.cell.geometry(cell_type)
-            cell_volume = basix.cell.volume(cell_type)
-            weights = np.full(points.shape[0], cell_volume / points.shape[0], dtype=points.dtype)
-            rules[cell_type] = (points, weights, None)
+            for entity_type in _integration_entity_types(integral_type, ufl_cell):
+                if entity_type == basix.CellType.point:
+                    # A point is its only vertex, and has the weight one
+                    points, weights = np.zeros((1, 0)), np.ones(1)
+                else:
+                    points = basix.cell.geometry(entity_type)
+                    volume = basix.cell.volume(entity_type)
+                    weights = np.full(points.shape[0], volume / points.shape[0], dtype=points.dtype)
+                rules[entity_type] = (points, weights, None)
         else:
             degree = md["quadrature_degree"]
             points, weights, tensor_factors = create_quadrature_points_and_weights(
@@ -270,16 +281,10 @@ def _group_integrands_by_quadrature_rule(
                 for i in points
             }
 
-        for cell_type, (points, weights, tensor_factors) in rules.items():
-            points = np.asarray(points)
-            weights = np.asarray(weights)
-            rule = QuadratureRule(points, weights, tensor_factors)
-
-            if cell_type not in grouped_integrands:
-                grouped_integrands[cell_type] = {}
-            if rule not in grouped_integrands[cell_type]:
-                grouped_integrands[cell_type][rule] = []
-            grouped_integrands[cell_type][rule].append(integral.integrand())
+        for entity_type, (points, weights, tensor_factors) in rules.items():
+            rule = QuadratureRule(np.asarray(points), np.asarray(weights), tensor_factors)
+            rules_of_entity = grouped_integrands.setdefault(entity_type, {})
+            rules_of_entity.setdefault(rule, []).append(integral.integrand())
     return grouped_integrands
 
 
