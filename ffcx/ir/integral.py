@@ -652,6 +652,9 @@ def analyse_dependencies(F, mt_unique_table_reference):
     All other nodes are 'inactive'.
     Varying nodes are identified by their tables ('tr'). All their parent
     nodes are also set to 'varying' - any remaining active nodes are 'piecewise'.
+    Each piecewise node also gets 'cellwise_constant'. The flag is True if
+    the node has equal values at every point of the cell, not only at the
+    points of the rule.
     """
     # Set targets, and dependencies to 'active'
     targets = [i for i, v in F.nodes.items() if v.get("target")]
@@ -699,6 +702,19 @@ def analyse_dependencies(F, mt_unique_table_reference):
     for _, v in F.nodes.items():
         if v["status"] == "active":
             v["status"] = "piecewise"
+
+    # A piecewise node has equal values at the points of this rule. Mark the
+    # piecewise nodes with equal values at every point of the cell. Other
+    # rules of the kernel may reuse those values. The operands of a node come
+    # before the node.
+    for i, v in F.nodes.items():
+        if v["status"] != "piecewise":
+            continue
+        if v.get("mt") is not None:
+            tr = v.get("tr")
+            v["cellwise_constant"] = tr is None or tr.is_constant
+        else:
+            v["cellwise_constant"] = all(F.nodes[j]["cellwise_constant"] for j in F.out_edges[i])
 
 
 def replace_quadratureweight(expression):

@@ -4,6 +4,8 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
+import ctypes
+import importlib.util
 import math
 import os
 import re
@@ -19,6 +21,7 @@ import ufl
 from sympy.abc import x, y, z
 
 import ffcx.codegeneration.jit
+import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 
 
@@ -2598,50 +2601,226 @@ def test_bessel_functions(compile_args):
     assert np.isclose(J[0], 0.5 * (b - a) * (f(a) + f(b)))
 
 
-@pytest.mark.parametrize("degree", [1, 2])
-@pytest.mark.parametrize("integral_type", ["cell", "exterior_facet"])
-def test_single_point_rule_does_not_leak_into_other_rules(compile_args, integral_type, degree):
-    """Test a kernel with a one-point rule and a rule with several points.
+def create_custom_measure(measure_name, points, weights):
+    """Create a measure with a custom quadrature rule.
 
-    Under a rule with a single point, every table is piecewise. The value of
-    a coefficient at that point must not be reused at the points of another
-    rule, so the kernel of ``quadratic + linear`` must give the sum of the element vectors
-    of ``quadratic`` and ``linear`` compiled as separate forms, with the same rules.
+    Args:
+        measure_name: The name of the measure, e.g. ``"dx"`` or ``"ds"``.
+        points: The points of the rule on the reference entity of the measure.
+        weights: The weights of the rule.
+
+    Returns:
+        The measure.
     """
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
-    element = basix.ufl.element("Lagrange", "triangle", degree)
-    space = ufl.FunctionSpace(domain, element)
-    u, v = ufl.Coefficient(space), ufl.TestFunction(space)
-    measure = ufl.Measure("dx" if integral_type == "cell" else "ds", domain=domain)
+    metadata = {
+        "quadrature_rule": "custom",
+        "quadrature_points": np.array(points),
+        "quadrature_weights": np.array(weights),
+    }
+    return ufl.Measure(measure_name, metadata=metadata)
 
-    quadratic = u * v * measure(degree=2 * degree)
-    linear = (u * v.dx(0) + u.dx(0) * v) * measure(degree=1)
-    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
-        [quadratic + linear, quadratic, linear], cffi_extra_compile_args=compile_args
-    )
 
-    ffi = module.ffi
-    num_dofs = element.dim
-    coefficients = np.linspace(1.0, 5.0, num_dofs) ** 2
-    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-    entity = np.zeros(1, dtype=np.int32)
-    permutation = np.zeros(1, dtype=np.uint8)
+def create_rule_measures(rules, measure_name, dimension):
+    """Create two measures of one integral type with different rules.
 
-    def element_vector(form):
-        A = np.zeros(num_dofs)
-        offsets = form.form_integral_offsets
-        integral = form.form_integrals[offsets[getattr(module.lib, integral_type)]]
-        integral.tabulate_tensor_float64(
-            ffi.cast("double *", A.ctypes.data),
-            ffi.cast("double *", coefficients.ctypes.data),
-            ffi.NULL,
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.cast("int *", entity.ctypes.data),
-            ffi.cast("uint8_t *", permutation.ctypes.data),
-            ffi.NULL,
+    Args:
+        rules: The kind of rules:
+
+            - ``"one point and several points"``: rules of degree one and two.
+            - ``"two single points"``: the rule of degree one and a custom
+              rule at another point.
+            - ``"points on two lines"``: two custom rules with points on
+              lines of constant y.
+        measure_name: The name of the measures.
+        dimension: The dimension of the entities the measures integrate over.
+
+    Returns:
+        The two measures.
+    """
+    measure = ufl.Measure(measure_name)
+    if rules == "one point and several points":
+        return [measure(degree=2), measure(degree=1)]
+    if rules == "two single points":
+        point = [0.2, 0.3, 0.1][:dimension]
+        return [measure(degree=1), create_custom_measure(measure_name, [point], [0.5])]
+    other_coordinates = [0.2] * (dimension - 2)
+    return [
+        create_custom_measure(
+            measure_name,
+            [[0.2, y, *other_coordinates], [0.6, y, *other_coordinates]],
+            [0.25, 0.25],
         )
-        return A
+        for y in (0.25, 0.6)
+    ]
 
-    combined = element_vector(compiled_forms[0])
-    separate = element_vector(compiled_forms[1]) + element_vector(compiled_forms[2])
-    np.testing.assert_allclose(combined, separate, rtol=1e-13)
+
+def create_element_vectors(forms, backend, compile_args, tmp_path):
+    """Create the element vector of each form on one or two cells.
+
+    Args:
+        forms: Linear forms in one coefficient, with one integral type each.
+        backend: The language of the kernels, ``"C"`` or ``"numba"``.
+        compile_args: Arguments for the C compiler.
+        tmp_path: A directory for the module of the numba kernels.
+
+    Returns:
+        The element vector of each form, on the cells of
+        ``cell_coordinates`` and with the coefficients ``(1, ..., 25)``.
+    """
+    if backend == "C":
+        compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+            forms, cffi_extra_compile_args=compile_args
+        )
+        ffi = module.ffi
+        kernels = [form.form_integrals[0].tabulate_tensor_float64 for form in compiled_forms]
+
+        c_types = {np.float64: "double", np.intc: "int", np.uint8: "uint8_t"}
+
+        def pointer(array):
+            return ffi.cast(f"{c_types[array.dtype.type]} *", array.ctypes.data)
+
+        null = ffi.NULL
+    else:
+        numba = pytest.importorskip("numba")
+        from ffcx.codegeneration.numba.utils import ufcx_kernel_signature
+        from ffcx.compiler import compile_ufl_objects
+
+        options = ffcx.options.get_options({"language": "numba", "scalar_type": "float64"})
+        names = {id(form): f"form{i}" for i, form in enumerate(forms)}
+        (source,), (suffix,) = compile_ufl_objects(
+            forms, options, object_names=names, namespace="rules"
+        )
+        path = tmp_path / f"rules{suffix}"
+        path.write_text(source)
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        signature = ufcx_kernel_signature(np.float64, np.float64)
+        kernels = [
+            numba.cfunc(signature, nopython=True)(
+                getattr(module, f"form_rules_{names[id(form)]}").form_integrals[0].tabulate_tensor
+            ).ctypes
+            for form in forms
+        ]
+
+        def pointer(array):
+            return array.ctypes.data_as(ctypes.POINTER(np.ctypeslib.as_ctypes_type(array.dtype)))
+
+        null = None
+
+    integral_type = forms[0].integrals()[0].integral_type()
+    (argument,) = forms[0].arguments()
+    domain = ufl.domain.extract_unique_domain(argument)
+    num_cells = 2 if integral_type == "interior_facet" else 1
+    num_dofs = num_cells * argument.ufl_element().dim
+    coefficients = np.linspace(1.0, 5.0, num_dofs) ** 2
+
+    # Coordinates of two neighbouring cells. Only interior facets use the
+    # second cell. The quadrilaterals and hexahedra are not parallelepipeds,
+    # so their Jacobians vary.
+    cell_coordinates = {
+        "triangle": [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.2, 1.1, 0.0]],
+        ],
+        "quadrilateral": [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.3, 1.2, 0.0]],
+            [[1.0, 0.0, 0.0], [2.1, 0.2, 0.0], [1.3, 1.2, 0.0], [2.0, 1.5, 0.0]],
+        ],
+        "tetrahedron": [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.1, 1.2, 1.3]],
+        ],
+        "hexahedron": [
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [1.2, 1.3, 1.1],
+            ],
+            [
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [2.1, 1.2, 0.0],
+                [1.0, 0.0, 1.0],
+                [2.0, 0.0, 1.0],
+                [1.2, 1.3, 1.1],
+                [2.2, 1.1, 1.3],
+            ],
+        ],
+    }
+    coords = np.array(cell_coordinates[domain.ufl_cell().cellname][:num_cells])
+    entities = np.array([0, 1], dtype=np.intc)
+    permutations = np.zeros(2, dtype=np.uint8)
+
+    vectors = []
+    for kernel in kernels:
+        A = np.zeros(num_dofs)
+        kernel(
+            pointer(A),
+            pointer(coefficients),
+            null,
+            pointer(coords),
+            pointer(entities),
+            pointer(permutations),
+            null,
+        )
+        vectors.append(A)
+    return vectors
+
+
+# The codimension of the entities each measure integrates over
+MEASURE_CODIMENSIONS = {"dx": 0, "ds": 1, "dS": 1, "dr": 2}
+
+# Each cell with each measure and each kind of rules. Only cells in 3D have
+# ridges. Points on lines of constant y only give piecewise tables that
+# differ between the rules in quadrilaterals and hexahedra.
+RULE_CASES = [
+    (cell, measure_name, rules)
+    for cell in ["triangle", "quadrilateral", "tetrahedron", "hexahedron"]
+    for measure_name in MEASURE_CODIMENSIONS
+    for rules in ["one point and several points", "two single points", "points on two lines"]
+    if MEASURE_CODIMENSIONS[measure_name] < ufl.Cell(cell).topological_dimension
+    and (
+        rules != "points on two lines"
+        or (cell in ("quadrilateral", "hexahedron") and measure_name == "dx")
+    )
+]
+
+
+@pytest.mark.parametrize("backend", ["C", "numba"])
+@pytest.mark.parametrize(("cell", "measure_name", "rules"), RULE_CASES)
+def test_rules_do_not_share_values_at_their_points(
+    compile_args, backend, cell, measure_name, rules, tmp_path
+):
+    """Test that the kernel of a sum of forms with two rules equals the sum of their kernels.
+
+    A piecewise table has equal values at the points of its rule, but can
+    have other values at the points of another rule. Every table of a rule
+    with a single point is piecewise. On points along a line of constant y,
+    the derivative in x of a bilinear function is piecewise. The other rule
+    must not reuse these values. In numba, which has no block scope, the
+    values also need their own names, or the loop of the other rule
+    overwrites them.
+    """
+    tdim = ufl.Cell(cell).topological_dimension
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    u, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    if measure_name == "dS":
+        u, v = u("+"), v("+")
+    dimension = tdim - MEASURE_CODIMENSIONS[measure_name]
+    forms = [
+        u * v * measure(domain=domain)
+        for measure in create_rule_measures(rules, measure_name, dimension)
+    ]
+
+    combined, *separate = create_element_vectors(
+        [forms[0] + forms[1], *forms], backend, compile_args, tmp_path
+    )
+    np.testing.assert_allclose(combined, sum(separate), rtol=1e-13)
