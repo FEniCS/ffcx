@@ -31,7 +31,15 @@ class QuadratureRule:
         self.weights = weights
         self.tensor_factors = tensor_factors
         self.has_tensor_factors = tensor_factors is not None
-        self._hash = None
+
+        # Equal rules must have equal hashes, so equality and hash use the
+        # same exact data: the points and weights as float64
+        points64 = np.ascontiguousarray(points, dtype=np.float64)
+        weights64 = np.ascontiguousarray(weights, dtype=np.float64)
+        self._key = (points64.shape, points64.tobytes(), weights64.shape, weights64.tobytes())
+        self.hash_obj = hashlib.sha1(points64)
+        self.hash_obj.update(weights64)
+        self._hash = int(self.hash_obj.hexdigest(), 16)
 
     @property
     def num_points(self) -> list[int]:
@@ -41,17 +49,17 @@ class QuadratureRule:
 
     def __hash__(self):
         """Hash."""
-        if self._hash is None:
-            # Rules with equal points and other weights are different rules,
-            # so their names in generated code must differ
-            self.hash_obj = hashlib.sha1(self.points)
-            self.hash_obj.update(np.ascontiguousarray(self.weights, dtype=np.float64))
-            self._hash = int(self.hash_obj.hexdigest(), 32)
         return self._hash
 
     def __eq__(self, other):
-        """Check equality."""
-        return np.allclose(self.points, other.points) and np.allclose(self.weights, other.weights)
+        """Check equality.
+
+        Rules are equal if their points and weights are exactly equal. Rules
+        at the same points with other weights are different rules.
+        """
+        if not isinstance(other, QuadratureRule):
+            return NotImplemented
+        return self._key == other._key
 
     def id(self):
         """Return unique deterministic identifier.
