@@ -2620,38 +2620,55 @@ def create_custom_measure(measure_name, points, weights):
     return ufl.Measure(measure_name, metadata=metadata)
 
 
-def create_rule_measures(rules, measure_name, dimension):
-    """Create two measures of one integral type with different rules.
+def create_forms(rules, u, v, measure_name, dimension):
+    """Create two linear forms of one integral type with different rules.
+
+    FFCx orders the rules of a kernel by their integrands. The kernel
+    computes the piecewise values of the first rule, and runs its loop,
+    before it does so for the second rule.
 
     Args:
         rules: The kind of rules:
 
-            - ``"one point and several points"``: rules of degree one and two.
+            - ``"one point first"``: a rule of degree one, which comes first,
+              and a rule of degree two.
+            - ``"several points first"``: a rule of degree two, which comes
+              first, and a rule of degree one.
             - ``"two single points"``: the rule of degree one and a custom
               rule at another point.
             - ``"points on two lines"``: two custom rules with points on
               lines of constant y.
+        u: The coefficient.
+        v: The test function, with two components.
         measure_name: The name of the measures.
         dimension: The dimension of the entities the measures integrate over.
 
     Returns:
-        The two measures.
+        The two forms.
     """
-    measure = ufl.Measure(measure_name)
-    if rules == "one point and several points":
-        return [measure(degree=2), measure(degree=1)]
+    domain = ufl.domain.extract_unique_domain(u)
+    measure = ufl.Measure(measure_name, domain=domain)
+    # In the second form, the coefficient is a factor of both blocks of the
+    # element vector. The kernel multiplies that factor by the weight once.
+    first, second = u * v[0], u * (v[0] + v[1])
+    if rules == "one point first":
+        return [first * measure(degree=2), (second + u * v[1].dx(0)) * measure(degree=1)]
+    if rules == "several points first":
+        return [first * measure(degree=2), second * measure(degree=1)]
     if rules == "two single points":
         point = [0.2, 0.3, 0.1][:dimension]
-        return [measure(degree=1), create_custom_measure(measure_name, [point], [0.5])]
+        custom = create_custom_measure(measure_name, [point], [0.5])
+        return [first * measure(degree=1), second * custom(domain=domain)]
     other_coordinates = [0.2] * (dimension - 2)
-    return [
+    first_measure, second_measure = (
         create_custom_measure(
             measure_name,
             [[0.2, y, *other_coordinates], [0.6, y, *other_coordinates]],
             [0.25, 0.25],
-        )
+        )(domain=domain)
         for y in (0.25, 0.6)
-    ]
+    )
+    return [first * first_measure, second * second_measure]
 
 
 def create_element_vectors(forms, backend, compile_args, tmp_path):
@@ -2784,7 +2801,12 @@ RULE_CASES = [
     (cell, measure_name, rules)
     for cell in ["triangle", "quadrilateral", "tetrahedron", "hexahedron"]
     for measure_name in MEASURE_CODIMENSIONS
-    for rules in ["one point and several points", "two single points", "points on two lines"]
+    for rules in [
+        "one point first",
+        "several points first",
+        "two single points",
+        "points on two lines",
+    ]
     if MEASURE_CODIMENSIONS[measure_name] < ufl.Cell(cell).topological_dimension
     and (
         rules != "points on two lines"
@@ -2811,14 +2833,12 @@ def test_rules_do_not_share_values_at_their_points(
     tdim = ufl.Cell(cell).topological_dimension
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
     space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
-    u, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    test_space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    u, v = ufl.Coefficient(space), ufl.TestFunction(test_space)
     if measure_name == "dS":
         u, v = u("+"), v("+")
     dimension = tdim - MEASURE_CODIMENSIONS[measure_name]
-    forms = [
-        u * v * measure(domain=domain)
-        for measure in create_rule_measures(rules, measure_name, dimension)
-    ]
+    forms = create_forms(rules, u, v, measure_name, dimension)
 
     combined, *separate = create_element_vectors(
         [forms[0] + forms[1], *forms], backend, compile_args, tmp_path
