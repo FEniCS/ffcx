@@ -97,7 +97,15 @@ way, and uses sum factorisation only if it cuts them by at least the factor
 ``sum_factorization_min_speedup``, which defaults to ``1.33``. Low degree
 forms with several terms, such as a Poisson operator with degree 1 elements
 on quadrilaterals, then use ordinary quadrature. Linear forms are always sum factorised, since evaluating their
-coefficients one direction at a time pays even at low degree. Set
+coefficients one direction at a time pays even at low degree. So are
+bilinear forms with degree 1 arguments on a rule with two points in each
+direction (``quadrature_degree`` 2 or 3) whose terms each contain a
+derivative, such as Poisson and elasticity operators: FFCx then expands the
+contraction into scalar code that shares equal sums, which does much less
+work than the estimate assumes. The expansion is limited to keep the kernel
+within the instruction cache, so elasticity on hexahedra keeps ordinary
+quadrature, and uses the loop contraction if sum factorisation is
+requested. Set
 ``sum_factorization`` to ``"always"`` to use sum factorisation wherever it
 is available.
 

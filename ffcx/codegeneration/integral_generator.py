@@ -53,7 +53,7 @@ from ffcx.ir.sumfactorisation import (
     SumFactorisationPlan,
     constant_arguments,
     contraction_stage_size,
-    is_point_independent,
+    unrolls_matrix_contraction,
 )
 
 logger = logging.getLogger("ffcx")
@@ -2230,25 +2230,15 @@ class IntegralGenerator:
         of the form. Directions with fewer distinct signed columns are
         contracted first. Higher-degree contractions retain their loops.
         """
-        if iq.dim not in (2, 3) or len(group.terms[0].tables) != 2 or any(n != 2 for n in iq.sizes):
+        # Constant derivative directions offer substantial column reuse.
+        # Pure value tables already work well with the loop contraction,
+        # and a large expansion overflows the instruction cache.
+        if not unrolls_matrix_contraction(group, iq.sizes):
             return None
         sizes = [
             create_dof_index(td, self.backend.symbols.argument_loop_index(i)).sizes
             for i, td in enumerate(group.terms[0].tables)
         ]
-        if any(n != 2 for shape in sizes for n in shape):
-            return None
-        # Constant derivative directions offer substantial column reuse.
-        # Pure value tables already work well with the loop contraction.
-        if any(
-            not any(
-                is_point_independent(factor)
-                for td in term.tables
-                for factor in (td.tensor_factors or [])
-            )
-            for term in group.terms
-        ):
-            return None
         code: list[L.LNode] = [
             L.Comment("=== Sum factorisation: Q1 matrix contractions and tensor updates ==="),
             L.Comment(

@@ -230,6 +230,38 @@ def _group_size(group: ContractionGroup, num_points: list[int]) -> int:
     )
 
 
+# Most contributions to the entries of a matrix contraction expanded into
+# scalar code. Each takes some 15-20 bytes of machine code, so the
+# expansion stays within a 32 KiB instruction cache.
+_MAX_UNROLLED_CONTRIBUTIONS = 1024
+
+
+def unrolls_matrix_contraction(group: ContractionGroup, num_points: list[int]) -> bool:
+    """Check whether a group's matrix contraction is expanded into scalar code.
+
+    See `IntegralGenerator._sum_factorised_small_matrix`. It takes degree 1
+    arguments on two-point rules, where each contribution has a derivative
+    table constant in its direction, and expands every element tensor entry,
+    sharing equal sums. Its cost is that of the shared sums, well below the
+    estimate of `contraction_costs`.
+    """
+    if len(num_points) not in (2, 3) or any(n != 2 for n in num_points):
+        return False
+    tables = group.terms[0].tables
+    if len(tables) != 2 or any(f.values.shape[-1] != 2 for td in tables for f in _factors(td)):
+        return False
+    if not all(
+        any(is_point_independent(f) for td in term.tables for f in _factors(td))
+        for term in group.terms
+    ):
+        return False
+    contributions = sum(
+        len(row.single) + sum(len(members) for members in row.combined) for row in group.rows
+    )
+    entries = int(4 ** len(num_points))  # Both arguments have 2 dofs in each direction
+    return contributions * entries <= _MAX_UNROLLED_CONTRIBUTIONS
+
+
 def contraction_costs(
     num_points: list[int],
     block_contributions: dict[tuple[tuple[int, ...], ...], list[BlockDataT]],
@@ -244,8 +276,9 @@ def contraction_costs(
     the directions contracted so far and the points of the others.
     Stages leaving out arguments whose tables are constant (see
     `constant_arguments`) are counted in full. Counted as reduced, degree 1
-    Laplace-type forms on quadrilaterals would be estimated to pay, but
-    timing shows ordinary quadrature is still as fast or faster for them.
+    Laplace-type forms on hexahedra would be estimated to pay, but timing
+    shows ordinary quadrature is faster than their loop contraction (see
+    `unrolls_matrix_contraction` for the contraction that does pay).
     """
     whole, staged = 0, 0
     stages: set[tuple] = set()

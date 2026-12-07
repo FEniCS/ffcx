@@ -411,6 +411,35 @@ def test_sum_factorisation_min_speedup(name, P, expected):
     assert sum_factorised(form, "float64", sum_factorization="always")
 
 
+@pytest.mark.parametrize(
+    "name,cell_type,unrolled",
+    [
+        ("laplace", basix.CellType.quadrilateral, True),
+        ("elasticity", basix.CellType.quadrilateral, True),
+        ("laplace", basix.CellType.hexahedron, True),
+        ("elasticity", basix.CellType.hexahedron, False),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_unrolled_degree_1(
+    name, cell_type, unrolled, entity_ordered, compile_args, tmp_path
+):
+    """With 'auto', degree 1 contractions on two-point rules expanded into scalar code pay.
+
+    Expanding hexahedral elasticity would overflow the instruction cache,
+    so it uses ordinary quadrature, and loops if sum factorisation is
+    requested.
+    """
+    form, _ = sum_factorisation_forms(cell_type, 1, entity_ordered)[name]
+    form = sum(i.integrand() for i in form.integrals()) * ufl.dx(degree=2)
+    assert sum_factorised(form, "float64", sum_factorization="auto") == unrolled
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("Q1 matrix contractions" in source) == unrolled
+    args = (form, 0, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
 @pytest.mark.parametrize("cell_type", [basix.CellType.quadrilateral, basix.CellType.hexahedron])
 def test_sum_factorisation_diagonal(cell_type):
     """Assembling only the diagonal uses ordinary quadrature."""

@@ -51,7 +51,8 @@ FFCX_DEFAULT_OPTIONS = {
         "With sum_factorization 'auto', use sum factorization for a bilinear form only if it is "
         "estimated to cut the multiply-adds contracting the integrand with the argument tables "
         "by at least this factor. Its loops cost more per operation, so with few dofs ordinary "
-        "quadrature is faster.",
+        "quadrature is faster. Degree 1 contractions on two-point rules expanded into scalar code "
+        "always pay.",
         None,
     ),
     "table_rtol": (

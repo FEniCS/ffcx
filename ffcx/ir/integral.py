@@ -42,6 +42,7 @@ from ffcx.ir.sumfactorisation import (
     evaluation_stage_sizes,
     factorises,
     plan_sum_factorisation,
+    unrolls_matrix_contraction,
 )
 
 logger = logging.getLogger("ffcx")
@@ -335,16 +336,26 @@ def _compute_integral_ir(
     plan = None
     if sum_factorise:
         max_scalars = _max_sum_factorisation_scalars(F, _argkeys, quadrature_rule, p)
+        plan = plan_sum_factorisation(quadrature_rule, block_contributions, max_scalars)
         # Unless sum factorisation is requested, check that a bilinear form
         # has enough dofs for the stages to save enough work to pay for
         # their loops. A linear form's contraction is cheap either way, and
-        # evaluating its coefficients one direction at a time pays.
-        pays = True
-        if rank > 1 and p["sum_factorization"] == "auto":
-            whole, staged = contraction_costs(quadrature_rule.num_points, block_contributions)
-            pays = whole >= float(p["sum_factorization_min_speedup"]) * staged
-        if pays:
-            plan = plan_sum_factorisation(quadrature_rule, block_contributions, max_scalars)
+        # evaluating its coefficients one direction at a time pays. So does
+        # a degree 1 contraction expanded into scalar code.
+        num_points = quadrature_rule.num_points
+        if (
+            plan is not None
+            and rank > 1
+            and p["sum_factorization"] == "auto"
+            and not all(
+                unrolls_matrix_contraction(group, num_points)
+                for batch in plan.batches
+                for group in batch
+            )
+        ):
+            whole, staged = contraction_costs(num_points, block_contributions)
+            if whole < float(p["sum_factorization_min_speedup"]) * staged:
+                plan = None
         if plan is None:
             # The contraction doesn't pay, or its arrays don't fit the stack limit
             _strip_tensor_factors(F)
