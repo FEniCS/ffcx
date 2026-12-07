@@ -78,15 +78,15 @@ class FFCXBackendAccess:
         """Format a terminal."""
         e = mt.terminal
         # Call appropriate handler, depending on the type of e
-        handler = self.call_lookup.get(type(e), False)  # type: ignore
+        handler = self.call_lookup.get(type(e))
 
-        if not handler:
+        if handler is None:
             # Look for parent class types instead
             for k in self.call_lookup.keys():
                 if isinstance(e, k):
                     handler = self.call_lookup[k]
                     break
-        if handler:
+        if handler is not None:
             return handler(mt, tabledata, quadrature_rule)
         else:
             raise RuntimeError(f"Not handled: {type(e)}")
@@ -114,7 +114,7 @@ class FFCXBackendAccess:
             return self.symbols.coefficient_dof_access(mt.terminal, begin)
         else:
             # Return symbol, see definitions for computation
-            return self.symbols.coefficient_value(mt)
+            return self.symbols.coefficient_value(mt, tabledata, quadrature_rule)
 
     def constant(
         self,
@@ -128,7 +128,10 @@ class FFCXBackendAccess:
         return self.symbols.constant_index_access(mt.terminal, mt.flat_component)
 
     def spatial_coordinate(
-        self, mt: ModifiedTerminal, tabledata: UniqueTableReferenceT, num_points: QuadratureRule
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT,
+        quadrature_rule: QuadratureRule,
     ):
         """Access a spatial coordinate."""
         if mt.global_derivatives:
@@ -149,14 +152,10 @@ class FFCXBackendAccess:
             else:
                 index = iq * gdim + mt.flat_component
             return x[index]
-        elif self.integral_type == "expression":
-            # Physical coordinates are computed by code generated in
-            # definitions
-            return self.symbols.x_component(mt)
         else:
             # Physical coordinates are computed by code generated in
             # definitions
-            return self.symbols.x_component(mt)
+            return self.symbols.x_component(mt, tabledata, quadrature_rule)
 
     def cell_coordinate(self, mt, tabledata, num_points):
         """Access a cell coordinate."""
@@ -220,11 +219,11 @@ class FFCXBackendAccess:
             # getting here
             raise RuntimeError("Expecting reference facet coordinate to be symbolically rewritten.")
 
-    def jacobian(self, mt, tabledata, num_points):
+    def jacobian(self, mt, tabledata, quadrature_rule):
         """Access a jacobian."""
         if mt.averaged is not None:
             raise RuntimeError("Not expecting average of Jacobian.")
-        return self.symbols.J_component(mt)
+        return self.symbols.J_component(mt, tabledata, quadrature_rule)
 
     def reference_cell_volume(self, mt, tabledata, access):
         """Access a reference cell volume."""

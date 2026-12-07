@@ -44,9 +44,9 @@ class Formatter(FormatterInterface):
         if dtype == L.DataType.REAL:
             return f"np.{self.real_type}"
         if dtype == L.DataType.INT:
-            return f"np.{np.int32}"
+            return "np.int32"
         if dtype == L.DataType.BOOL:
-            return f"np.{np.bool}"
+            return "np.bool_"
         raise ValueError(f"Invalid dtype: {dtype}")
 
     @singledispatchmethod
@@ -103,6 +103,12 @@ class Formatter(FormatterInterface):
         av = build_initializer_lists(arr.values)
         av = f"np.array({av}, dtype={typename})"
         return f"{symbol} = {av}\n"
+
+    @__call__.register
+    def _(self, call: L.CallOp) -> str:
+        """Format a call to a (sub-)kernel."""
+        args = ", ".join(self(arg) for arg in call.args)
+        return f"{call.func}({args})\n"
 
     @__call__.register
     def _(self, arr: L.ArrayAccess) -> str:

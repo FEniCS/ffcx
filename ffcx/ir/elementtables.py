@@ -1,4 +1,4 @@
-# Copyright (C) 2013-2017 Martin Sandve Alnæs
+# Copyright (C) 2013-2026 Martin Sandve Alnæs, Jørgen S. Dokken and Paul T. Kühner
 #
 # This file is part of FFCx. (https://www.fenicsproject.org)
 #
@@ -8,14 +8,16 @@
 import logging
 import typing
 
+import basix
 import basix.ufl
 import numpy as np
 import numpy.typing as npt
 import ufl
 
+from ffcx.analysis import interpolation_has_runtime_table
 from ffcx.definitions import entity_types
 from ffcx.element_interface import basix_index, tensor_product_factorisation
-from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
+from ffcx.ir.analysis.modified_terminals import ModifiedTerminal, modified_terminal_arguments
 from ffcx.ir.representationutils import (
     QuadratureRule,
     create_quadrature_points_and_weights,
@@ -47,9 +49,31 @@ class ModifiedTerminalElement(typing.NamedTuple):
     """Modified terminal element."""
 
     element: basix.ufl._ElementBase
-    averaged: str
+    averaged: str | None
     local_derivatives: tuple[int, ...]
     fc: int
+
+
+class InterpolatedTableT(typing.NamedTuple):
+    """Data for an element table that has to be built for each cell.
+
+    Interpolating an expression that is only linear in an argument brings
+    coefficients into the interpolation, so the argument's table depends on the
+    cell. It is ``table[q, j...] = sum_p contraction[q, p] * E[p, flat_component, j...]``,
+    where ``E`` is the interpolated expression evaluated at the target element's
+    interpolation points for each dof of each argument it is linear in. There is
+    one dof axis per argument, so an expression bilinear in two arguments gives
+    a table that is a dense element tensor block.
+    """
+
+    #: The interpolation the table stands for.
+    interpolation: ufl.Interpolate
+    #: The target element table contracted with the interpolation matrix.
+    contraction: npt.NDArray[np.float64]
+    #: Component of the interpolated expression that the table takes.
+    flat_component: int
+    #: Number of degrees of freedom on each dof axis, one per argument.
+    dof_dims: tuple[int, ...] = ()
 
 
 class UniqueTableReferenceT(typing.NamedTuple):
@@ -68,6 +92,8 @@ class UniqueTableReferenceT(typing.NamedTuple):
     tensor_factors: list["UniqueTableReferenceT"] | None = None
     # Element dof of each flat tensor product index, if not the index itself
     tensor_permutation: np.typing.NDArray[np.int32] | None = None
+    #: Set when the table has to be built for each cell rather than tabulated.
+    interpolation: InterpolatedTableT | None = None
 
     @property
     def has_tensor_factorisation(self):
@@ -221,17 +247,21 @@ def get_ffcx_table_values(
 def generate_psi_table_name(
     quadrature_rule: QuadratureRule,
     element_counter,
-    averaged: str,
+    averaged: str | None,
     entity_type: entity_types,
     derivative_counts,
     flat_component,
+    interpolated_from: int | None = None,
 ):
     """Generate a name for the psi table.
 
     Format:
-        FE#_C#_D###[_AC|_AF|][_F|V][_Q#], where '#' will be an integer value and:
+        FE#[_I#]_C#_D###[_AC|_AF|][_F|V][_Q#], where '#' will be an integer value and:
         - FE is a simple counter to distinguish the various bases, it will be
           assigned in an arbitrary fashion.
+        - I marks that the table is an interpolation into FE#, numbered by the
+          order the interpolations appear in the integral. Two interpolations
+          into the same space would otherwise share a name.
         - C is the component number if any (this does not yet take into account
           tensor valued functions)
         - D is the number of derivatives in each spatial direction if any.
@@ -242,8 +272,23 @@ def generate_psi_table_name(
         - V marks that the first array dimension enumerates vertices on the cell
         - Q unique ID of quadrature rule, to distinguish between tables
           in a mixed quadrature rule setting
+    Args:
+        quadrature_rule: The quadrature rule the table is evaluated at.
+        element_counter: The number of the element the table is for.
+        averaged: The entity the values are averaged over, ``"cell"`` or ``"facet"``,
+            or ``None``.
+        entity_type: The type of entity the table is evaluated on.
+        derivative_counts: The number of derivatives in each reference direction.
+        flat_component: The flat component of the table, or ``None``.
+        interpolated_from: The number of the interpolation the table is for, or
+            ``None`` if it is not for an interpolation.
+
+    Returns:
+        The table name.
     """
     name = f"FE{element_counter:d}"
+    if interpolated_from is not None:
+        name += f"_I{interpolated_from:d}"
     if flat_component is not None:
         name += f"_C{flat_component:d}"
     if any(derivative_counts):
@@ -254,20 +299,25 @@ def generate_psi_table_name(
     return name
 
 
-def get_modified_terminal_element(mt) -> ModifiedTerminalElement | None:
+def get_modified_terminal_element(mt: ModifiedTerminal) -> ModifiedTerminalElement | None:
     """Get modified terminal element."""
+    terminal = mt.terminal
     gd = mt.global_derivatives
     ld = mt.local_derivatives
-    domain = ufl.domain.extract_unique_domain(mt.terminal)
+    domain = ufl.domain.extract_unique_domain(terminal)
     # Extract element from FormArguments and relevant GeometricQuantities
-    if isinstance(mt.terminal, ufl.classes.FormArgument):
+    # `FormArgument` does not declare `ufl_element`, but its subclasses do.
+    if isinstance(terminal, ufl.Argument | ufl.Coefficient | ufl.Interpolate):
         if gd and mt.reference_value:
             raise RuntimeError("Global derivatives of reference values not defined.")
         elif ld and not mt.reference_value:
             raise RuntimeError("Local derivatives of global values not defined.")
-        element = mt.terminal.ufl_function_space().ufl_element()  # type: ignore
+        # An interpolation is tabulated in the space it interpolates into. The
+        # resulting table is contracted with the interpolation operator in
+        # `build_optimized_tables`.
+        element = terminal.ufl_element()
         fc = mt.flat_component
-    elif isinstance(mt.terminal, ufl.classes.SpatialCoordinate):
+    elif isinstance(terminal, ufl.classes.SpatialCoordinate):
         if mt.reference_value:
             raise RuntimeError("Not expecting reference value of x.")
         if gd:
@@ -281,7 +331,7 @@ def get_modified_terminal_element(mt) -> ModifiedTerminalElement | None:
             fc = mt.flat_component  # x-component
             assert len(mt.component) == 1
             assert mt.component[0] == mt.flat_component
-    elif isinstance(mt.terminal, ufl.classes.Jacobian):
+    elif isinstance(terminal, ufl.classes.Jacobian):
         if mt.reference_value:
             raise RuntimeError("Not expecting reference value of J.")
         if gd:
@@ -297,6 +347,7 @@ def get_modified_terminal_element(mt) -> ModifiedTerminalElement | None:
 
     assert (mt.averaged is None) or not (ld or gd)
     assert isinstance(domain, ufl.Mesh)
+    assert isinstance(element, basix.ufl._ElementBase)
 
     # Change derivatives format for table lookup
     tdim = domain.topological_dimension
@@ -358,9 +409,50 @@ def permute_quadrature_quadrilateral(points, reflections=0, rotations=0):
     return output
 
 
+def interpolated_elements(interpolation: ufl.Interpolate) -> tuple[basix.ufl._ElementBase, ...]:
+    """Get the elements whose dofs the tables of an interpolation are indexed by.
+
+    One for each argument the interpolated expression is linear in, ordered by
+    argument number, see `modified_terminal_arguments`.
+
+    Args:
+        interpolation: The interpolation.
+    """
+    elements = []
+    for argument in modified_terminal_arguments(interpolation):
+        element = argument.ufl_function_space().ufl_element()
+        assert isinstance(element, basix.ufl._ElementBase)
+        elements.append(element)
+    return tuple(elements)
+
+
+def _interpolation_operator(
+    interpolation: ufl.Interpolate, flat_component: int
+) -> npt.NDArray[np.float64]:
+    """Build the reference interpolation operator of an interpolation.
+
+    Args:
+        interpolation: The interpolation.
+        flat_component: The flat component the table is for, of the target and,
+            as both have the same block size, of the source.
+
+    Returns:
+        The matrix mapping the dofs a component table of the source element is
+        indexed by onto those of the interpolation target element.
+    """
+    target_element = interpolation.ufl_element()
+    assert isinstance(target_element, basix.ufl._ElementBase)
+    # The elements whose dofs the component tables are indexed by. Compile-time
+    # tables are rank 1, and source and target have the same block size.
+    (dof_element,) = interpolated_elements(interpolation)
+    source, _, _ = dof_element.get_component_element(flat_component)
+    target, _, _ = target_element.get_component_element(flat_component)
+    return basix.compute_interpolation_operator(source.basix_element, target.basix_element)
+
+
 def build_optimized_tables(
     quadrature_rule: QuadratureRule,
-    cell: ufl.Cell,
+    cell: ufl.Cell | None,
     integral_type: typing.Literal["interior_facet", "exterior_facet", "ridge", "cell", "vertex"],
     entity_type: entity_types,
     modified_terminals: typing.Iterable[ModifiedTerminal],
@@ -396,10 +488,21 @@ def build_optimized_tables(
         res = get_modified_terminal_element(mt)
         if res:
             analysis[mt] = res
-
+    if cell is None:
+        # An expression without a domain, such as a literal, needs no tables
+        if analysis:
+            raise ValueError("Element tables are needed, but there is no cell to evaluate them on.")
+        return {}
     # Build element numbering using topological ordering so subelements
     # get priority
     all_elements = [res[0] for res in analysis.values()]
+    # Number the interpolations by the order they appear in, so that two
+    # interpolations into the same space get different table names.
+    interpolations = dict.fromkeys(
+        mt.terminal for mt in modified_terminals if isinstance(mt.terminal, ufl.Interpolate)
+    )
+    interpolation_numbers = {interpolation: i for i, interpolation in enumerate(interpolations)}
+
     unique_elements = ufl.algorithms.sort_elements(
         set(ufl.algorithms.analysis.extract_sub_elements(all_elements))
     )
@@ -411,13 +514,15 @@ def build_optimized_tables(
     all_tensor_factors: list[UniqueTableReferenceT] = []
     tensor_n = 0
 
-    for mt in modified_terminals:
-        res = analysis.get(mt)
-        if not res:
-            continue
-        element, avg, local_derivatives, flat_component = res
-
+    for mt, (element, avg, local_derivatives, flat_component) in analysis.items():
         # Generate table and store table name with modified terminal
+
+        # The element whose dofs the table is indexed by. For an interpolation
+        # this is the argument's element, not the element that is tabulated.
+        interpolation = mt.terminal if isinstance(mt.terminal, ufl.Interpolate) else None
+        dof_elements = () if interpolation is None else interpolated_elements(interpolation)
+        dof_element = element if interpolation is None else dof_elements[0]
+        interpolated_from = None if interpolation is None else interpolation_numbers[interpolation]
 
         # Build name for this particular table
         element_number = element_numbers[element]
@@ -428,6 +533,7 @@ def build_optimized_tables(
             entity_type,
             local_derivatives,
             flat_component,
+            interpolated_from,
         )
 
         # FIXME - currently just recalculate the tables every time,
@@ -607,6 +713,59 @@ def build_optimized_tables(
                 flat_component,
                 codim,
             )
+        if interpolation is not None and interpolation_has_runtime_table(interpolation):
+            # The interpolated expression brings coefficients along, so the
+            # table is only known per cell. Contract the target table with the
+            # interpolation matrix here; the generated code contracts that with
+            # the expression evaluated at the interpolation points.
+            # The contraction is that of the first entity, which only holds
+            # for tables evaluated in the cell.
+            if entity_type != "cell" or integral_type not in ("cell", "expression"):
+                raise NotImplementedError(
+                    "Interpolating an expression that is only linear in the argument is "
+                    "only supported in cell integrals and in expressions evaluated in "
+                    f"cells, not for {integral_type} on {entity_type}s."
+                )
+            # The table is read by quadrature point, see `ttype` below, which
+            # the single row of an averaged table has none of.
+            if avg:
+                raise NotImplementedError(
+                    "Averaging an interpolation of an expression that is only linear "
+                    "in the argument is not supported."
+                )
+            component_element, _, _ = element.get_component_element(flat_component)
+            interpolation_matrix = component_element.basix_element.interpolation_matrix
+            contraction = t["array"][0, 0] @ interpolation_matrix
+            dof_dims = tuple(dof.dim for dof in dof_elements)
+            mt_tables[mt] = UniqueTableReferenceT(
+                name=name,
+                # A placeholder of the leading dof axis' extent: the values are
+                # filled per cell, and a rank 2 table is read directly rather
+                # than through `table_access`.
+                values=np.zeros((1, 1, contraction.shape[0], dof_dims[0])),
+                offset=0,
+                block_size=1,
+                # Same for every entity, but varies with the quadrature point.
+                ttype="uniform",
+                is_permuted=False,
+                interpolation=InterpolatedTableT(
+                    interpolation, contraction, flat_component, dof_dims
+                ),
+            )
+            continue
+
+        if interpolation is not None:
+            # Interpolation is linear in the argument, so its table is the
+            # target space table contracted with the reference interpolation
+            # operator. The dof axis then runs over the argument's own dofs, so
+            # the offset and stride into the dof array are its element's.
+            _, source_offset, source_stride = dof_element.get_component_element(flat_component)
+            t = {
+                "array": t["array"] @ _interpolation_operator(interpolation, flat_component),
+                "offset": source_offset,
+                "stride": source_stride,
+            }
+
         # Clean up table
         tbl = clamp_table_small_numbers(t["array"], rtol=rtol, atol=atol)
         tabletype = analyse_table_type(tbl)
@@ -644,6 +803,10 @@ def build_optimized_tables(
             use_sum_factorization
             and factorisation is not None
             and quadrature_rule.has_tensor_factors
+            # The table of an interpolation is contracted with the
+            # interpolation operator, which the 1D tables of its target
+            # element leave out, so it is accessed whole.
+            and interpolation is None
         ):
             factors, tensor_perm = factorisation
             tensor_factors = []
@@ -673,9 +836,12 @@ def build_optimized_tables(
                     mt_tables[ut.name] = ut
                     tensor_n += 1
 
-        if mt.restriction == "-" and isinstance(mt.terminal, ufl.classes.FormArgument):
-            # offset = 0 or number of element dofs, if restricted to "-"
-            cell_offset = element.dim
+        if mt.restriction == "-" and isinstance(
+            mt.terminal, ufl.classes.FormArgument | ufl.Interpolate
+        ):
+            # offset = 0 or number of element dofs, if restricted to "-". For an
+            # interpolation these are the dofs of the argument it interpolates.
+            cell_offset = dof_element.dim
 
         offset = cell_offset + t["offset"]
         block_size = t["stride"]

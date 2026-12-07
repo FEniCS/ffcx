@@ -26,6 +26,7 @@ import ufl
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
 from ffcx.codegeneration.definitions import create_dof_index, create_quadrature_index
+from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.optimizer import (
     children,
     expr_key,
@@ -616,20 +617,17 @@ class IntegralGenerator:
 
     def init_scopes(self):
         """Initialize variable scope dicts."""
-        # Reset variables, separate sets for each quadrature rule
+        # One scope per quadrature rule. The piecewise values of a rule hold
+        # at the points of that rule only, so no rule reads another's scope.
         self.scopes = {
             quadrature_rule: {} for quadrature_rule in self.ir.expression.integrand.keys()
         }
-        self.scopes[(None, None)] = {}
 
     def set_var(self, quadrature_rule, domain, v, vaccess):
         """Set a new variable in variable scope dicts.
 
-        Scope is determined by quadrature_rule which identifies the
-        quadrature loop scope or None if outside quadrature loops.
-
         Args:
-            quadrature_rule: Quadrature rule
+            quadrature_rule: The quadrature rule whose partition defines v
             domain: The domain of the integral
             v: the ufl expression
             vaccess: the LNodes expression to access the value in the code
@@ -637,26 +635,14 @@ class IntegralGenerator:
         self.scopes[(domain, quadrature_rule)][v] = vaccess
 
     def get_var(self, quadrature_rule, domain, v):
-        """Lookup ufl expression v in variable scope dicts.
+        """Lookup ufl expression v in the scope of a quadrature rule.
 
-        Scope is determined by quadrature rule which identifies the
-        quadrature loop scope or None if outside quadrature loops.
-
-        If v is not found in quadrature loop scope, the piecewise
-        scope (None) is checked.
-
-        Returns the LNodes expression to access the value in the code.
+        Returns the LNodes expression to access the value in the code, or
+        None if the partitions of the rule have not defined v.
         """
         if v._ufl_is_literal_:
             return L.ufl_to_lnodes(v)
-
-        # quadrature loop scope
-        f = self.scopes[(domain, quadrature_rule)].get(v)
-
-        # piecewise scope
-        if f is None:
-            f = self.scopes[(None, None)].get(v)
-        return f
+        return self.scopes[(domain, quadrature_rule)].get(v)
 
     def new_temp_symbol(self, basename, dtype=L.DataType.SCALAR):
         """Create a new code symbol named basename + running counter."""
@@ -695,6 +681,14 @@ class IntegralGenerator:
         # quadloops
         all_preparts = []
         all_quadparts = []
+
+        # Call the sub-kernels, for the proxy coefficients and the element
+        # tables that are built for each cell
+        all_preparts += generate_sub_kernels(
+            self.ir.sub_kernels,
+            self.backend,
+            self.ir.expression.interpolated_tables.get(domain, {}),
+        )
 
         # Pre-definitions are collected across all quadrature loops to
         # improve re-use and avoid name clashes
@@ -842,8 +836,12 @@ class IntegralGenerator:
         """
         parts: list[L.LNode] = []
         tables = cast(dict[str, np.ndarray], self.ir.expression.unique_tables[domain])
+        # Tables built for each cell are declared and filled by
+        # `generate_sub_kernels` instead.
+        interpolated = self.ir.expression.interpolated_tables.get(domain, {})
         for name in self._element_table_names(domain):
-            parts += self.declare_table(name, tables[name])
+            if name not in interpolated:
+                parts += self.declare_table(name, tables[name])
 
         # Add leading comment if there are any tables
         parts = L.commented_code_list(
@@ -3155,7 +3153,7 @@ class IntegralGenerator:
         F = self.ir.expression.integrand[(domain, quadrature_rule)]["factorization"]
         arraysymbol = L.Symbol(f"sp_{quadrature_rule.id()}", dtype=L.DataType.SCALAR)
         definitions, intermediates = self.generate_partition(
-            arraysymbol, F, "piecewise", None, None
+            arraysymbol, F, "piecewise", quadrature_rule, domain
         )
         intermediates = L.commented_code_list(
             intermediates,
@@ -3184,13 +3182,17 @@ class IntegralGenerator:
             v = attr["expression"]
 
             # Generate code only if the expression is not already in cache
-            if not self.get_var(quadrature_rule, domain, v):
+            if self.get_var(quadrature_rule, domain, v) is None:
                 if v._ufl_is_literal_:
                     vaccess = L.ufl_to_lnodes(v)
                 elif mt := attr.get("mt"):
                     tabledata = attr.get("tr")
 
-                    # Backend specific modified terminal translation
+                    # Backend specific modified terminal translation. A
+                    # piecewise value is read at the first point of the rule
+                    # and defined before the quadrature loops, where every
+                    # rule of the kernel shares one scope, under a name that
+                    # carries the rule.
                     vaccess = self.backend.access.get(mt, tabledata, quadrature_rule)
                     sections = self.backend.definitions.get(mt, tabledata, quadrature_rule, vaccess)
                     for section in sections:
@@ -3317,6 +3319,20 @@ class IntegralGenerator:
 
             assert td.ttype != "zeros"
 
+            if td.interpolation is not None and len(td.interpolation.dof_dims) > 1:
+                # An interpolation of an expression linear in several arguments
+                # is one table spanning every element tensor axis, not a factor
+                # per axis, so contribute it once at its first slot.
+                if i > 0 and blockdata.ma_data[i - 1].ma_index == mad.ma_index:
+                    continue
+                table = self.backend.symbols.element_tables[td.name]
+                access = table[iq.global_index]
+                for index in indices[: len(td.interpolation.dof_dims)]:
+                    access = access[index.global_index]
+                arg_factors.append(access)
+                tables.append(table)
+                continue
+
             if td.ttype == "ones":
                 arg_factor = L.LiteralFloat(1.0)
             else:
@@ -3442,7 +3458,7 @@ class IntegralGenerator:
             for i in range(block_rank):
                 table_ref = blockdata.ma_data[i].tabledata
                 symbol = self.backend.symbols.argument_loop_index(i)
-                index = create_dof_index(table_ref, symbol)
+                index = create_dof_index(table_ref, symbol, slot=i)
                 B_indices.append(index)
 
             if self.ir.part == TensorPart.diagonal and block_rank == 2:

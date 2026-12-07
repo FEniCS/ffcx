@@ -7,6 +7,7 @@
 """Generate UFCx code for an integral."""
 
 import logging
+import textwrap
 
 import basix
 import numpy as np
@@ -71,7 +72,7 @@ def generator(
 
     # Format code as string
     format = Formatter(options["scalar_type"])  # type: ignore
-    body = format(parts)
+    body = textwrap.indent(format(parts), "  ")
 
     # Generate generic FFCx code snippets and add specific parts
     code = {}
