@@ -1590,35 +1590,17 @@ def test_vertex_integral(compile_args, geometry, rank, dtype, element_type):
     x = ufl.SpatialCoordinate(domain)
     V = ufl.FunctionSpace(domain, element)
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
-    # With a Lagrange space for test and trial functions, all these forms should evaluate as the
-    # x-coordinate times an indicator for alignment between the argument(s) and the vertices.
-
-    def dP(gdim: int):
-        match gdim:
-            case 3:
-                return ufl.dp
-            case 2:
-                return ufl.dr
-            case 1:
-                return ufl.ds
-
+    # With a (discontinuous) Lagrange space for test and trial functions, all these forms should
+    # evaluate as the x-coordinate times an indicator for alignment between the argument(s) and
+    # the vertices.
+    # The vertices of an interval, triangle and tetrahedron are its facets, ridges and peaks.
+    dvertex = {"interval": ufl.ds, "triangle": ufl.dr, "tetrahedron": ufl.dp}[cell]
     if rank == 0:
-        F = x[0] * dP(gdim)
+        F = x[0] * dvertex
     elif rank == 1:
-        F = x[0] * ufl.conj(v) * dP(gdim)
+        F = x[0] * ufl.conj(v) * dvertex
     else:
-        F = x[0] * u * ufl.conj(v) * dP(gdim)
-
-    if element.discontinuous and gdim > 1:
-        if rank == 0:
-            # No elements involved in assembly.
-            return
-
-        with pytest.raises(TypeError):
-            ffcx.codegeneration.jit.compile_forms(
-                [F], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
-            )
-        return
+        F = x[0] * u * ufl.conj(v) * dvertex
 
     (form0,), module, _ = ffcx.codegeneration.jit.compile_forms(
         [F], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args

@@ -17,13 +17,10 @@ from ffcx.definitions import entity_types
 from ffcx.ir.integral import IntermediateIntegrandIR
 
 # Per entity_type: the table a mixed-dimensional submesh's coordinate
-# dofs are gathered through, and the codimension it must have. A vertex
-# integral gathers through the peak table, capped at codimension 2 by
-# `ffcx/ir/elementtables.py`; only a peak expression reaches codimension 3.
+# dofs are gathered through, and the codimension it must have.
 CLOSURE_DOFS_TABLES: dict[str, tuple[str, int]] = {
     "facet": ("facet_closure_dofs", 1),
     "ridge": ("ridge_closure_dofs", 2),
-    "vertex": ("peak_closure_dofs", 2),
     "peak": ("peak_closure_dofs", 3),
 }
 
