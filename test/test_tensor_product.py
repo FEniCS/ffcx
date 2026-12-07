@@ -397,7 +397,20 @@ def test_sum_factorisation_default_and_opt_out(sum_factorization, expected, cell
     assert sum_factorised(form, "float64", sum_factorization=sum_factorization) == expected
 
 
-@pytest.mark.parametrize("sum_factorization", [True, "on", None])
+@pytest.mark.parametrize("sum_factorization,replacement", [(True, "always"), (False, "never")])
+def test_sum_factorisation_bool_deprecated(sum_factorization, replacement):
+    """The former bool values still work, with a deprecation warning."""
+    with pytest.warns(DeprecationWarning, match=f"use '{replacement}'"):
+        options = ffcx.options.get_options({"sum_factorization": sum_factorization})
+    assert options["sum_factorization"] == replacement
+    form, _ = sum_factorisation_forms(basix.CellType.quadrilateral, 2)["mass"]
+    with pytest.warns(DeprecationWarning):
+        assert sum_factorised(form, "float64", sum_factorization=sum_factorization) == (
+            sum_factorised(form, "float64", sum_factorization=replacement)
+        )
+
+
+@pytest.mark.parametrize("sum_factorization", ["on", None])
 def test_sum_factorisation_unknown_value(sum_factorization):
     form, _ = sum_factorisation_forms(basix.CellType.quadrilateral, 2)["mass"]
     with pytest.raises(ValueError, match="sum_factorization"):

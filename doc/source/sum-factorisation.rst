@@ -11,6 +11,9 @@ quadrature rule support it and it is estimated to pay. The
 - ``"always"``: use sum factorisation wherever it is supported.
 - ``"never"``: always use ordinary quadrature.
 
+The former values ``True`` and ``False`` are deprecated. They mean
+``"always"`` and ``"never"``, with a ``DeprecationWarning``.
+
 Applications do not need to set it explicitly.
 
 For eligible cell integrals, FFCx evaluates coefficients, the spatial

@@ -13,6 +13,7 @@ import logging
 import os
 import os.path
 import pprint
+import warnings
 from pathlib import Path
 
 import numpy.typing as npt
@@ -34,7 +35,8 @@ FFCX_DEFAULT_OPTIONS = {
         "on a tensor product quadrature rule and contract one direction at a time, at a cost of "
         "O(P^(2d+1)) for a bilinear form of degree P in dimension d. 'always' uses it wherever "
         "available, 'never' never, and 'auto' where available and, for a bilinear form, "
-        "estimated to pay (see sum_factorization_min_speedup).",
+        "estimated to pay (see sum_factorization_min_speedup). The former values True and "
+        "False are deprecated, and mean 'always' and 'never'.",
         ("auto", "always", "never"),
     ),
     "sum_factorization_stack_limit": (
@@ -181,6 +183,17 @@ def get_options(
     options.update(pwd_options)
     if priority_options is not None:
         options.update(priority_options)
+
+    # sum_factorization was a bool, True for 'always' and False for 'never'
+    sum_factorization = options["sum_factorization"]
+    if isinstance(sum_factorization, bool):
+        replacement = "always" if sum_factorization else "never"
+        warnings.warn(
+            f"sum_factorization={sum_factorization} is deprecated: use '{replacement}'.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        options["sum_factorization"] = replacement
 
     logger.setLevel(int(options["verbosity"]))  # type: ignore
     # pformat dominates this function and runs on every JIT cache hit.
