@@ -44,9 +44,9 @@ class Formatter(FormatterInterface):
         if dtype == L.DataType.REAL:
             return f"np.{self.real_type}"
         if dtype == L.DataType.INT:
-            return f"np.{np.int32}"
+            return "np.int32"
         if dtype == L.DataType.BOOL:
-            return f"np.{np.bool}"
+            return "np.bool_"
         raise ValueError(f"Invalid dtype: {dtype}")
 
     @singledispatchmethod
@@ -64,6 +64,8 @@ class Formatter(FormatterInterface):
         comments += self._format_comment_str(
             f"Outputs: {', '.join(w.name for w in section.output)}"
         )
+        if section.description:
+            comments += self._format_comment_str(section.description)
         declarations = "".join(self(s) for s in section.declarations)
 
         body = ""
