@@ -14,7 +14,7 @@ import logging
 import math
 import platform
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from numbers import Integral
 from typing import Any, cast
 
@@ -335,7 +335,7 @@ def _is_index(node, index: L.Symbol) -> bool:
 
 
 def _tables_indexed_last_by(
-    exprs: list[L.LExpr], index: L.Symbol, tables: dict[str, L.Symbol]
+    exprs: list[L.LExpr], index: L.Symbol, tables: Collection[str]
 ) -> set[str] | None:
     """Return element tables read with *index* as their final subscript.
 
@@ -864,6 +864,16 @@ class IntegralGenerator:
             return [name for name in sorted(tables) if table_types[name] in piecewise_ttypes]
         return sorted(tables)
 
+    def _static_tables(self) -> set[str]:
+        """Return the names of element tables declared with static values.
+
+        Interpolated tables are built for each cell, so they can be neither
+        padded nor copied when the kernel is generated.
+        """
+        interpolated: set[str] = set().union(*self.ir.expression.interpolated_tables.values())
+        tables: dict[str, L.Symbol] = self.backend.symbols.element_tables
+        return tables.keys() - interpolated
+
     def register_tables(self, domain: basix.CellType) -> None:
         """Register the symbols of element tables and weighted 1D tables."""
         names = self._element_table_names(domain)
@@ -943,6 +953,9 @@ class IntegralGenerator:
                 not ma.tabledata.has_tensor_factorisation
                 and not ma.tabledata.is_permuted
                 and ma.tabledata.values.shape[:2] == (1, 1)
+                # An interpolated table is built for each cell, so its values
+                # are unknown when the kernel is generated.
+                and ma.tabledata.interpolation is None
                 for ma in b.ma_data
             )
         ]
@@ -1432,6 +1445,7 @@ class IntegralGenerator:
         epilogue: list[L.LNode] = []
         padded: dict[str, int] = {}
         total_bytes = 0
+        static_tables = self._static_tables()
         for section in sections:
             nest = _contraction_nest(section, A, arguments)
             if nest is None:
@@ -1454,9 +1468,7 @@ class IntegralGenerator:
                 continue
 
             innermost = indices[-1]
-            tables = _tables_indexed_last_by(
-                [u.rhs for u in updates], innermost, self.backend.symbols.element_tables
-            )
+            tables = _tables_indexed_last_by([u.rhs for u in updates], innermost, static_tables)
             size = ranges[innermost]
             if tables is not None and size % width:
                 size += width - size % width
@@ -3115,7 +3127,7 @@ class IntegralGenerator:
         table or the weights (so the loop may run past the last point), and
         the transposed table names.
         """
-        tables = self.backend.symbols.element_tables
+        tables = self._static_tables()
         weights = None
         if self.ir.expression.integral_type not in ufl.custom_integral_types:
             weights = self.backend.symbols.weights_table(quadrature_rule).name
