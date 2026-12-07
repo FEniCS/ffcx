@@ -12,7 +12,7 @@ quadrature rule support it and it is estimated to pay. The
 - ``"never"``: always use ordinary quadrature.
 
 The former values ``True`` and ``False`` are deprecated. They mean
-``"always"`` and ``"never"``, with a ``DeprecationWarning``.
+``"always"`` and ``"never"``, with a ``FutureWarning``.
 
 Applications do not need to set it explicitly.
 

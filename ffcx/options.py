@@ -190,7 +190,7 @@ def get_options(
         replacement = "always" if sum_factorization else "never"
         warnings.warn(
             f"sum_factorization={sum_factorization} is deprecated: use '{replacement}'.",
-            DeprecationWarning,
+            FutureWarning,
             stacklevel=2,
         )
         options["sum_factorization"] = replacement
