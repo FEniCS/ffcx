@@ -86,7 +86,7 @@ def _ordered_tensor_product_factorisation(
                 if tp.has_tensor_product_factorisation
                 else []
             )
-        except RuntimeError:
+        except (RuntimeError, ValueError):
             factors = []
         if len(factors) == 1:
             dim = len(factors[0])
