@@ -44,9 +44,9 @@ class Formatter(FormatterInterface):
         if dtype == L.DataType.REAL:
             return f"np.{self.real_type}"
         if dtype == L.DataType.INT:
-            return f"np.{np.int32}"
+            return "np.int32"
         if dtype == L.DataType.BOOL:
-            return f"np.{np.bool}"
+            return "np.bool_"
         raise ValueError(f"Invalid dtype: {dtype}")
 
     @singledispatchmethod
@@ -64,6 +64,8 @@ class Formatter(FormatterInterface):
         comments += self._format_comment_str(
             f"Outputs: {', '.join(w.name for w in section.output)}"
         )
+        if section.description:
+            comments += self._format_comment_str(section.description)
         declarations = "".join(self(s) for s in section.declarations)
 
         body = ""
@@ -97,10 +99,16 @@ class Formatter(FormatterInterface):
         if arr.values is None:
             return f"{symbol} = np.empty({arr.sizes}, dtype={typename})\n"
         elif arr.values.size == 1:
-            return f"{symbol} = np.full({arr.sizes}, {arr.values[0]}, dtype={typename})\n"
+            return f"{symbol} = np.full({arr.sizes}, {arr.values.flat[0]}, dtype={typename})\n"
         av = build_initializer_lists(arr.values)
         av = f"np.array({av}, dtype={typename})"
         return f"{symbol} = {av}\n"
+
+    @__call__.register
+    def _(self, call: L.CallOp) -> str:
+        """Format a call to a (sub-)kernel."""
+        args = ", ".join(self(arg) for arg in call.args)
+        return f"{call.func}({args})\n"
 
     @__call__.register
     def _(self, arr: L.ArrayAccess) -> str:
@@ -118,7 +126,9 @@ class Formatter(FormatterInterface):
     def _(self, v: L.VariableDecl) -> str:
         """Format a variable declaration."""
         sym = self(v.symbol)
-        val = self(v.value)
+        # Python has no bare "declare without a value" statement, unlike C,
+        # so a value-less VariableDecl still needs one here.
+        val = self(v.value) if v.value is not None else "0"
         return f"{sym} = {val}\n"
 
     @__call__.register

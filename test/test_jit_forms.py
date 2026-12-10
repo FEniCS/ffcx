@@ -4,7 +4,11 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
+import ctypes
+import importlib.util
+import math
 import os
+import re
 import sys
 import typing
 
@@ -17,6 +21,7 @@ import ufl
 from sympy.abc import x, y, z
 
 import ffcx.codegeneration.jit
+import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 
 
@@ -965,6 +970,63 @@ def test_invalid_function_name(compile_args):
     ufl.Coefficient.__str__ = old_str
 
 
+def _mass_matrix(compile_args, metadata):
+    """Assemble a P2 mass matrix on a reference triangle with given metadata."""
+    c_el = basix.ufl.element("Lagrange", "triangle", 1, shape=(2,))
+    mesh = ufl.Mesh(c_el)
+    space = ufl.FunctionSpace(mesh, basix.ufl.element("Lagrange", "triangle", 2))
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    a = ufl.inner(u, v) * ufl.Measure("dx", metadata=metadata)
+
+    compiled_forms, module, _code = ffcx.codegeneration.jit.compile_forms(
+        [a], cffi_extra_compile_args=compile_args
+    )
+    form = compiled_forms[0]
+    offsets = form.form_integral_offsets
+    integral = form.form_integrals[offsets[module.lib.cell]]
+
+    ffi = module.ffi
+    A = np.zeros((6, 6), dtype=np.float64)
+    coords = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float64)
+    integral.tabulate_tensor_float64(
+        ffi.cast("double *", A.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.cast("double *", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+    return A
+
+
+def test_max_quadrature_degree(compile_args):
+    """Test that 'max_quadrature_degree' bounds the estimated degree.
+
+    A P2 mass matrix has estimated degree 4. Capping below that changes
+    the rule (and so the assembled matrix); capping above it does not.
+    """
+    A_estimated = _mass_matrix(compile_args, {})
+    A_capped = _mass_matrix(compile_args, {"max_quadrature_degree": 1})
+    A_not_binding = _mass_matrix(compile_args, {"max_quadrature_degree": 10})
+
+    # A bound above the estimated degree leaves the rule unchanged
+    assert np.allclose(A_not_binding, A_estimated)
+
+    # A bound below it does not: degree 1 cannot integrate a P2 mass
+    # matrix exactly
+    assert not np.allclose(A_capped, A_estimated)
+
+
+def test_max_quadrature_degree_invalid(compile_args):
+    """Test rejection of contradictory or invalid quadrature degree bounds."""
+    with pytest.raises(ValueError, match="Cannot set both"):
+        _mass_matrix(compile_args, {"quadrature_degree": 2, "max_quadrature_degree": 4})
+
+    with pytest.raises(ValueError, match="must be non-negative"):
+        _mass_matrix(compile_args, {"max_quadrature_degree": -1})
+
+
 def test_interval_vertex_quadrature(compile_args):
     c_el = basix.ufl.element("Lagrange", "interval", 1, shape=(1,))
     mesh = ufl.Mesh(c_el)
@@ -999,6 +1061,73 @@ def test_interval_vertex_quadrature(compile_args):
         ffi.NULL,
     )
     assert np.isclose(J[0], (0.5 * a + 0.5 * b) * np.abs(b - a))
+
+
+@pytest.mark.filterwarnings("ignore:Explicitly selected vertex")
+@pytest.mark.parametrize(
+    "cellname,gdim,vertices",
+    [
+        ("triangle", 2, [(0.0, 0.0), (2.0, 0.0), (0.0, 3.0)]),
+        ("tetrahedron", 3, [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 3.0, 0.0), (0.0, 0.0, 4.0)]),
+    ],
+)
+def test_cell_vertex_quadrature(compile_args, cellname, gdim, vertices):
+    """Test vertex quadrature on simplex cell integrals.
+
+    The vertex (trapezoidal) rule places one point at each vertex of the
+    cell with equal weight, so for any integrand it returns
+    ``|K| / num_vertices * sum_v f(v)``. That is exact when the integrand
+    is affine on the cell, and inexact otherwise.
+    """
+    c_el = basix.ufl.element("Lagrange", cellname, 1, shape=(gdim,))
+    mesh = ufl.Mesh(c_el)
+    x = ufl.SpatialCoordinate(mesh)
+    dx_vertex = ufl.Measure("dx", metadata={"quadrature_rule": "vertex"})
+
+    # Affine and quadratic integrands with the vertex rule, and the
+    # quadratic one again with the default rule for comparison
+    forms = [x[0] * dx_vertex, x[0] ** 2 * dx_vertex, x[0] ** 2 * ufl.dx]
+    compiled_forms, module, _code = ffcx.codegeneration.jit.compile_forms(
+        forms, cffi_extra_compile_args=compile_args
+    )
+
+    v = np.array(vertices, dtype=np.float64)
+    # Coordinate dofs are always padded to three components per vertex
+    coords = np.zeros((len(vertices), 3), dtype=np.float64)
+    coords[:, :gdim] = v
+    volume = abs(np.linalg.det(v[1:] - v[0])) / math.factorial(gdim)
+
+    ffi = module.ffi
+    results = []
+    for form in compiled_forms:
+        offsets = form.form_integral_offsets
+        cell = module.lib.cell
+        assert offsets[cell + 1] - offsets[cell] == 1
+        integral = form.form_integrals[offsets[cell]]
+        J = np.zeros(1, dtype=np.float64)
+        integral.tabulate_tensor_float64(
+            ffi.cast("double *", J.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast("double *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        results.append(J[0])
+
+    # The rule is the equal-weight sum over the cell vertices
+    weight = volume / len(vertices)
+    assert np.isclose(results[0], weight * np.sum(v[:, 0]))
+    assert np.isclose(results[1], weight * np.sum(v[:, 0] ** 2))
+
+    # It integrates the affine integrand exactly
+    assert np.isclose(results[0], volume * np.mean(v[:, 0]))
+
+    # The quadratic integrand is not integrated exactly, so the vertex
+    # rule must differ from the (exact) default rule. This catches a
+    # silent fall back to the default rule.
+    assert not np.isclose(results[1], results[2])
 
 
 @pytest.mark.filterwarnings("ignore:Explicitly selected vertex")
@@ -1342,7 +1471,7 @@ def test_ds_prism(compile_args, dtype):
 
     # Test integral over triangle (facet 0)
     A = np.zeros((6, 6), dtype=dtype)
-    entity_index = np.array([0], dtype=int)
+    entity_index = np.array([0], dtype=np.intc)
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array(
@@ -1387,7 +1516,7 @@ def test_ds_prism(compile_args, dtype):
 
     # Test integral over quadrilateral (facet 1)
     A = np.zeros((6, 6), dtype=dtype)
-    entity_index = np.array([1], dtype=np.int64)
+    entity_index = np.array([1], dtype=np.intc)
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array(
@@ -1458,29 +1587,20 @@ def test_vertex_integral(compile_args, geometry, rank, dtype, element_type):
     rdtype = np.real(dtype(0)).dtype
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,), dtype=rdtype))
     element = basix.ufl.element(element_type, cell, 1)
-    dP = ufl.Measure("dP")
     x = ufl.SpatialCoordinate(domain)
     V = ufl.FunctionSpace(domain, element)
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
-    # With a Lagrange space for test and trial functions, all these forms should evaluate as the
-    # x-coordinate times an indicator for alignment between the argument(s) and the vertices.
+    # With a (discontinuous) Lagrange space for test and trial functions, all these forms should
+    # evaluate as the x-coordinate times an indicator for alignment between the argument(s) and
+    # the vertices.
+    # The vertices of an interval, triangle and tetrahedron are its facets, ridges and peaks.
+    dvertex = {"interval": ufl.ds, "triangle": ufl.dr, "tetrahedron": ufl.dp}[cell]
     if rank == 0:
-        F = x[0] * dP
+        F = x[0] * dvertex
     elif rank == 1:
-        F = x[0] * ufl.conj(v) * dP
+        F = x[0] * ufl.conj(v) * dvertex
     else:
-        F = x[0] * u * ufl.conj(v) * dP
-
-    if element.discontinuous:
-        if rank == 0:
-            # No elements involved in assembly.
-            return
-
-        with pytest.raises(TypeError):
-            ffcx.codegeneration.jit.compile_forms(
-                [F], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
-            )
-        return
+        F = x[0] * u * ufl.conj(v) * dvertex
 
     (form0,), module, _ = ffcx.codegeneration.jit.compile_forms(
         [F], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
@@ -2253,3 +2373,1024 @@ def test_ufl_complex_extraction(
         ffi.NULL,
     )
     assert np.isclose(J[0], val)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float64",
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+def test_mixed_constants(compile_args, dtype):
+    """Check that you can use constants from different meshes in a single form."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "quadrilateral", 1, shape=(3,)))
+    domain2 = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(3,)))
+    domain3 = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+
+    c = ufl.Constant(domain)
+    c2 = ufl.Constant(domain2)
+    c3 = ufl.Constant(domain3)
+    J = c * c2 * c3 * ufl.dx(domain=domain)
+    forms = [J]
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms,
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+
+    ffi = module.ffi
+    form = compiled_forms[0]
+    default_integral = form.form_integrals[0]
+
+    xdtype = dtype_to_scalar_dtype(dtype)
+
+    J = np.zeros(1, dtype=dtype)
+    coords = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 0.0], dtype=xdtype)
+
+    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+
+    c = np.array([4.0, 3.0, 2.1], dtype=dtype)
+
+    kernel = getattr(default_integral, f"tabulate_tensor_{dtype}")
+    kernel(
+        ffi.cast(f"{c_type} *", J.ctypes.data),
+        ffi.NULL,
+        ffi.cast(f"{c_type} *", c.ctypes.data),
+        ffi.cast(f"{c_xtype} *", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+    assert np.isclose(J[0], 2 * np.prod(c))
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float64",
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("gdim", [1, 2, 3])
+def test_point_mesh(compile_args, dtype, gdim):
+    """Check spatial coordinates on a point mesh compiles."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "point", 0, shape=(gdim,), discontinuous=True))
+    x = ufl.SpatialCoordinate(domain)
+
+    def f(x):
+        return sum((i + 1) * x[i] ** (i + 1) for i in range(gdim))
+
+    J = f(x) * ufl.dx(domain=domain)
+    forms = [J]
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms,
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+
+    ffi = module.ffi
+    form = compiled_forms[0]
+    default_integral = form.form_integrals[0]
+    xdtype = dtype_to_scalar_dtype(dtype)
+
+    J = np.zeros(1, dtype=dtype)
+
+    # Coordinate dofs are always three-dimensional, independent of gdim
+    coords = np.array([1.3, 2.4, 0.8], dtype=xdtype)
+
+    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+
+    c = np.array([], dtype=dtype)
+
+    kernel = getattr(default_integral, f"tabulate_tensor_{dtype}")
+    kernel(
+        ffi.cast(f"{c_type} *", J.ctypes.data),
+        ffi.NULL,
+        ffi.cast(f"{c_type} *", c.ctypes.data),
+        ffi.cast(f"{c_xtype} *", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+    assert np.isclose(J[0], f(coords))
+
+
+@pytest.mark.parametrize(
+    "mixed_dimensional,expected_variants",
+    [(False, {1}), (True, {1, 2})],
+    ids=["single_domain", "mixed_dimensional"],
+)
+def test_ridge_table_permutation_variants(compile_args, mixed_dimensional, expected_variants):
+    """Regression: a single-domain ridge integral emitted a permuted table.
+
+    Its element tables carried two quadrature permutation variants while the
+    integral reported ``needs_facet_permutations = False``, so an assembler
+    that trusts the flag could never select the second variant and the table
+    was twice the size it needed to be. A mixed-dimensional ridge integral
+    does need the second variant, because the parent cell may see the ridge
+    oriented opposite to the submesh cell.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    if mixed_dimensional:
+        codomain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(3,)))
+        space = ufl.FunctionSpace(codomain, basix.ufl.element("Lagrange", "interval", 1))
+        integrand = ufl.Coefficient(space) * ufl.SpatialCoordinate(domain)[0]
+    else:
+        space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "tetrahedron", 1))
+        integrand = ufl.Coefficient(space) * ufl.SpatialCoordinate(domain)[0]
+
+    _, _, (_, implementation) = ffcx.codegeneration.jit.compile_forms(
+        [integrand * ufl.Measure("ridge", domain=domain)],
+        options={"scalar_type": "float64"},
+        cffi_extra_compile_args=compile_args,
+    )
+
+    # Element tables are declared as [permutation][entities][points][dofs].
+    # Match the declaration only, so that indexing into a table is not counted.
+    variants = {int(n) for n in re.findall(r"double FE\w*\[(\d+)\]", implementation)}
+    assert variants, "no element tables were generated"
+    assert variants == expected_variants
+
+
+@pytest.mark.parametrize("measure", ["dx", "ds"])
+def test_form_rejects_ridge_geometry_outside_ridge_integral(measure):
+    """Ridge geometry is only allowed in a ridge integral.
+
+    UFL checks facet geometry against the integral type, but not ridge
+    geometry, so this is caught in FFCx. Previously a cell integral compiled
+    to a read through a NULL entity index, and a facet integral indexed the
+    ridge table by a facet index.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "tetrahedron", 1))
+    integrand = ufl.geometry.CellRidgeJacobian(domain)[0, 0] * ufl.TestFunction(space)
+    with pytest.raises(RuntimeError, match="CellRidgeJacobian is only defined on a ridge"):
+        ffcx.codegeneration.jit.compile_forms([integrand * ufl.Measure(measure, domain=domain)])
+
+
+@pytest.mark.parametrize("dtype", ["float64", "complex128"])
+@pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.parametrize("varying", [False, True])
+@pytest.mark.parametrize("degree", [2, 3])
+def test_blocked_contraction(dtype, cell, symmetric, varying, degree, compile_args):
+    """Check blocked contractions, reusing only symmetric component blocks.
+
+    A point-varying factor accumulates local blocks over quadrature points,
+    and a cellwise factor contracts preintegrated reference tensors. Large
+    symmetric point-varying blocks are contracted on and above the diagonal.
+    """
+    if sys.platform.startswith("win32") and "complex" in dtype:
+        pytest.skip("C99 complex kernels are unavailable on Windows")
+    dim = 2 if cell == "triangle" else 3
+    coordinate_element = basix.ufl.element("Lagrange", cell, 1, shape=(dim,))
+    domain = ufl.Mesh(coordinate_element)
+    element = basix.ufl.element("Lagrange", cell, degree, shape=(dim,))
+    scalar = basix.ufl.element("Lagrange", cell, degree)
+    space = ufl.FunctionSpace(domain, element)
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    coefficient_element = basix.ufl.element("DG", cell, 1 if varying else 0)
+    f = ufl.Coefficient(ufl.FunctionSpace(domain, coefficient_element))
+    rng = np.random.default_rng(23)
+    C = rng.standard_normal((dim,) * 4)
+    if symmetric:
+        C += C.transpose(2, 3, 0, 1)
+    i, j, k, m = ufl.indices(4)
+    points, weights = basix.make_quadrature(getattr(basix.CellType, cell), 4)
+    measure = ufl.dx(
+        metadata={
+            "quadrature_rule": "custom",
+            "quadrature_points": points,
+            "quadrature_weights": weights,
+        }
+    )
+    tensor = ufl.as_tensor(C.tolist())
+    form = (ufl.exp(f) * tensor[i, j, k, m] * u[k].dx(m) * ufl.conj(v[i].dx(j))) * measure
+    compiled, module, (_, implementation) = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    # Symmetric blocks are recovered from transposed local blocks.
+    blocks = dim * (dim + 1) // 2 if symmetric else dim * dim
+    if varying:
+        assert len(re.findall(r"\bA_local_\d+\[\d+\]\[\d+\] =", implementation)) == blocks
+        split = symmetric and scalar.dim >= 16
+        assert ("Complete symmetric blocks" in implementation) == split
+    elif symmetric and dim == 3 and degree == 2:
+        assert len(re.findall(r"\bA_block_\d+\[\d+\];", implementation)) == blocks
+    else:
+        assert "A_block_" not in implementation
+        assert "A_rows_" in implementation
+
+    values = np.linspace(-0.4, 0.5, coefficient_element.dim).astype(dtype)
+    if dtype == "complex128":
+        values *= 1 + 0.3j
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0.02], [0.1, 0.92, 0.05], [0.04, 0.08, 1.2]])
+    coords = np.ascontiguousarray(coords[: dim + 1])
+    if dim == 2:
+        coords[:, 2] = 0
+    J = (coords[1:, :dim] - coords[0, :dim]).T
+    derivatives = scalar.basix_element.tabulate(1, points)[1 : dim + 1, :, :, 0]
+    gradients = np.einsum("dqn,dc->qnc", derivatives, np.linalg.inv(J))
+    factor = weights * abs(np.linalg.det(J))
+    factor = factor * np.exp(
+        coefficient_element.basix_element.tabulate(0, points)[0, :, :, 0] @ values
+    )
+    expected = np.einsum("q,ijkm,qaj,qbm->aibk", factor, C, gradients, gradients)
+    expected = expected.reshape(element.dim, element.dim)
+
+    A = np.zeros((element.dim, element.dim), dtype=dtype)
+    ctype = dtype_to_c_type(dtype)
+    getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
+        module.ffi.cast(f"{ctype} *", A.ctypes.data),
+        module.ffi.cast(f"{ctype} *", values.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.cast("double *", coords.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+        module.ffi.NULL,
+    )
+    np.testing.assert_allclose(A, expected, rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.parametrize("degree", [1, 2, 3])
+def test_elasticity_tangent_and_residual(degree, compile_args):
+    """Check the nonlinear tangent against finite differences and its linear limit."""
+    element = basix.ufl.element("Lagrange", "tetrahedron", degree, shape=(3,))
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    space = ufl.FunctionSpace(domain, element)
+    state = ufl.Coefficient(space)
+    trial, test = ufl.TrialFunction(space), ufl.TestFunction(space)
+    F = ufl.Identity(3) + ufl.grad(state)
+    J = ufl.det(F)
+    energy = (ufl.inner(F, F) - 3) / 2 - ufl.ln(J) + 0.625 * ufl.ln(J) ** 2
+    measure = ufl.dx(metadata={"quadrature_degree": 2 * degree})
+    residual = ufl.derivative(energy * measure, state, test)
+    tangent = ufl.derivative(residual, state, trial)
+    linear = (
+        2 * ufl.inner(ufl.sym(ufl.grad(trial)), ufl.sym(ufl.grad(test)))
+        + 1.25 * ufl.div(trial) * ufl.div(test)
+    ) * measure
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [residual, tangent, linear], cffi_extra_compile_args=compile_args
+    )
+    n = element.dim
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0.02], [0.1, 0.92, 0.05], [0.04, 0.08, 1.2]])
+    rng = np.random.default_rng(371)
+    displacement = 0.003 * rng.standard_normal(n)
+    direction = rng.standard_normal(n)
+
+    def evaluate(index, values):
+        A = np.zeros(n if index == 0 else (n, n))
+        kernel = compiled[index].form_integrals[0].tabulate_tensor_float64
+        kernel(
+            module.ffi.cast("double *", A.ctypes.data),
+            module.ffi.cast("double *", values.ctypes.data),
+            module.ffi.NULL,
+            module.ffi.cast("double *", coords.ctypes.data),
+            module.ffi.NULL,
+            module.ffi.NULL,
+            module.ffi.NULL,
+        )
+        return A
+
+    np.testing.assert_allclose(evaluate(0, np.zeros(n)), 0, atol=1e-13)
+    np.testing.assert_allclose(evaluate(1, np.zeros(n)), evaluate(2, np.zeros(n)), atol=1e-12)
+    h = 1e-6
+    difference = (
+        evaluate(0, displacement + h * direction) - evaluate(0, displacement - h * direction)
+    ) / (2 * h)
+    jacobian = evaluate(1, displacement)
+    np.testing.assert_allclose(jacobian, jacobian.T, atol=1e-12)
+    np.testing.assert_allclose(jacobian @ direction, difference, atol=1e-8, rtol=1e-7)
+
+
+_REAL_AND_COMPLEX = [
+    "float64",
+    pytest.param(
+        "complex128",
+        marks=pytest.mark.xfail(
+            sys.platform.startswith("win32"),
+            raises=NotImplementedError,
+            reason="missing _Complex",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("dtype", _REAL_AND_COMPLEX)
+@pytest.mark.parametrize("mode", ["constant", "varying", "budget"])
+def test_preintegrated_rectangular_tensor(dtype, mode, monkeypatch, compile_args):
+    """Preserve rectangular spaces, signed custom weights and varying factors."""
+    import ffcx.codegeneration.integral_generator as integral_generator
+
+    if mode == "budget":
+        monkeypatch.setattr(integral_generator, "_MAX_PREINTEGRATED_TABLE_BYTES", 0)
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    trial_element = basix.ufl.element("Lagrange", "tetrahedron", 2)
+    test_element = basix.ufl.element("Lagrange", "tetrahedron", 3)
+    coefficient_element = basix.ufl.element("DG", "tetrahedron", 1 if mode == "varying" else 0)
+    trial = ufl.TrialFunction(ufl.FunctionSpace(domain, trial_element))
+    test = ufl.TestFunction(ufl.FunctionSpace(domain, test_element))
+    coefficient = ufl.Coefficient(ufl.FunctionSpace(domain, coefficient_element))
+    points = np.array([[0.1, 0.1, 0.1], [0.2, 0.3, 0.1], [0.2, 0.1, 0.4]])
+    weights = np.array([0.1, -0.05, 0.2])
+    form = (
+        coefficient
+        * ufl.inner(trial, test)
+        * ufl.dx(
+            metadata={
+                "quadrature_rule": "custom",
+                "quadrature_points": points,
+                "quadrature_weights": weights,
+            }
+        )
+    )
+    compiled, module, (_, implementation) = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    assert ("RI_" in implementation) == (mode == "constant")
+    values = np.linspace(0.3, 1.2, coefficient_element.dim).astype(dtype)
+    if dtype == "complex128":
+        values *= 1 + 0.4j
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0.02], [0.1, 0.92, 0.05], [0.04, 0.08, 1.2]])
+    A = np.zeros((test_element.dim, trial_element.dim), dtype=dtype)
+    kernel = getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")
+    ctype = dtype_to_c_type(dtype)
+    kernel(
+        module.ffi.cast(f"{ctype} *", A.ctypes.data),
+        module.ffi.cast(f"{ctype} *", values.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.cast("double *", coords.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+        module.ffi.NULL,
+    )
+    trial_values = trial_element.basix_element.tabulate(0, points)[0, :, :, 0]
+    test_values = test_element.basix_element.tabulate(0, points)[0, :, :, 0]
+    coefficient_values = coefficient_element.basix_element.tabulate(0, points)[0, :, :, 0] @ values
+    expected = np.einsum("q,qi,qj->ij", weights * coefficient_values, test_values, trial_values)
+    expected *= abs(np.linalg.det((coords[1:] - coords[0]).T))
+    np.testing.assert_allclose(A, expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", _REAL_AND_COMPLEX)
+@pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
+@pytest.mark.parametrize("mode", ["constant", "varying", "budget", "curved"])
+@pytest.mark.parametrize("blocked", [False, True])
+def test_preintegrated_linear_form(dtype, cell, mode, blocked, monkeypatch, compile_args):
+    """Integrate values and gradients with signed weights and non-affine geometry."""
+    import ffcx.codegeneration.integral_generator as integral_generator
+
+    if mode == "budget":
+        monkeypatch.setattr(integral_generator, "_MAX_PREINTEGRATED_TABLE_BYTES", 0)
+    dim = 2 if cell == "triangle" else 3
+    geometry_degree = 2 if mode == "curved" else 1
+    coordinate_element = basix.ufl.element("Lagrange", cell, geometry_degree, shape=(dim,))
+    domain = ufl.Mesh(coordinate_element)
+    element = basix.ufl.element("Lagrange", cell, 3, shape=(dim,) if blocked else None)
+    coefficient_element = basix.ufl.element("DG", cell, 1 if mode == "varying" else 0)
+    v = ufl.TestFunction(ufl.FunctionSpace(domain, element))
+    f = ufl.Coefficient(ufl.FunctionSpace(domain, coefficient_element))
+    points = np.array([[0.1, 0.1, 0.1], [0.2, 0.3, 0.1], [0.2, 0.1, 0.4]])[:, :dim]
+    weights = np.array([0.1, -0.05, 0.2])
+    direction = np.arange(1, dim + 1, dtype=np.float64)
+    measure = ufl.dx(
+        metadata={
+            "quadrature_rule": "custom",
+            "quadrature_points": points,
+            "quadrature_weights": weights,
+        }
+    )
+    scalar_test = ufl.dot(ufl.as_vector(direction), v) if blocked else v
+    form = (
+        f
+        * ufl.conj(scalar_test + ufl.dot(ufl.as_vector(direction), ufl.grad(scalar_test)))
+        * measure
+    )
+    compiled, module, (_, implementation) = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    assert ("RI_" in implementation) == (mode == "constant")
+    values = np.linspace(0.3, 1.2, coefficient_element.dim).astype(dtype)
+    if dtype == "complex128":
+        values *= 1 + 0.4j
+    nodes = coordinate_element.basix_element.points
+    coords = np.zeros((len(nodes), 3))
+    coords[:, :dim] = nodes @ (np.eye(dim) + 0.1).T
+    if mode == "curved":
+        coords[:, :dim] += 0.07 * nodes**2
+    geometry = coordinate_element.basix_element.tabulate(1, points)
+    jacobians = np.einsum("dqj,jc->qcd", geometry[1 : dim + 1, :, :, 0], coords[:, :dim])
+    basis = element.basix_element.tabulate(1, points)
+    gradients = np.einsum("dqi,qdc->qic", basis[1 : dim + 1, :, :, 0], np.linalg.inv(jacobians))
+    coefficient = coefficient_element.basix_element.tabulate(0, points)[0, :, :, 0] @ values
+    expected = np.einsum(
+        "q,qi->i",
+        weights * coefficient * np.abs(np.linalg.det(jacobians)),
+        basis[0, :, :, 0] + gradients @ direction,
+    )
+    if blocked:
+        expected = (expected[:, None] * direction).ravel()
+    A = np.zeros(element.dim, dtype=dtype)
+    ctype = dtype_to_c_type(dtype)
+    getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
+        module.ffi.cast(f"{ctype} *", A.ctypes.data),
+        module.ffi.cast(f"{ctype} *", values.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.cast("double *", coords.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+        module.ffi.NULL,
+    )
+    np.testing.assert_allclose(A, expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", _REAL_AND_COMPLEX)
+@pytest.mark.parametrize("family", ["Lagrange", "RT", "N1curl"])
+def test_preintegrated_constant_blocks_in_varying_form(dtype, family, monkeypatch, compile_args):
+    """Preintegrate constant blocks while retaining point-dependent contractions."""
+    import ffcx.codegeneration.integral_generator as integral_generator
+
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
+    element = basix.ufl.element(family, "tetrahedron", 1 if family == "N1curl" else 2)
+    space = ufl.FunctionSpace(domain, element)
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    f = ufl.Coefficient(ufl.FunctionSpace(domain, basix.ufl.element("DG", "tetrahedron", 1)))
+    operator = {"Lagrange": ufl.grad, "RT": ufl.div, "N1curl": ufl.curl}[family]
+    form = (f * ufl.inner(u, v) + ufl.inner(operator(u), operator(v))) * ufl.dx
+    optimized, module, (_, implementation) = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    assert "RI_" in implementation
+    assert "for (int iq" in implementation
+    monkeypatch.setattr(integral_generator, "_MAX_PREINTEGRATED_TABLE_BYTES", 0)
+    # A fresh temporary cache directory compiles the fallback independently.
+    reference, reference_module, (_, reference_code) = ffcx.codegeneration.jit.compile_forms(
+        [form],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+        cache_dir=None,
+    )
+    assert "RI_" not in reference_code
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0.02], [0.1, 0.92, 0.05], [0.04, 0.08, 1.2]])
+    values = np.array([0.7, 0.8, 1.1, 0.9], dtype=dtype)
+    if dtype == "complex128":
+        values *= 1 + 0.4j
+    tensors = []
+    ctype = dtype_to_c_type(dtype)
+    for compiled, m in [(optimized, module), (reference, reference_module)]:
+        A = np.zeros((element.dim, element.dim), dtype=dtype)
+        getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
+            m.ffi.cast(f"{ctype} *", A.ctypes.data),
+            m.ffi.cast(f"{ctype} *", values.ctypes.data),
+            m.ffi.NULL,
+            m.ffi.cast("double *", coords.ctypes.data),
+            m.ffi.NULL,
+            m.ffi.NULL,
+            m.ffi.NULL,
+        )
+        tensors.append(A)
+    np.testing.assert_allclose(tensors[0], tensors[1], atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", _REAL_AND_COMPLEX)
+@pytest.mark.parametrize("cell", ["triangle", "tetrahedron", "quadrilateral", "hexahedron"])
+@pytest.mark.parametrize("family", ["Lagrange", "RT", "N1curl"])
+@pytest.mark.parametrize("coefficient_degree", [0, 1])
+def test_nonaffine_cell_operators(dtype, cell, family, coefficient_degree, compile_args):
+    """Check curved geometry and commuting Piola maps against direct quadrature."""
+    dim = 2 if cell in ("triangle", "quadrilateral") else 3
+    simplex = cell in ("triangle", "tetrahedron")
+    coordinate_element = basix.ufl.element(
+        "Lagrange",
+        cell,
+        2 if simplex else 1,
+        shape=(dim,),
+        lagrange_variant=basix.LagrangeVariant.equispaced,
+    )
+    mesh = ufl.Mesh(coordinate_element)
+    element = basix.ufl.element(family, cell, 2 if simplex or family == "Lagrange" else 1)
+    space = ufl.FunctionSpace(mesh, element)
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    coefficient_element = basix.ufl.element("DG", cell, coefficient_degree)
+    f = ufl.Coefficient(ufl.FunctionSpace(mesh, coefficient_element))
+    points, weights = basix.make_quadrature(getattr(basix.CellType, cell), 6)
+    measure = ufl.dx(
+        metadata={
+            "quadrature_rule": "custom",
+            "quadrature_points": points,
+            "quadrature_weights": weights,
+        }
+    )
+    operator = {"Lagrange": ufl.grad, "RT": ufl.div, "N1curl": ufl.curl}[family]
+    form = (f * ufl.inner(u, v) + ufl.inner(operator(u), operator(v))) * measure
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    nodes = coordinate_element.basix_element.points
+    coords = np.zeros((len(nodes), 3))
+    coords[:, :dim] = nodes @ (np.eye(dim) + 0.08).T
+    for j in range(dim):
+        coords[:, j] += 0.07 * nodes[:, j] * nodes[:, (j + 1) % dim]
+    derivatives = coordinate_element.basix_element.tabulate(1, points)[1 : dim + 1, :, :, 0]
+    J = np.einsum("dqn,nc->qcd", derivatives, coords[:, :dim])
+    det = np.linalg.det(J)
+    assert np.all(det > 0)
+    assert np.ptp(det) > 0.01
+    basis = element.basix_element.tabulate(1, points)
+    derivative = basis[1 : dim + 1]
+    if family == "Lagrange":
+        values = basis[0, :, :, 0]
+        differentiated = np.einsum("dqi,qdc->qic", derivative[:, :, :, 0], np.linalg.inv(J))
+    elif family == "RT":
+        values = np.einsum("qcd,qnd->qnc", J, basis[0]) / det[:, None, None]
+        differentiated = np.einsum("dqnd->qn", derivative) / det[:, None]
+    else:
+        values = np.einsum("qdc,qnd->qnc", np.linalg.inv(J), basis[0])
+        if dim == 2:
+            differentiated = (derivative[0, :, :, 1] - derivative[1, :, :, 0]) / det[:, None]
+        else:
+            curl = np.stack(
+                [
+                    derivative[1, :, :, 2] - derivative[2, :, :, 1],
+                    derivative[2, :, :, 0] - derivative[0, :, :, 2],
+                    derivative[0, :, :, 1] - derivative[1, :, :, 0],
+                ],
+                axis=-1,
+            )
+            differentiated = np.einsum("qcd,qnd->qnc", J, curl) / det[:, None, None]
+    coefficient = np.linspace(0.8, 1.3, coefficient_element.dim).astype(dtype)
+    if dtype == "complex128":
+        coefficient *= 1 + 0.3j
+    coefficient_values = (
+        coefficient_element.basix_element.tabulate(0, points)[0, :, :, 0] @ coefficient
+    )
+
+    def integrate(table, factor=1):
+        contraction = "q,qi,qj->ij" if table.ndim == 2 else "q,qic,qjc->ij"
+        return np.einsum(contraction, weights * det * factor, table, table)
+
+    initial = 0.15 * np.eye(element.dim, dtype=dtype)
+    expected = initial + integrate(values, coefficient_values) + integrate(differentiated)
+    A = initial.copy()
+    ctype = dtype_to_c_type(dtype)
+    getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
+        module.ffi.cast(f"{ctype} *", A.ctypes.data),
+        module.ffi.cast(f"{ctype} *", coefficient.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.cast("double *", coords.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+        module.ffi.NULL,
+    )
+    np.testing.assert_allclose(A, expected, rtol=2e-11, atol=2e-11)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
+@pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
+@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize("rectangular", [False, True])
+def test_preintegrated_gradient_tensor(dtype, cell, blocked, rectangular, compile_args):
+    """Check merged gradient contractions, rectangular spaces and component maps."""
+    if sys.platform.startswith("win32") and "complex" in dtype:
+        pytest.skip("C99 complex kernels are unavailable on Windows")
+    dim = 2 if cell == "triangle" else 3
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
+    trial_scalar = basix.ufl.element("Lagrange", cell, 2)
+    test_scalar = basix.ufl.element("Lagrange", cell, 3 if rectangular else 2)
+    trial_element = basix.ufl.blocked_element(trial_scalar, shape=(2,)) if blocked else trial_scalar
+    test_element = basix.ufl.blocked_element(test_scalar, shape=(2,)) if blocked else test_scalar
+    trial = ufl.TrialFunction(ufl.FunctionSpace(domain, trial_element))
+    test = ufl.TestFunction(ufl.FunctionSpace(domain, test_element))
+    coefficient = ufl.Constant(domain)
+    integrand = ufl.inner(ufl.grad(trial), ufl.grad(test))
+    if blocked:
+        integrand += 0.25 * ufl.inner(ufl.grad(trial[0]), ufl.grad(test[1]))
+    points = np.array([[0.1, 0.1, 0.1], [0.2, 0.3, 0.1], [0.2, 0.1, 0.4]])[:, :dim]
+    weights = np.array([0.1, -0.05, 0.2])
+    form = (
+        coefficient
+        * integrand
+        * ufl.dx(
+            metadata={
+                "quadrature_rule": "custom",
+                "quadrature_points": points,
+                "quadrature_weights": weights,
+            }
+        )
+    )
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    coords = np.array(
+        [[0, 0, 0], [1.1, 0.03, 0.02], [0.1, 0.92, 0.05], [0.04, 0.08, 1.2]],
+        dtype=dtype_to_scalar_dtype(dtype),
+    )[: dim + 1].copy()
+    value = np.array([1.2 + 0.3j if "complex" in dtype else 1.2], dtype=dtype)
+    A = np.full((test_element.dim, trial_element.dim), 0.17, dtype=dtype)
+    ctype = dtype_to_c_type(dtype)
+    real_ctype = dtype_to_c_type(dtype_to_scalar_dtype(dtype))
+    getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
+        module.ffi.cast(f"{ctype} *", A.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.cast(f"{ctype} *", value.ctypes.data),
+        module.ffi.cast(f"{real_ctype} *", coords.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+        module.ffi.NULL,
+    )
+    J = (coords[1:, :dim] - coords[0, :dim]).T.astype(np.float64)
+    inverse = np.linalg.inv(J)
+    trial_derivatives = trial_scalar.basix_element.tabulate(1, points)[1 : dim + 1, :, :, 0]
+    test_derivatives = test_scalar.basix_element.tabulate(1, points)[1 : dim + 1, :, :, 0]
+    trial_gradients = np.einsum("dqi,dc->qic", trial_derivatives, inverse)
+    test_gradients = np.einsum("dqi,dc->qic", test_derivatives, inverse)
+    expected = np.einsum("q,qic,qjc->ij", weights, test_gradients, trial_gradients)
+    expected *= abs(np.linalg.det(J))
+    if blocked:
+        expected = np.kron(expected, np.array([[1, 0], [0.25, 1]]))
+    tolerance = 3e-5 if dtype in ("float32", "complex64") else 1e-11
+    np.testing.assert_allclose(A, 0.17 + value[0] * expected, atol=tolerance, rtol=tolerance)
+
+
+@pytest.mark.filterwarnings("ignore:Explicitly selected vertex")
+def test_bessel_functions(compile_args):
+    """Test integer-order Bessel functions in generated code.
+
+    Uses the vertex rule so the kernel evaluates the integrand at the two
+    endpoints, giving a closed form to check against. Also checks that the
+    generated source maps jn/yn to the MSVC CRT names, which are spelled
+    with a leading underscore there.
+    """
+    c_el = basix.ufl.element("Lagrange", "interval", 1, shape=(1,))
+    mesh = ufl.Mesh(c_el)
+    x = ufl.SpatialCoordinate(mesh)
+    dx_vertex = ufl.Measure("dx", metadata={"quadrature_rule": "vertex"})
+    forms = [(ufl.bessel_J(1, x[0]) + ufl.bessel_Y(1, x[0])) * dx_vertex]
+
+    compiled_forms, module, code = ffcx.codegeneration.jit.compile_forms(
+        forms, cffi_extra_compile_args=compile_args
+    )
+
+    # MSVC deprecates the POSIX spellings in favour of _jn/_yn
+    assert "#if defined(_MSC_VER)" in code[1]
+    assert "#define jn(n, x) _jn((n), (x))" in code[1]
+    assert "#define yn(n, x) _yn((n), (x))" in code[1]
+
+    form = compiled_forms[0]
+    offsets = form.form_integral_offsets
+    integral = form.form_integrals[offsets[module.lib.cell]]
+
+    a, b = 1.0, 2.0
+    ffi = module.ffi
+    J = np.zeros(1, dtype=np.float64)
+    coords = np.array([a, 0.0, 0.0, b, 0.0, 0.0], dtype=np.float64)
+    integral.tabulate_tensor_float64(
+        ffi.cast("double *", J.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.cast("double *", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+
+    def f(t):
+        return float(sympy.besselj(1, t).evalf()) + float(sympy.bessely(1, t).evalf())
+
+    # Vertex rule on [a, b]: (b - a) / 2 * (f(a) + f(b))
+    assert np.isclose(J[0], 0.5 * (b - a) * (f(a) + f(b)))
+
+
+def test_point_facet_constant_factor(compile_args):
+    """A constant factor on a point facet folds to a literal weighted factor."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    form = ufl.FacetArea(domain) * ufl.ds(domain=domain)
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": "float64"}, cffi_extra_compile_args=compile_args
+    )
+    J = np.zeros(1)
+    coords = np.array([0.2, 0.0, 0.0, 0.7, 0.0, 0.0])
+    facet = np.array([1], dtype=np.intc)
+    compiled[0].form_integrals[0].tabulate_tensor_float64(
+        module.ffi.cast("double *", J.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+        module.ffi.cast("double *", coords.ctypes.data),
+        module.ffi.cast("int *", facet.ctypes.data),
+        module.ffi.NULL,
+        module.ffi.NULL,
+    )
+    assert np.isclose(J[0], 1.0)
+
+
+def test_interior_facet_blocks_equal_to_transposes(tmp_path, monkeypatch, compile_args):
+    """Blocks equal to a block that is itself a transposed block reuse the original.
+
+    In the jump of a vector argument, a block may equal another whose values
+    are the transpose of a third; local accumulation must match the plain loops.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    form = ufl.inner(ufl.jump(u), ufl.jump(v)) * ufl.dS
+
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.1, 1.2, 0.0],
+        ]
+    )
+    facets = np.array([0, 2], dtype=np.intc)
+    perms = np.array([0, 1], dtype=np.uint8)
+
+    def tabulate(cache):
+        compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+            [form],
+            options={"scalar_type": "float64"},
+            cache_dir=tmp_path / cache,
+            cffi_extra_compile_args=compile_args,
+        )
+        A = np.zeros((12, 12))
+        compiled[0].form_integrals[0].tabulate_tensor_float64(
+            module.ffi.cast("double *", A.ctypes.data),
+            module.ffi.NULL,
+            module.ffi.NULL,
+            module.ffi.cast("double *", coords.ctypes.data),
+            module.ffi.cast("int *", facets.ctypes.data),
+            module.ffi.cast("uint8_t *", perms.ctypes.data),
+            module.ffi.NULL,
+        )
+        return A
+
+    A = tabulate("local")
+    import ffcx.codegeneration.integral_generator as integral_generator
+
+    monkeypatch.setattr(
+        integral_generator.IntegralGenerator,
+        "_localize_tensor_updates",
+        lambda self, sections: (sections, [], []),
+    )
+    reference = tabulate("plain")
+    assert np.abs(reference).max() > 0
+    np.testing.assert_allclose(A, reference, rtol=1e-13, atol=1e-14)
+
+
+def create_custom_measure(measure_name, points, weights):
+    """Create a measure with a custom quadrature rule.
+
+    Args:
+        measure_name: The name of the measure, e.g. ``"dx"`` or ``"ds"``.
+        points: The points of the rule on the reference entity of the measure.
+        weights: The weights of the rule.
+
+    Returns:
+        The measure.
+    """
+    metadata = {
+        "quadrature_rule": "custom",
+        "quadrature_points": np.array(points),
+        "quadrature_weights": np.array(weights),
+    }
+    return ufl.Measure(measure_name, metadata=metadata)
+
+
+def create_forms(rules, u, v, measure_name, dimension):
+    """Create two linear forms of one integral type with different rules.
+
+    FFCx orders the rules of a kernel by their integrands. The kernel
+    computes the piecewise values of the first rule, and runs its loop,
+    before it does so for the second rule.
+
+    Args:
+        rules: The kind of rules:
+
+            - ``"one point first"``: a rule of degree one, which comes first,
+              and a rule of degree two.
+            - ``"several points first"``: a rule of degree two, which comes
+              first, and a rule of degree one.
+            - ``"two single points"``: the rule of degree one and a custom
+              rule at another point.
+            - ``"points on two lines"``: two custom rules with points on
+              lines of constant y.
+        u: The coefficient.
+        v: The test function, with two components.
+        measure_name: The name of the measures.
+        dimension: The dimension of the entities the measures integrate over.
+
+    Returns:
+        The two forms.
+    """
+    domain = ufl.domain.extract_unique_domain(u)
+    measure = ufl.Measure(measure_name, domain=domain)
+    # In the second form, the coefficient is a factor of both blocks of the
+    # element vector. The kernel multiplies that factor by the weight once.
+    first, second = u * v[0], u * (v[0] + v[1])
+    if rules == "one point first":
+        return [first * measure(degree=2), (second + u * v[1].dx(0)) * measure(degree=1)]
+    if rules == "several points first":
+        return [first * measure(degree=2), second * measure(degree=1)]
+    if rules == "two single points":
+        point = [0.2, 0.3, 0.1][:dimension]
+        custom = create_custom_measure(measure_name, [point], [0.5])
+        return [first * measure(degree=1), second * custom(domain=domain)]
+    other_coordinates = [0.2] * (dimension - 2)
+    first_measure, second_measure = (
+        create_custom_measure(
+            measure_name,
+            [[0.2, y, *other_coordinates], [0.6, y, *other_coordinates]],
+            [0.25, 0.25],
+        )(domain=domain)
+        for y in (0.25, 0.6)
+    )
+    return [first * first_measure, second * second_measure]
+
+
+def create_element_vectors(forms, backend, compile_args, tmp_path):
+    """Create the element vector of each form on one or two cells.
+
+    Args:
+        forms: Linear forms in one coefficient, with one integral type each.
+        backend: The language of the kernels, ``"C"`` or ``"numba"``.
+        compile_args: Arguments for the C compiler.
+        tmp_path: A directory for the module of the numba kernels.
+
+    Returns:
+        The element vector of each form, on the cells of
+        ``cell_coordinates`` and with the coefficients ``(1, ..., 25)``.
+    """
+    if backend == "C":
+        compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+            forms, cffi_extra_compile_args=compile_args
+        )
+        ffi = module.ffi
+        kernels = [form.form_integrals[0].tabulate_tensor_float64 for form in compiled_forms]
+
+        c_types = {np.float64: "double", np.intc: "int", np.uint8: "uint8_t"}
+
+        def pointer(array):
+            return ffi.cast(f"{c_types[array.dtype.type]} *", array.ctypes.data)
+
+        null = ffi.NULL
+    else:
+        numba = pytest.importorskip("numba")
+        from ffcx.codegeneration.numba.utils import ufcx_kernel_signature
+        from ffcx.compiler import compile_ufl_objects
+
+        options = ffcx.options.get_options({"language": "numba", "scalar_type": "float64"})
+        names = {id(form): f"form{i}" for i, form in enumerate(forms)}
+        (source,), (suffix,) = compile_ufl_objects(
+            forms, options, object_names=names, namespace="rules"
+        )
+        path = tmp_path / f"rules{suffix}"
+        path.write_text(source)
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        signature = ufcx_kernel_signature(np.float64, np.float64)
+        kernels = [
+            numba.cfunc(signature, nopython=True)(
+                getattr(module, f"form_rules_{names[id(form)]}").form_integrals[0].tabulate_tensor
+            ).ctypes
+            for form in forms
+        ]
+
+        def pointer(array):
+            return array.ctypes.data_as(ctypes.POINTER(np.ctypeslib.as_ctypes_type(array.dtype)))
+
+        null = None
+
+    integral_type = forms[0].integrals()[0].integral_type()
+    (argument,) = forms[0].arguments()
+    domain = ufl.domain.extract_unique_domain(argument)
+    num_cells = 2 if integral_type == "interior_facet" else 1
+    num_dofs = num_cells * argument.ufl_element().dim
+    coefficients = np.linspace(1.0, 5.0, num_dofs) ** 2
+
+    # Coordinates of two neighbouring cells. Only interior facets use the
+    # second cell. The quadrilaterals and hexahedra are not parallelepipeds,
+    # so their Jacobians vary.
+    cell_coordinates = {
+        "triangle": [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.2, 1.1, 0.0]],
+        ],
+        "quadrilateral": [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.3, 1.2, 0.0]],
+            [[1.0, 0.0, 0.0], [2.1, 0.2, 0.0], [1.3, 1.2, 0.0], [2.0, 1.5, 0.0]],
+        ],
+        "tetrahedron": [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.1, 1.2, 1.3]],
+        ],
+        "hexahedron": [
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [1.2, 1.3, 1.1],
+            ],
+            [
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [2.1, 1.2, 0.0],
+                [1.0, 0.0, 1.0],
+                [2.0, 0.0, 1.0],
+                [1.2, 1.3, 1.1],
+                [2.2, 1.1, 1.3],
+            ],
+        ],
+    }
+    coords = np.array(cell_coordinates[domain.ufl_cell().cellname][:num_cells])
+    entities = np.array([0, 1], dtype=np.intc)
+    permutations = np.zeros(2, dtype=np.uint8)
+
+    vectors = []
+    for kernel in kernels:
+        A = np.zeros(num_dofs)
+        kernel(
+            pointer(A),
+            pointer(coefficients),
+            null,
+            pointer(coords),
+            pointer(entities),
+            pointer(permutations),
+            null,
+        )
+        vectors.append(A)
+    return vectors
+
+
+# The codimension of the entities each measure integrates over
+MEASURE_CODIMENSIONS = {"dx": 0, "ds": 1, "dS": 1, "dr": 2}
+
+# Each cell with each measure and each kind of rules. Only cells in 3D have
+# ridges. Points on lines of constant y only give piecewise tables that
+# differ between the rules in quadrilaterals and hexahedra.
+RULE_CASES = [
+    (cell, measure_name, rules)
+    for cell in ["triangle", "quadrilateral", "tetrahedron", "hexahedron"]
+    for measure_name in MEASURE_CODIMENSIONS
+    for rules in [
+        "one point first",
+        "several points first",
+        "two single points",
+        "points on two lines",
+    ]
+    if MEASURE_CODIMENSIONS[measure_name] < ufl.Cell(cell).topological_dimension
+    and (
+        rules != "points on two lines"
+        or (cell in ("quadrilateral", "hexahedron") and measure_name == "dx")
+    )
+]
+
+
+@pytest.mark.parametrize("backend", ["C", "numba"])
+@pytest.mark.parametrize(("cell", "measure_name", "rules"), RULE_CASES)
+def test_rules_do_not_share_values_at_their_points(
+    compile_args, backend, cell, measure_name, rules, tmp_path
+):
+    """Test that the kernel of a sum of forms with two rules equals the sum of their kernels.
+
+    A piecewise table has equal values at the points of its rule, but can
+    have other values at the points of another rule. Every table of a rule
+    with a single point is piecewise. On points along a line of constant y,
+    the derivative in x of a bilinear function is piecewise. The other rule
+    must not reuse these values. In numba, which has no block scope, the
+    values also need their own names, or the loop of the other rule
+    overwrites them.
+    """
+    tdim = ufl.Cell(cell).topological_dimension
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    test_space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    u, v = ufl.Coefficient(space), ufl.TestFunction(test_space)
+    if measure_name == "dS":
+        u, v = u("+"), v("+")
+    dimension = tdim - MEASURE_CODIMENSIONS[measure_name]
+    forms = create_forms(rules, u, v, measure_name, dimension)
+
+    combined, *separate = create_element_vectors(
+        [forms[0] + forms[1], *forms], backend, compile_args, tmp_path
+    )
+    np.testing.assert_allclose(combined, sum(separate), rtol=1e-13)

@@ -15,7 +15,9 @@ import ufl
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
 from ffcx.codegeneration.backend import FFCXBackend
+from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.lnodes import LNode
+from ffcx.codegeneration.optimizer import prune_unused_tables
 from ffcx.ir.representation import ExpressionIR
 
 logger = logging.getLogger("ffcx")
@@ -43,7 +45,20 @@ class ExpressionGenerator:
         parts += self.generate_element_tables()
 
         # Generate the tables of geometry data that are needed
-        parts += self.generate_geometry_tables()
+        parts += geometry.static_tables(
+            self.ir.expression.entity_type,
+            self.ir.expression.integrand.values(),
+            self.ir.expression.integration_domain_coordinate_element,
+        )
+
+        # Call the sub-kernels, for the proxy coefficients and the element
+        # tables that are built for each cell
+        parts += generate_sub_kernels(
+            self.ir.sub_kernels,
+            self.backend,
+            self.ir.expression.interpolated_tables.get(self.quadrature_rule[0], {}),
+        )
+
         parts += self.generate_piecewise_partition()
 
         all_preparts = []
@@ -57,48 +72,17 @@ class ExpressionGenerator:
         parts += all_preparts
         parts += all_quadparts
 
-        return L.StatementList(parts)
-
-    def generate_geometry_tables(self):
-        """Generate static tables of geometry data."""
-        ufl_geometry = {
-            ufl.geometry.FacetEdgeVectors: "facet_edge_vectors",
-            ufl.geometry.CellFacetJacobian: "cell_facet_jacobian",
-            ufl.geometry.ReferenceCellVolume: "reference_cell_volume",
-            ufl.geometry.ReferenceFacetVolume: "reference_facet_volume",
-            ufl.geometry.ReferenceCellEdgeVectors: "reference_cell_edge_vectors",
-            ufl.geometry.ReferenceFacetEdgeVectors: "reference_facet_edge_vectors",
-            ufl.geometry.ReferenceNormal: "reference_normals",
-        }
-
-        cells: dict[Any, set[Any]] = {t: set() for t in ufl_geometry.keys()}  # type: ignore
-        for integrand in self.ir.expression.integrand.values():
-            for attr in integrand["factorization"].nodes.values():
-                mt = attr.get("mt")
-                if mt is not None:
-                    t = type(mt.terminal)
-                    if self.ir.expression.entity_type == "cell" and issubclass(
-                        t, ufl.geometry.GeometricFacetQuantity
-                    ):
-                        raise RuntimeError(f"Expressions for cells do not support {t}.")
-                    if t in ufl_geometry:
-                        cells[t].add(
-                            ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
-                        )
-
-        parts = []
-        for i, cell_list in cells.items():
-            for c in cell_list:
-                parts.append(geometry.write_table(ufl_geometry[i], c))
-
-        return parts
+        return L.StatementList(prune_unused_tables(parts))
 
     def generate_element_tables(self):
         """Generate tables of FE basis evaluated at specified points."""
         parts = []
 
         tables = self.ir.expression.unique_tables[self.quadrature_rule[0]]
-        table_names = sorted(tables)
+        # Tables built for each cell are declared and filled by
+        # `generate_sub_kernels` instead.
+        interpolated = self.ir.expression.interpolated_tables.get(self.quadrature_rule[0], {})
+        table_names = sorted(name for name in tables if name not in interpolated)
 
         for name in table_names:
             table = tables[name]
@@ -112,7 +96,7 @@ class ExpressionGenerator:
             parts,
             [
                 "Precomputed values of basis functions",
-                "FE* dimensions: [entities][points][dofs]",
+                "FE* dimensions: [permutation][entities][points][dofs]",
             ],
         )
         return parts
@@ -217,7 +201,7 @@ class ExpressionGenerator:
         components = ufl.product(self.ir.expression.shape)
 
         num_points = self.quadrature_rule[1].points.shape[0]
-        A_shape = [num_points, components] + self.ir.expression.tensor_shape
+        A_shape = [num_points, components] + list(self.ir.expression.tensor_shape)
         A = self.backend.symbols.element_tensor
         iq = self.backend.symbols.quadrature_loop_index
 
@@ -280,8 +264,8 @@ class ExpressionGenerator:
                 body.append(L.AssignAdd(A[multi_index], Brhs))
 
             for i in reversed(range(block_rank)):
-                body = L.ForRange(B_indices[i + 1], 0, blockdims[i], body=body)
-            quadparts += [body]
+                body = [L.ForRange(B_indices[i + 1], 0, blockdims[i], body=body)]
+            quadparts += body
 
         return preparts, quadparts
 
@@ -306,6 +290,18 @@ class ExpressionGenerator:
             )
 
             assert td.ttype != "zeros"
+
+            if td.interpolation is not None and len(td.interpolation.dof_dims) > 1:
+                # An interpolation of an expression linear in several arguments
+                # is one table spanning every argument axis, not a factor per
+                # axis, so contribute it once at its first slot.
+                if i > 0 and blockdata.ma_data[i - 1].ma_index == mad.ma_index:
+                    continue
+                access = self.backend.symbols.element_tables[td.name][indices[0]]
+                for index in indices[1 : 1 + len(td.interpolation.dof_dims)]:
+                    access = access[index]
+                arg_factors.append(access)
+                continue
 
             if td.ttype == "ones":
                 arg_factor = L.LiteralFloat(1.0)
@@ -347,15 +343,9 @@ class ExpressionGenerator:
 
                 # Backend specific modified terminal translation
                 vaccess = self.backend.access.get(mt, tabledata, 0)
-                vdef = self.backend.definitions.get(mt, tabledata, 0, vaccess)
-
-                if vdef:
-                    assert isinstance(vdef, L.Section)
-                    vdef = vdef.declarations + vdef.statements
-
                 # Store definitions of terminals in list
-                assert isinstance(vdef, list)
-                definitions.extend(vdef)
+                for section in self.backend.definitions.get(mt, tabledata, 0, vaccess):
+                    definitions.extend(section.declarations + section.statements)
             else:
                 # Get previously visited operands
                 vops = [self.get_var(op) for op in v.ufl_operands]

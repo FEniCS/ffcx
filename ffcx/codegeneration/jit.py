@@ -1,4 +1,4 @@
-# Copyright (C) 2004-2019 Garth N. Wells
+# Copyright (C) 2004-2026 Garth N. Wells and Jack S. Hale
 #
 # This file is part of FFCx.(https://www.fenicsproject.org)
 #
@@ -36,19 +36,19 @@ file_dir = os.path.dirname(os.path.abspath(__file__))
 with open(file_dir + "/ufcx.h") as f:
     ufcx_h = "".join(f.readlines())
 
-# Emulate C preprocessor on __STDC_NO_COMPLEX__
+# Emulate C preprocessor on UFCX_NO_COMPLEX
 if sys.platform.startswith("win32"):
     # Remove macro statements and content
     ufcx_h = re.sub(
-        r"\#ifndef __STDC_NO_COMPLEX__.*?\#endif // __STDC_NO_COMPLEX__",
+        r"\#ifndef UFCX_NO_COMPLEX.*?\#endif // UFCX_NO_COMPLEX",
         "",
         ufcx_h,
         flags=re.DOTALL,
     )
 else:
     # Remove only macros keeping content
-    ufcx_h = ufcx_h.replace("#ifndef __STDC_NO_COMPLEX__", "")
-    ufcx_h = ufcx_h.replace("#endif // __STDC_NO_COMPLEX__", "")
+    ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
+    ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
 
 header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
 header = header.replace("{", "{{").replace("}", "}}")
@@ -83,9 +83,52 @@ def _compute_option_signature(options):
     return str(sorted(options.items()))
 
 
+# Modules imported in this process, keyed by (module name, cache directory).
+# A module name signs the forms, options and compilation flags, so a repeat
+# lookup is the same generated code. The extension stays mapped once
+# imported, so an entry costs only a dict slot.
+_loaded_modules: dict[tuple[str, str], tuple[list, object]] = {}
+
+
+def _load_extension_module(module_name, cache_dir):
+    """Import a compiled extension module from ``cache_dir`` by name.
+
+    The file name follows from the module name, so probe the candidate
+    suffixes rather than scan the directory. A scan costs a ``listdir``
+    of a directory that grows with every form ever compiled, on every
+    cache hit.
+
+    Args:
+        module_name: Module name, without extension suffix.
+        cache_dir: Directory holding the compiled module.
+
+    Returns:
+        The imported module, or ``None`` if absent.
+    """
+    for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+        path = cache_dir / (module_name + suffix)
+        if not path.is_file():
+            continue
+        loader = importlib.machinery.ExtensionFileLoader(module_name, str(path))
+        spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
+        if spec is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return None
+
+
 def get_cached_module(module_name, object_names, cache_dir, timeout):
     """Look for an existing C file and wait for compilation, or if it does not exist, create it."""
     cache_dir = Path(cache_dir)
+
+    # Re-use an imported module rather than repeating the
+    # module_from_spec/exec_module round trip on every hit.
+    key = (module_name, str(cache_dir))
+    if (cached := _loaded_modules.get(key)) is not None:
+        return cached
+
     c_filename = cache_dir.joinpath(module_name).with_suffix(".c")
     ready_name = c_filename.with_suffix(".c.cached")
 
@@ -99,22 +142,16 @@ def get_cached_module(module_name, object_names, cache_dir, timeout):
         return None, None
     except FileExistsError:
         logger.info("Cached C file already exists: " + str(c_filename))
-        finder = importlib.machinery.FileFinder(
-            str(cache_dir),
-            (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
-        )
-        finder.invalidate_caches()
 
         # Now, wait for ready
         for i in range(timeout):
             if os.path.exists(ready_name):
-                spec = finder.find_spec(module_name)
-                if spec is None:
+                compiled_module = _load_extension_module(module_name, cache_dir)
+                if compiled_module is None:
                     raise ModuleNotFoundError("Unable to find JIT module.")
-                compiled_module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(compiled_module)
 
                 compiled_objects = [getattr(compiled_module.lib, name) for name in object_names]
+                _loaded_modules[key] = (compiled_objects, compiled_module)
                 return compiled_objects, compiled_module
 
             logger.info(f"Waiting for {ready_name} to appear.")
@@ -130,23 +167,17 @@ def _compilation_signature(cffi_extra_compile_args, cffi_debug):
 
     Used to avoid cache conflicts across Python versions, architectures, installs.
 
-    - SOABI includes platform, Python version, debug flags
-    - CFLAGS includes prefixes, arch targets
+    - ``EXT_SUFFIX`` gives the implementation, Python version and ABI
+      flags, e.g. ``.cpython-312-darwin.so``.
+    - ``get_platform`` gives the architecture and, on macOS, the
+      deployment target.
     """
-    if sys.platform.startswith("win32"):
-        # NOTE: SOABI not defined on win32, EXT_SUFFIX contains e.g. '.cp312-win_amd64.pyd'
-        return (
-            str(cffi_extra_compile_args)
-            + str(cffi_debug)
-            + str(sysconfig.get_config_var("EXT_SUFFIX"))
-        )
-    else:
-        return (
-            str(cffi_extra_compile_args)
-            + str(cffi_debug)
-            + str(sysconfig.get_config_var("CFLAGS"))
-            + str(sysconfig.get_config_var("SOABI"))
-        )
+    return (
+        str(cffi_extra_compile_args)
+        + str(cffi_debug)
+        + sysconfig.get_platform()
+        + str(sysconfig.get_config_var("EXT_SUFFIX"))
+    )
 
 
 def compile_forms(
@@ -154,11 +185,11 @@ def compile_forms(
     options: dict = {},
     cache_dir: Path | None = None,
     timeout: int = 10,
-    cffi_extra_compile_args: list[str] = [],
+    cffi_extra_compile_args: list[str] | None = None,
     cffi_verbose: bool = False,
     cffi_debug: bool = False,
-    cffi_libraries: list[str] = [],
-    visualise: bool = False,
+    cffi_libraries: list[str] | None = None,
+    visualise: bool | str | None = False,
 ):
     """Compile a list of UFL forms into UFCx Python objects.
 
@@ -171,9 +202,12 @@ def compile_forms(
         cffi_verbose: Use verbose compile
         cffi_debug: Use compiler debug mode
         cffi_libraries: libraries to use with compiler
-        visualise: Toggle visualisation
+        visualise: If set, the image format in which to store the IR
+            graphs, e.g. "pdf" or "png". `True` means "pdf".
     """
     p = ffcx.options.get_options(options)
+    cffi_extra_compile_args = cffi_extra_compile_args or []
+    cffi_libraries = cffi_libraries or []
 
     # If requested, replace bi-linear forms by their diagonal part
     if p["part"] == "diagonal":
@@ -202,6 +236,7 @@ def compile_forms(
 
     form_names = [ffcx.naming.form_name(form, i, module_name) for i, form in enumerate(forms)]
 
+    persistent_cache = cache_dir is not None
     if cache_dir is not None:
         cache_dir = Path(cache_dir)
         obj, mod = get_cached_module(module_name, form_names, cache_dir, timeout)
@@ -243,20 +278,20 @@ def compile_forms(
             pass
         raise e
 
-    obj, module = _load_objects(cache_dir, module_name, form_names)
+    obj, module = _load_objects(cache_dir, module_name, form_names, persistent_cache)
     return obj, module, (decl, impl)
 
 
 def compile_expressions(
-    expressions: list[tuple[ufl.Expr, npt.NDArray[np.floating]]],  # type: ignore
-    options: dict = {},
+    expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating]]],
+    options: dict | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
-    cffi_extra_compile_args: list[str] = [],
+    cffi_extra_compile_args: list[str] | None = None,
     cffi_verbose: bool = False,
     cffi_debug: bool = False,
     cffi_libraries: list[str] = [],
-    visualise: bool = False,
+    visualise: bool | str | None = False,
 ):
     """Compile a list of UFL expressions into UFCx Python objects.
 
@@ -269,9 +304,11 @@ def compile_expressions(
         cffi_verbose: Use verbose compile
         cffi_debug: Use compiler debug mode
         cffi_libraries: libraries to use with compiler
-        visualise: Toggle visualisation
+        visualise: If set, the image format in which to store the IR
+            graphs, e.g. "pdf" or "png". `True` means "pdf".
     """
     p = ffcx.options.get_options(options)
+    cffi_extra_compile_args = cffi_extra_compile_args or []
 
     module_name = "libffcx_expressions_" + ffcx.naming.compute_signature(
         expressions,
@@ -281,6 +318,7 @@ def compile_expressions(
         ffcx.naming.expression_name(expression, module_name) for expression in expressions
     ]
 
+    persistent_cache = cache_dir is not None
     if cache_dir is not None:
         cache_dir = Path(cache_dir)
         obj, mod = get_cached_module(module_name, expr_names, cache_dir, timeout)
@@ -323,7 +361,7 @@ def compile_expressions(
             pass
         raise e
 
-    obj, module = _load_objects(cache_dir, module_name, expr_names)
+    obj, module = _load_objects(cache_dir, module_name, expr_names, persistent_cache)
     return obj, module, (decl, impl)
 
 
@@ -338,7 +376,7 @@ def _compile_objects(
     cffi_verbose,
     cffi_debug,
     cffi_libraries,
-    visualise: bool = False,
+    visualise: bool | str | None = False,
 ):
     import ffcx.compiler
 
@@ -418,27 +456,30 @@ def _compile_objects(
     return code_body
 
 
-def _load_objects(cache_dir, module_name, object_names):
-    # Create module finder that searches the compile path
-    finder = importlib.machinery.FileFinder(
-        str(cache_dir),
-        (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
-    )
+def _load_objects(cache_dir, module_name, object_names, memoise=False):
+    """Import a freshly compiled module and pull out its objects.
 
-    # Find module. Clear search cache to be sure dynamically created
-    # (new) modules are found
-    finder.invalidate_caches()
-    spec = finder.find_spec(module_name)
-    if spec is None:
+    Args:
+        cache_dir: Directory holding the compiled module.
+        module_name: Name of the module, without an extension suffix.
+        object_names: Names of the objects to extract from the module.
+        memoise: Record the module for later lookups. Set only for a
+            caller-supplied cache directory; the per-call temporary
+            directory used when none is configured can never be hit again.
+
+    Returns:
+        The extracted objects and the module holding them.
+    """
+    compiled_module = _load_extension_module(module_name, Path(cache_dir))
+    if compiled_module is None:
         raise ModuleNotFoundError("Unable to find JIT module.")
-
-    # Load module
-    compiled_module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(compiled_module)
 
     compiled_objects = []
     for name in object_names:
         obj = getattr(compiled_module.lib, name)
         compiled_objects.append(obj)
+
+    if memoise:
+        _loaded_modules[(module_name, str(cache_dir))] = (compiled_objects, compiled_module)
 
     return compiled_objects, compiled_module

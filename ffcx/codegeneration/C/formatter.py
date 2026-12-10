@@ -169,11 +169,16 @@ class Formatter(FormatterInterface):
 
     def _format_number(self, x):
         """Format a number."""
+        # Floating point literals are 'double' in C unless suffixed. In a
+        # float32 kernel every one of them is then a narrowing conversion
+        # that compilers warn about, once per table entry (MSVC C4305 and
+        # C4244), so suffix them when the real type is 'float'.
+        suffix = "f" if self.real_type == np.float32 else ""
         # Use 16sf for precision (good for float64 or less)
         if isinstance(x, complex):
-            return f"({x.real:.16}+I*{x.imag:.16})"
+            return f"({x.real:.16}{suffix}+I*{x.imag:.16}{suffix})"
         elif isinstance(x, float):
-            return f"{x:.16}"
+            return f"{x:.16}{suffix}"
         return str(x)
 
     def _build_initializer_lists(self, values):
@@ -206,6 +211,8 @@ class Formatter(FormatterInterface):
             f"// Inputs: {', '.join(w.name for w in section.input)}\n"
             f"// Outputs: {', '.join(w.name for w in section.output)}\n"
         )
+        if section.description:
+            comments += f"// {section.description}\n"
         declarations = "".join(self(s) for s in section.declarations)
 
         body = ""
@@ -240,6 +247,12 @@ class Formatter(FormatterInterface):
         return f"{cstr}{typename} {symbol}{dims} = {vals};\n"
 
     @__call__.register
+    def _(self, call: L.CallOp) -> str:
+        """Format a call to a (sub-)kernel."""
+        args = ", ".join(self(arg) for arg in call.args)
+        return f"tabulate_tensor_{call.func}({args});\n"
+
+    @__call__.register
     def _(self, arr: L.ArrayAccess) -> str:
         """Format an array access."""
         name = self(arr.array)
@@ -249,9 +262,11 @@ class Formatter(FormatterInterface):
     @__call__.register
     def _(self, v: L.VariableDecl) -> str:
         """Format a variable declaration."""
-        val = self(v.value)
         symbol = self(v.symbol)
         typename = self._dtype_to_name(v.symbol.dtype)
+        if v.value is None:
+            return f"{typename} {symbol};\n"
+        val = self(v.value)
         return f"{typename} {symbol} = {val};\n"
 
     @__call__.register
@@ -305,12 +320,23 @@ class Formatter(FormatterInterface):
         return f"{val.value}"
 
     @__call__.register
+    def _(self, scope: L.Scope) -> str:
+        """Format a block scope."""
+        output = "{\n"
+        for line in "".join(self(s) for s in scope.statements).split("\n"):
+            if len(line) > 0:
+                output += f"  {line}\n"
+        return output + "}\n"
+
+    @__call__.register
     def _(self, r: L.ForRange) -> str:
         """Format a for loop over a range."""
         begin = self(r.begin)
         end = self(r.end)
         index = self(r.index)
-        output = f"for (int {index} = {begin}; {index} < {end}; ++{index})\n"
+        output = "FFCX_NO_VECTORIZE\n" if getattr(r, "no_vectorize", False) else ""
+        output += "FFCX_KEEP_ROLLED\n" if getattr(r, "keep_rolled", False) else ""
+        output += f"for (int {index} = {begin}; {index} < {end}; ++{index})\n"
         output += "{\n"
         body = self(r.body)
         for line in body.split("\n"):

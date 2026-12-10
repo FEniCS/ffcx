@@ -482,6 +482,26 @@ class ArithmeticBinOp(BinOp):
         self.dtype = merge_dtypes([self.lhs.dtype, self.rhs.dtype])
 
 
+class CallOp(LExprOperator):
+    """A call to a (sub-)kernel.
+
+    Each formatter names the kernel from the name of the expression it is
+    generated from.
+    """
+
+    op = ""
+
+    def __init__(self, function: str, args):
+        """Initialise.
+
+        Args:
+            function: Name of the expression the kernel is generated from.
+            args: The arguments, as those of a `tabulate_tensor`.
+        """
+        self.func = function
+        self.args = [as_lexpr(arg) for arg in args]
+
+
 class NaryOp(LExprOperator):
     """Base class for special n-ary operators."""
 
@@ -809,7 +829,9 @@ class Statement(LNode):
 
 def as_statement(node):
     """Perform type checking on node and wrap in a suitable statement type if necessary."""
-    if isinstance(node, StatementList) and len(node.statements) == 1:
+    if isinstance(node, Scope):
+        return node
+    elif isinstance(node, StatementList) and len(node.statements) == 1:
         # Cleans up the expression tree a bit
         return node.statements[0]
     elif isinstance(node, Statement):
@@ -843,7 +865,7 @@ class Annotation(Enum):
     fuse = 1  # fuse loops in section
     unroll = 2  # unroll loop in section
     licm = 3  # loop invariant code motion
-    factorize = 4  # apply sum factorization
+    factorize = 4  # sum-factorised evaluation, run once before the quadrature loop
 
 
 class Declaration(Statement):
@@ -874,9 +896,15 @@ class Section(LNode):
         input: list[Symbol] | None = None,
         output: list[Symbol] | None = None,
         annotations: list[Annotation] | None = None,
+        description: str | None = None,
     ):
-        """Initialise."""
+        """Initialise.
+
+        ``description`` is a human-readable summary that source backends
+        print as a comment.
+        """
         self.name = name
+        self.description = description
         self.statements = [as_statement(st) for st in statements]
         self.annotations = annotations or []
         self.input = input or []
@@ -914,6 +942,13 @@ class StatementList(LNode):
     def __repr__(self):
         """Representation."""
         return f"StatementList({self.statements})"
+
+
+class Scope(StatementList):
+    """A sequence of statements in their own scope.
+
+    Backends without block scope format it as a plain statement list.
+    """
 
 
 class Comment(Statement):
@@ -1037,14 +1072,33 @@ def depth(code) -> int:
 class ForRange(Statement):
     """Slightly higher-level for loop assuming incrementing an index over a range."""
 
-    def __init__(self, index, begin, end, body):
-        """Initialise."""
+    def __init__(
+        self,
+        index,
+        begin,
+        end,
+        body,
+        keep_rolled: bool = False,
+        no_vectorize: bool = False,
+        vectorize_across: bool = False,
+    ):
+        """Initialise.
+
+        keep_rolled asks the native compiler not to unroll the loop
+        completely, so that it can vectorise it instead. no_vectorize asks
+        it not to vectorise this loop itself, e.g. an outer loop whose inner
+        loops should vectorise instead. vectorize_across marks a loop that may
+        vectorise across its inner loops, such as one over quadrature points.
+        """
         assert isinstance(index, Symbol) or isinstance(index, MultiIndex)
         self.index = index
         self.begin = as_lexpr(begin)
         self.end = as_lexpr(end)
         assert isinstance(body, list)
         self.body = StatementList(body)
+        self.keep_rolled = keep_rolled
+        self.no_vectorize = no_vectorize
+        self.vectorize_across = vectorize_across
 
     def as_tuple(self):
         """Convert to a tuple."""
@@ -1075,6 +1129,34 @@ def _math_function(op, *args):
     return MathFunction(name, args)
 
 
+# Small integer exponents a power is expanded into multiplications for,
+# rather than emitted as a pow() call -- see _power.
+_POWER_EXPAND_RANGE = range(-2, 5)
+
+
+def _power(op, base, exponent):
+    """Get a power expression, expanding small integer exponents.
+
+    ``pow(x, n)`` is a libm call GCC only folds into multiplications for
+    some exponents and dtypes, so for a literal integer exponent in a small
+    range this emits the multiplications directly: ``x*x``, ``x*x*x``,
+    ``1.0/x``, ``1.0/(x*x)``. It also avoids a stray ``pow()`` call
+    triggering the quadrature-loop SIMD split (see
+    ``integral_generator.py``) for a form whose only "math function" is a
+    small integer power, e.g. ``x**2`` from a squared norm. Any other
+    exponent falls back to a plain ``pow()`` call.
+    """
+    if isinstance(exponent, LiteralInt) and exponent.value in _POWER_EXPAND_RANGE:
+        n = exponent.value
+        if n == 0:
+            return LiteralFloat(1.0)
+        result = base
+        for _ in range(abs(n) - 1):
+            result = result * base
+        return result if n > 0 else LiteralFloat(1.0) / result
+    return _math_function(op, base, exponent)
+
+
 # Lookup table for handler to call when the ufl_to_lnodes method (below) is
 # called, depending on the first argument type.
 _ufl_call_lookup = {
@@ -1086,7 +1168,7 @@ _ufl_call_lookup = {
     ufl.algebra.Sum: lambda x, a, b: a + b,
     ufl.algebra.Division: lambda x, a, b: a / b,
     ufl.algebra.Abs: _math_function,
-    ufl.algebra.Power: _math_function,
+    ufl.algebra.Power: _power,
     ufl.algebra.Real: _math_function,
     ufl.algebra.Imag: _math_function,
     ufl.algebra.Conj: _math_function,

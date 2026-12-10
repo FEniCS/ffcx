@@ -9,6 +9,10 @@ It is developed at https://github.com/FEniCS/ffcx.
    :maxdepth: 2
    :caption: Contents:
 
+   kernel-names
+   sum-factorisation
+   compiler-flags
+
 API reference
 =============
 
