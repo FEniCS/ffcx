@@ -7,7 +7,7 @@ name: DOLFINx integration
 
 on:
   pull_request:
-    branches:  
+    branches:
       - main
   merge_group:
     branches:
