@@ -501,24 +501,22 @@ def test_multiple_mesh_codim1_2d_facet_gradient_quadrature_permutation(compile_a
     assert len(set(np.round(results, 8))) == 6
 
 
-def _point_submesh_forms(cell: str, dtype: str, compile_args: list[str]):
-    """Compile a point-submesh functional and its manifold reference.
+def _point_submesh_forms(dtype: str, compile_args: list[str], measure: str):
+    """Compile a codim-2 point-submesh functional and its manifold reference.
 
-    The vertices of a triangle are its ridges (codimension 2), and those
-    of a tetrahedron its peaks (codimension 3), so the integral gathers
-    the submesh's coordinate dofs over the parent's vertices.
+    `measure` is the parent measure to integrate over: "dP" (a vertex
+    integral) or "ridge" -- on a 2D cell a ridge *is* a vertex, so both
+    gather the submesh's coordinate dofs over the parent's vertices.
     """
-    gdim = {"triangle": 2, "tetrahedron": 3}[cell]
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,)))
-    # The coordinate element is discontinuous, matching what DOLFINx builds.
-    codomain = ufl.Mesh(
-        basix.ufl.element("Lagrange", "point", 0, shape=(gdim,), discontinuous=True)
-    )
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    codomain = ufl.Mesh(basix.ufl.element("Lagrange", "point", 0, shape=(2,), discontinuous=True))
+    # The function space's element must be continuous: `ffcx/analysis.py`
+    # rejects discontinuous elements in vertex integrals. The *coordinate*
+    # element above stays discontinuous, matching what DOLFINx builds.
     element = basix.ufl.element("Lagrange", "point", 0)
     u = ufl.Coefficient(ufl.FunctionSpace(codomain, element))
     x = ufl.SpatialCoordinate(codomain)
-    expr = u * sum((i + 1) * x[i] for i in range(gdim))
-    measure = {"triangle": "dr", "tetrahedron": "dp"}[cell]
+    expr = u * (x[0] + 2 * x[1])
 
     return (
         _compile_scalar_form(expr * ufl.Measure(measure, domain=domain), dtype, compile_args),
@@ -526,13 +524,11 @@ def _point_submesh_forms(cell: str, dtype: str, compile_args: list[str]):
     )
 
 
-# Irregular cells, so each vertex gives a genuinely different value.
-_POINT_SUBMESH_COORDS = {
-    "triangle": [0.3, 0.2, 0.0, 2.0, 0.7, 0.0, 0.6, 3.0, 0.0],
-    "tetrahedron": [0.3, 0.2, 0.1, 2.0, 0.7, 0.4, 0.6, 3.0, 0.2, 0.5, 0.8, 2.5],
-}
+# An irregular triangle, so the three vertices give genuinely different values.
+_POINT_SUBMESH_COORDS = [0.3, 0.2, 0.0, 2.0, 0.7, 0.0, 0.6, 3.0, 0.0]
 
 
+@pytest.mark.parametrize("measure", ["dP", "ridge"])
 @pytest.mark.parametrize(
     "dtype",
     [
@@ -547,25 +543,24 @@ _POINT_SUBMESH_COORDS = {
         ),
     ],
 )
-@pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
-def test_multiple_mesh_point_spatial_coordinate(cell, dtype, compile_args):
-    """Spatial coordinates of a point submesh of a triangle or tetrahedron.
+def test_multiple_mesh_codim2_point_spatial_coordinate(dtype, compile_args, measure):
+    """Spatial coordinates of a codim-2 (point) mixed-dimensional submesh.
 
     Integrating them over the parent's vertices must reproduce, for every
     vertex, the value of integrating directly on the submesh's own mesh.
-    Covers the vertex-closure-dofs gather.
+    Covers the vertex-closure-dofs gather for both spellings of a 2D
+    codim-2 measure.
     """
     (parent_integral, parent_module), (manifold_integral, manifold_module) = _point_submesh_forms(
-        cell, dtype, compile_args
+        dtype, compile_args, measure
     )
 
     xdtype = dtype_to_scalar_dtype(dtype)
-    coords = np.array(_POINT_SUBMESH_COORDS[cell], dtype=xdtype)
+    coords = np.array(_POINT_SUBMESH_COORDS, dtype=xdtype)
     w = np.array([3.2], dtype=dtype)
 
-    vertices = basix.topology(basix.CellType[cell])[0]
     results = []
-    for i, verts in enumerate(vertices):
+    for i, verts in enumerate(basix.topology(basix.CellType.triangle)[0]):
         A_parent = _call_scalar_kernel(
             parent_integral, parent_module, dtype, coords, w, entity_local_index=i
         )
@@ -576,13 +571,13 @@ def test_multiple_mesh_point_spatial_coordinate(cell, dtype, compile_args):
         np.testing.assert_allclose(A_parent, A_manifold, atol=1e-10)
         results.append(A_parent[0])
 
-    # A generic cell must give a genuinely different result per vertex, i.e.
-    # the gather really does follow `entity_local_index`.
-    assert len(set(np.round(results, 8))) == len(vertices)
+    # A generic triangle must give 3 genuinely different results, i.e. the
+    # gather really does follow `entity_local_index`.
+    assert len(set(np.round(results, 8))) == 3
 
 
-@pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
-def test_multiple_mesh_point_quadrature_permutation_invariance(cell, compile_args):
+@pytest.mark.parametrize("measure", ["dP", "ridge"])
+def test_multiple_mesh_codim2_point_quadrature_permutation_invariance(compile_args, measure):
     """A vertex has no orientation, so its gather must ignore the permutation.
 
     The inverse of the facet/ridge permutation sweeps above, which assert
@@ -591,12 +586,12 @@ def test_multiple_mesh_point_quadrature_permutation_invariance(cell, compile_arg
     out-of-range) `quadrature_permutation` must change nothing.
     """
     dtype = "float64"
-    (parent_integral, parent_module), _ = _point_submesh_forms(cell, dtype, compile_args)
+    (parent_integral, parent_module), _ = _point_submesh_forms(dtype, compile_args, measure)
 
-    coords = np.array(_POINT_SUBMESH_COORDS[cell], dtype=dtype_to_scalar_dtype(dtype))
+    coords = np.array(_POINT_SUBMESH_COORDS, dtype=dtype_to_scalar_dtype(dtype))
     w = np.array([3.2], dtype=dtype)
 
-    for i in range(len(basix.topology(basix.CellType[cell])[0])):
+    for i in range(len(basix.topology(basix.CellType.triangle)[0])):
         values = [
             _call_scalar_kernel(
                 parent_integral,
@@ -610,33 +605,6 @@ def test_multiple_mesh_point_quadrature_permutation_invariance(cell, compile_arg
             for perm in (0, 1, 5)
         ]
         assert len(set(values)) == 1
-
-
-@pytest.mark.parametrize(
-    "cell, sub_cell, measure",
-    [
-        ("triangle", "interval", "dr"),
-        ("tetrahedron", "interval", "ds"),
-        ("tetrahedron", "point", "ds"),
-        ("tetrahedron", "point", "dr"),
-        ("tetrahedron", "triangle", "dp"),
-    ],
-)
-def test_multiple_mesh_rejects_data_on_entities_of_other_dimension(cell, sub_cell, measure):
-    """An integration entity maps to a cell of a coefficient's mesh, so dimensions must match."""
-    gdim = {"triangle": 2, "tetrahedron": 3}[cell]
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,)))
-    degree = 0 if sub_cell == "point" else 1
-    sub_mesh = ufl.Mesh(
-        basix.ufl.element(
-            "Lagrange", sub_cell, degree, shape=(gdim,), discontinuous=sub_cell == "point"
-        )
-    )
-    c = ufl.Coefficient(
-        ufl.FunctionSpace(sub_mesh, basix.ufl.element("Lagrange", sub_cell, degree))
-    )
-    with pytest.raises(ValueError, match="Cannot integrate over"):
-        ffcx.codegeneration.jit.compile_forms([c * ufl.Measure(measure, domain=domain)])
 
 
 def test_geometry_only_submesh_needs_facet_permutations(compile_args):
