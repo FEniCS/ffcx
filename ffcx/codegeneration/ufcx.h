@@ -55,8 +55,8 @@ extern "C"
     cell = 0,
     exterior_facet = 1,
     interior_facet = 2,
-    ridge = 3,
-    peak = 4,
+    vertex = 3,
+    ridge = 4,
   } ufcx_integral_type;
 
   // </HEADER_DECL>
