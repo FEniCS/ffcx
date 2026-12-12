@@ -116,7 +116,7 @@ class FFCXBackendSymbols:
                 return self.entity_local_index[1]
             else:
                 return self.entity_local_index[0]
-        elif entity_type in ("vertex", "ridge", "peak"):
+        elif entity_type in ("ridge", "peak"):
             return self.entity_local_index[0]
         else:
             raise ValueError(f"Unknown entity_type {entity_type}")
