@@ -341,9 +341,7 @@ class ExpressionGenerator:
                 # as some, but not all, of the symbolic geometric terminals
                 tabledata = attr.get("tr")
 
-                # Backend specific modified terminal translation. Expression
-                # kernels have no quadrature rule; the handlers only test the
-                # argument for truthiness, so a falsy placeholder is passed.
+                # Backend specific modified terminal translation.
                 vaccess = self.backend.access.get(mt, tabledata, 0)  # type: ignore[arg-type]
                 # Store definitions of terminals in list
                 sections = self.backend.definitions.get(mt, tabledata, 0, vaccess)  # type: ignore[arg-type]
