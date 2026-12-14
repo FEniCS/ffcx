@@ -111,8 +111,7 @@ def _load_extension_module(module_name, cache_dir):
         path = cache_dir / (module_name + suffix)
         if not path.is_file():
             continue
-        loader = importlib.machinery.ExtensionFileLoader(module_name, str(path))
-        spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
+        spec = importlib.util.spec_from_file_location(module_name, path)
         if spec is None:
             continue
         module = importlib.util.module_from_spec(spec)
