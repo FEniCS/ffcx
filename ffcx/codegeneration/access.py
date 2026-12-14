@@ -21,13 +21,6 @@ from ffcx.ir.representationutils import QuadratureRule
 logger = logging.getLogger("ffcx")
 
 
-def _unique_mesh(expr: ufl.core.expr.Expr) -> ufl.Mesh:
-    """Return the single `ufl.Mesh` an expression is defined on."""
-    domain = ufl.domain.extract_unique_domain(expr)
-    assert isinstance(domain, ufl.Mesh)
-    return domain
-
-
 class FFCXBackendAccess:
     """FFCx specific formatter class."""
 
@@ -234,7 +227,9 @@ class FFCXBackendAccess:
 
     def reference_cell_volume(self, mt, tabledata, access):
         """Access a reference cell volume."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in ("interval", "triangle", "tetrahedron", "quadrilateral", "hexahedron"):
             return L.Symbol(f"{cellname}_reference_cell_volume", dtype=L.DataType.REAL)
         else:
@@ -242,7 +237,9 @@ class FFCXBackendAccess:
 
     def reference_facet_volume(self, mt, tabledata, access):
         """Access a reference facet volume."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in ("interval", "triangle", "tetrahedron", "quadrilateral", "hexahedron"):
             return L.Symbol(f"{cellname}_reference_facet_volume", dtype=L.DataType.REAL)
         else:
@@ -250,7 +247,9 @@ class FFCXBackendAccess:
 
     def reference_normal(self, mt, tabledata, access):
         """Access a reference normal."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in ("interval", "triangle", "tetrahedron", "quadrilateral", "hexahedron"):
             table = L.Symbol(f"{cellname}_reference_normals", dtype=L.DataType.REAL)
             facet = self.symbols.entity("facet", mt.restriction)
@@ -260,7 +259,9 @@ class FFCXBackendAccess:
 
     def cell_facet_jacobian(self, mt, tabledata, num_points):
         """Access a cell facet jacobian."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in (
             "triangle",
             "tetrahedron",
@@ -279,7 +280,9 @@ class FFCXBackendAccess:
 
     def cell_ridge_jacobian(self, mt, tabledata, num_points):
         """Access a cell ridge jacobian."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in ("tetrahedron", "prism", "hexahedron"):
             table = L.Symbol(f"{cellname}_cell_ridge_jacobian", dtype=L.DataType.REAL)
             ridge = self.symbols.entity("ridge", mt.restriction)
@@ -291,7 +294,9 @@ class FFCXBackendAccess:
 
     def reference_cell_edge_vectors(self, mt, tabledata, num_points):
         """Access a reference cell edge vector."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in ("triangle", "tetrahedron", "quadrilateral", "hexahedron"):
             table = L.Symbol(f"{cellname}_reference_cell_edge_vectors", dtype=L.DataType.REAL)
             return table[mt.component[0]][mt.component[1]]
@@ -304,7 +309,9 @@ class FFCXBackendAccess:
 
     def reference_facet_edge_vectors(self, mt, tabledata, num_points):
         """Access a reference facet edge vector."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname in ("tetrahedron", "hexahedron"):
             table = L.Symbol(f"{cellname}_reference_facet_edge_vectors", dtype=L.DataType.REAL)
             return table[mt.component[0]][mt.component[1]]
@@ -318,7 +325,9 @@ class FFCXBackendAccess:
 
     def facet_orientation(self, mt, tabledata, num_points):
         """Access a facet orientation."""
-        cellname = _unique_mesh(mt.terminal).ufl_cell().cellname
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
+        cellname = domain.ufl_cell().cellname
         if cellname not in ("interval", "triangle", "tetrahedron"):
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
@@ -329,7 +338,8 @@ class FFCXBackendAccess:
     def cell_vertices(self, mt, tabledata, num_points):
         """Access a cell vertex."""
         # Get properties of domain
-        domain = _unique_mesh(mt.terminal)
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
         gdim = domain.geometric_dimension
         coordinate_element = domain.ufl_coordinate_element()
 
@@ -354,7 +364,8 @@ class FFCXBackendAccess:
     def cell_edge_vectors(self, mt, tabledata, num_points):
         """Access a cell edge vector."""
         # Get properties of domain
-        domain = _unique_mesh(mt.terminal)
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
         cellname = domain.ufl_cell().cellname
         gdim = domain.geometric_dimension
         coordinate_element = domain.ufl_coordinate_element()
@@ -395,7 +406,8 @@ class FFCXBackendAccess:
     def facet_edge_vectors(self, mt, tabledata, num_points):
         """Access a facet edge vector."""
         # Get properties of domain
-        domain = _unique_mesh(mt.terminal)
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert isinstance(domain, ufl.Mesh)
         cellname = domain.ufl_cell().cellname
         gdim = domain.geometric_dimension
         coordinate_element = domain.ufl_coordinate_element()
