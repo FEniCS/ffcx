@@ -183,8 +183,8 @@ class ExpressionGenerator:
     def generate_block_parts(self, blockmap, blockdata):
         """Generate and return code parts for a given block."""
         # The parts to return
-        preparts = []
-        quadparts = []
+        preparts: list[L.LNode] = []
+        quadparts: list[L.LNode] = []
 
         block_rank = len(blockmap)
         blockdims = tuple(len(dofmap) for dofmap in blockmap)
@@ -218,16 +218,16 @@ class ExpressionGenerator:
 
         if expand_loop:
             # If DOFs in dofrange are not equally spaced, then expand out the for loop
-            for A_indices, B_indices in zip(
+            for A_dofs, B_dofs in zip(
                 product(*blockmap), product(*[range(len(b)) for b in blockmap])
             ):
-                B_indices = tuple([iq] + list(B_indices))
-                A_indices = tuple([iq] + A_indices)
+                B_indices = (iq, *B_dofs)
+                A_indices = (iq, *A_dofs)
                 for fi_ci in blockdata.factor_indices_comp_indices:
                     f = self.get_var(F.nodes[fi_ci[0]]["expression"])
                     arg_factors = self.get_arg_factors(blockdata, block_rank, B_indices)
                     Brhs = L.float_product([f] + arg_factors)
-                    multi_index = L.MultiIndex([A_indices[0], fi_ci[1]] + A_indices[1:], A_shape)
+                    multi_index = L.MultiIndex([A_indices[0], fi_ci[1], *A_indices[1:]], A_shape)
                     quadparts.append(L.AssignAdd(A[multi_index], Brhs))
         else:
             # Prepend dimensions of dofmap block with free index
@@ -240,21 +240,21 @@ class ExpressionGenerator:
 
             # TODO: handle non-contiguous dof ranges
 
-            A_indices = []
+            A_dof_indices = []
             for bm, index in zip(blockmap, arg_indices):
                 # TODO: switch order here? (optionally)
                 offset = bm[0]
                 if len(bm) == 1:
-                    A_indices.append(index + offset)
+                    A_dof_indices.append(index + offset)
                 else:
                     block_size = bm[1] - bm[0]
-                    A_indices.append(block_size * index + offset)
-            A_indices = tuple([iq] + A_indices)
+                    A_dof_indices.append(block_size * index + offset)
+            A_indices = (iq, *A_dof_indices)
 
             # Multiply collected factors
             # For each component of the factor expression
             # add result inside quadloop
-            body = []
+            body: list[L.LNode] = []
 
             for fi_ci in blockdata.factor_indices_comp_indices:
                 f = self.get_var(F.nodes[fi_ci[0]]["expression"])
@@ -325,8 +325,8 @@ class ExpressionGenerator:
 
     def generate_partition(self, symbol, F, mode):
         """Generate computations of factors of blocks."""
-        definitions = []
-        intermediates = []
+        definitions: list[L.LNode] = []
+        intermediates: list[L.LNode] = []
 
         for _, attr in F.nodes.items():
             if attr["status"] != mode:
@@ -341,11 +341,15 @@ class ExpressionGenerator:
                 # as some, but not all, of the symbolic geometric terminals
                 tabledata = attr.get("tr")
 
-                # Backend specific modified terminal translation
-                vaccess = self.backend.access.get(mt, tabledata, 0)
+                # Backend specific modified terminal translation. Expression
+                # kernels have no quadrature rule; the handlers only test the
+                # argument for truthiness, so a falsy placeholder is passed.
+                vaccess = self.backend.access.get(mt, tabledata, 0)  # type: ignore[arg-type]
                 # Store definitions of terminals in list
-                for section in self.backend.definitions.get(mt, tabledata, 0, vaccess):
-                    definitions.extend(section.declarations + section.statements)
+                sections = self.backend.definitions.get(mt, tabledata, 0, vaccess)  # type: ignore[arg-type]
+                for section in sections:
+                    definitions.extend(section.declarations)
+                    definitions.extend(section.statements)
             else:
                 # Get previously visited operands
                 vops = [self.get_var(op) for op in v.ufl_operands]

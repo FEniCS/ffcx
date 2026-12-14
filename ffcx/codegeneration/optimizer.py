@@ -687,7 +687,8 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
         counts = Counter(arg for key in terms for arg in sorted(set(key), key=repr))
 
         def priority(key):
-            reuse = uses[atoms[key].name] if isinstance(atoms[key], L.Symbol) else 0
+            atom = atoms[key]
+            reuse = uses[atom.name] if isinstance(atom, L.Symbol) else 0
             return counts[key], reuse
 
         best = max(counts, key=priority, default=None)

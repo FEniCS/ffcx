@@ -33,7 +33,8 @@ def map_indexed_arg_components(indexed):
     fi1 = e1.ufl_free_indices
     fi2 = e2.ufl_free_indices
     fid1 = e1.ufl_index_dimensions
-    fid2 = e2.ufl_index_dimensions
+    # UFL's Expr declares ufl_free_indices but not ufl_index_dimensions
+    fid2 = e2.ufl_index_dimensions  # type: ignore[attr-defined]
 
     # Compute regular and total shape
     tsh1 = sh1 + fid1
@@ -47,13 +48,11 @@ def map_indexed_arg_components(indexed):
     assert ufl.product(tsh1) <= ufl.product(tsh2)
 
     # Build map from fi2/fid2 position (-offset nmui) to fi1/fid1 position
-    ind2_to_ind1_map = [None] * len(fi2)
-    for k, i in enumerate(fi2):
-        ind2_to_ind1_map[k] = fi1.index(i)
+    ind2_to_ind1_map = [fi1.index(i) for i in fi2]
 
     # Build map from fi1/fid1 position to mi position
     nmui = len(multiindex)
-    multiindex_to_ind1_map = [None] * nmui
+    multiindex_to_ind1_map: list[int | None] = [None] * nmui
     for k, i in enumerate(multiindex):
         if isinstance(i, Index):
             multiindex_to_ind1_map[k] = fi1.index(i.count())
@@ -63,8 +62,8 @@ def map_indexed_arg_components(indexed):
     ni1 = ufl.product(tsh1)
 
     # Situation: e1 = e2[mi]
-    d1 = [None] * ni1
-    p2 = [None] * r2
+    d1: list[int | None] = [None] * ni1
+    p2: list[int | None] = [None] * r2
     assert len(sh2) == nmui
     for k, i in enumerate(multiindex):
         if isinstance(i, FixedIndex):
@@ -72,7 +71,9 @@ def map_indexed_arg_components(indexed):
     for c1, p1 in enumerate(perm1):
         for k, i in enumerate(multiindex):
             if isinstance(i, Index):
-                p2[k] = p1[multiindex_to_ind1_map[k]]
+                j = multiindex_to_ind1_map[k]
+                assert j is not None
+                p2[k] = p1[j]
         for k, i in enumerate(ind2_to_ind1_map):
             p2[nmui + k] = p1[i]
         c2 = flatten_multiindex(p2, str2)
@@ -104,7 +105,8 @@ def map_component_tensor_arg_components(tensor):
     sh2 = e2.ufl_shape  # (sh)ape of e2
     fi1 = e1.ufl_free_indices  # (f)ree (i)ndices of e1
     fi2 = e2.ufl_free_indices  # ...
-    fid1 = e1.ufl_index_dimensions  # (f)ree (i)ndex (d)imensions of e1
+    # UFL's Expr declares ufl_free_indices but not ufl_index_dimensions
+    fid1 = e1.ufl_index_dimensions  # type: ignore[attr-defined]
     fid2 = e2.ufl_index_dimensions  # ...
 
     # Compute total shape (tsh) of e1 and e2
@@ -125,21 +127,17 @@ def map_component_tensor_arg_components(tensor):
     assert nmui == len(sh2)
 
     # Build map from fi2/fid2 position (-offset nmui) to fi1/fid1 position
-    p2_to_p1_map = [None] * r2
-    for k, i in enumerate(fi2):
-        p2_to_p1_map[k + nmui] = fi1.index(i)
-
-    # Build map from fi1/fid1 position to mi position
-    for k, i in enumerate(mi):
-        p2_to_p1_map[k] = fi1.index(mi[k].count())
+    # (positions 0..nmui-1 come from mi, positions nmui.. from fi2)
+    p2_to_p1_map = [fi1.index(j.count()) for j in mi] + [fi1.index(i) for i in fi2]
+    assert len(p2_to_p1_map) == r2
 
     # Build map from flattened e1 component to flattened e2 component
     perm2 = compute_indices(tsh2)
     ni2 = ufl.product(tsh2)
 
     # Situation: e2 = as_tensor(e1, mi)
-    d2 = [None] * ni2
-    p1 = [None] * r1
+    d2: list[int | None] = [None] * ni2
+    p1: list[int | None] = [None] * r1
     for c2, p2 in enumerate(perm2):
         for k2, k1 in enumerate(p2_to_p1_map):
             p1[k1] = p2[k2]

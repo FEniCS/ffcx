@@ -619,7 +619,7 @@ class IntegralGenerator:
         """Initialize variable scope dicts."""
         # One scope per quadrature rule. The piecewise values of a rule hold
         # at the points of that rule only, so no rule reads another's scope.
-        self.scopes = {
+        self.scopes: dict[Any, dict] = {
             quadrature_rule: {} for quadrature_rule in self.ir.expression.integrand.keys()
         }
 
@@ -1628,7 +1628,7 @@ class IntegralGenerator:
             if not upper or not isinstance(inner.end, L.LiteralInt):
                 return [node]
             width = self._simd_width
-            n, size = node.end.value, inner.end.value
+            n, size = int(node.end.value), inner.end.value
             loops: list[L.LNode] = []
             for start in range(0, n, width):
                 rows: list[L.LNode] = []
@@ -1770,10 +1770,10 @@ class IntegralGenerator:
                 return polynomials[node.name]
             if isinstance(node, (L.Add, L.Sub, L.Sum)):
                 args = node.args if isinstance(node, L.Sum) else [node.lhs, node.rhs]
-                out: dict | None = {}
+                out: dict = {}
                 for k, arg in enumerate(args):
                     term = expand(arg)
-                    if term is None or out is None:
+                    if term is None:
                         return None
                     out = add(out, term, -1 if isinstance(node, L.Sub) and k else 1)
                 return out if len(out) <= max_terms else None
@@ -3186,7 +3186,7 @@ class IntegralGenerator:
     def generate_partition(self, symbol, F, mode, quadrature_rule, domain):
         """Generate a partition."""
         definitions = []
-        intermediates = []
+        intermediates: list[L.LNode] = []
 
         for i, attr in F.nodes.items():
             if attr["status"] != mode:

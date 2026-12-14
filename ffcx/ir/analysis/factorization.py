@@ -10,6 +10,7 @@ from functools import singledispatch
 
 from ufl import as_ufl, conditional
 from ufl.classes import Conditional, Conj, Division, Product, Sum, Zero
+from ufl.core.expr import Expr
 
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.analysis.modified_terminals import (
@@ -80,10 +81,10 @@ def handle_sum(v, fac, sf, F):
     argkeys = set(fac0) | set(fac1)
 
     if argkeys:  # f*arg + g*arg = (f+g)*arg
-        argkeys = sorted(argkeys)
-        keylen = len(argkeys[0])
+        sorted_argkeys = sorted(argkeys)
+        keylen = len(sorted_argkeys[0])
         factors = {}
-        for argkey in argkeys:
+        for argkey in sorted_argkeys:
             if len(argkey) != keylen:
                 raise RuntimeError("Expecting equal argument rank terms among summands.")
 
@@ -276,7 +277,9 @@ def compute_argument_factorization(S, rank):
             # v is a modified Argument. An interpolation stands for every
             # argument its expression is linear in, so it takes that many
             # element tensor axes: repeat the vertex once per axis.
-            slots = len(modified_terminal_arguments(strip_modified_terminal(v)))
+            core = strip_modified_terminal(v)
+            assert core is not None
+            slots = len(modified_terminal_arguments(core))
             factors = {(si,) * slots: one_index}
         else:
             fac = [S.nodes[d]["factors"] for d in deps]
@@ -288,7 +291,7 @@ def compute_argument_factorization(S, rank):
             else:
                 # Get scalar factors for dependencies
                 # which do not have arg factors
-                sf = []
+                sf: list[Expr | None] = []
                 for i, d in enumerate(deps):
                     if fac[i]:
                         sf.append(None)
