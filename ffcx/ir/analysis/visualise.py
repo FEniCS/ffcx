@@ -22,7 +22,9 @@ from ffcx.ir.analysis.modified_terminals import strip_modified_terminal
 def visualise_graph(Gx, filename):
     """Visualise a graph."""
     try:
-        import pygraphviz as pgv
+        # pygraphviz has no type stubs; the error code depends on whether it
+        # is installed (import-untyped) or not (import-not-found).
+        import pygraphviz as pgv  # type: ignore
     except ImportError:
         raise RuntimeError("Install pygraphviz")
 
