@@ -43,6 +43,7 @@ ci = [
     "coverage>=7.0.0",
     "pytest-cov",
     "pytest-xdist",
+    "types-cffi",
     "types-setuptools",
     "mypy",
     "fenics-ffcx[docs]",
@@ -81,7 +82,7 @@ warn_unused_ignores = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-module = ['basix', 'cffi', 'numba.*', 'pygraphviz', 'ufl.*']
+module = ['pygraphviz']
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
