@@ -531,7 +531,10 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
         for statement in statements:
             assert isinstance(statement, L.AssignAdd)  # Expecting AssignAdd
             rhs = statement.rhs
-            assert isinstance(rhs, L.Product)  # Expecting Sum
+            if not isinstance(rhs, L.Product):
+                # A single factor, e.g. when the table of an element on a
+                # point cell is constant and folded away: nothing to hoist
+                return section
             lhs = statement.lhs
             assert isinstance(lhs, L.ArrayAccess)  # Expecting ArrayAccess
             expressions[lhs].append(rhs)
