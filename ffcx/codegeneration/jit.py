@@ -221,9 +221,11 @@ def compile_forms(
                     # If there are no sub-elements, continue
                     continue
                 diagonal_form = ufl.ZeroBaseForm(())
-                for j in range(len(blocked_form)):
-                    if blocked_form[j][j] is not None:
-                        diagonal_form += blocked_form[j][j]
+                for j, row in enumerate(blocked_form):
+                    assert isinstance(row, tuple)
+                    block = row[j]
+                    if block is not None:
+                        diagonal_form += block
                 if diagonal_form == 0:
                     raise RuntimeError("Diagonal form seems to be zero.")
                 forms[i] = diagonal_form  # type: ignore

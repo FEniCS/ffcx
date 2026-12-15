@@ -675,7 +675,7 @@ def _analyze_form(
 
     # Check that coordinate element is based on basix.ufl._ElementBase
     for _integral in form._integrals:
-        assert isinstance(_integral._ufl_domain._ufl_coordinate_element, basix.ufl._ElementBase)
+        assert isinstance(_integral.ufl_domain().ufl_coordinate_element(), basix.ufl._ElementBase)
 
     # Check for complex mode
     complex_mode = bool(np.issubdtype(scalar_type, np.complexfloating))
