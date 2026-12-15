@@ -289,6 +289,7 @@ def closure_dofs_tables(entity_type, integrands, parent_element):
             if type(mt.terminal) not in (ufl.geometry.SpatialCoordinate, ufl.geometry.Jacobian):
                 continue
             domain = ufl.domain.extract_unique_domain(mt.terminal)
+            assert domain is not None
             # Match on the exact codimension the table is built for, so
             # this agrees with the check in
             # `definitions._define_coordinate_dofs_lincomb` rather than

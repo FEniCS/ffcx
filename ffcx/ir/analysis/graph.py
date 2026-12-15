@@ -6,9 +6,11 @@
 """Linearized data structure for the computational graph."""
 
 import logging
+from collections.abc import Sequence
 
 import numpy as np
 import ufl
+from ufl.core.expr import Expr
 
 from ffcx.ir.analysis.modified_terminals import is_modified_terminal
 from ffcx.ir.analysis.reconstruct import reconstruct
@@ -58,7 +60,7 @@ def build_graph_vertices(expressions, skip_terminal_modifiers=False) -> Expressi
     G.e2i = _count_nodes_with_unique_post_traversal(expressions, skip_terminal_modifiers)
 
     # Invert the map to get index->expression
-    GV = sorted(G.e2i, key=G.e2i.get)
+    GV = sorted(G.e2i, key=G.e2i.__getitem__)
 
     # Add nodes to 'new' graph structure
     for i, v in enumerate(GV):
@@ -165,7 +167,7 @@ def rebuild_with_scalar_subexpressions(G):
             # then loop over non-(modified terminal)s to reconstruct expression.
         else:
             # Find symbols of operands
-            sops = []
+            sops: list[Sequence[int]] = []
             for j, vop in enumerate(expr.ufl_operands):
                 if isinstance(vop, ufl.classes.MultiIndex):
                     # TODO: Store MultiIndex in G.V and allocate a symbol to it for this to work
@@ -222,7 +224,7 @@ def _count_nodes_with_unique_post_traversal(expressions, skip_terminal_modifiers
         else:
             return list(e.ufl_operands)
 
-    e2i = {}
+    e2i: dict[Expr, int] = {}
     stack = [(expr, getops(expr)) for expr in reversed(expressions)]
     while stack:
         expr, ops = stack[-1]

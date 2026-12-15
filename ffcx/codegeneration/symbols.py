@@ -47,7 +47,9 @@ def format_mt_name(basename, mt):
     # Format local derivatives
     if mt.local_derivatives:
         # Convert "listing" derivative multindex into "counting" representation
-        gdim = ufl.domain.extract_unique_domain(mt.terminal).geometric_dimension
+        domain = ufl.domain.extract_unique_domain(mt.terminal)
+        assert domain is not None
+        gdim = domain.geometric_dimension
         ld_counting = tuple(mt.local_derivatives.count(i) for i in range(gdim))
         der = f"_d{''.join(map(str, ld_counting))}"
         access += der
@@ -178,7 +180,11 @@ class FFCXBackendSymbols:
 
     def J_component(self, mt, tabledata=None, quadrature_rule=None):
         """Jacobian component."""
-        name = f"J{ufl.domain.extract_unique_domain(mt.expr).ufl_id()}"
+        domain = ufl.domain.extract_unique_domain(mt.expr)
+        assert isinstance(domain, ufl.Mesh)
+        # `ufl_id` is attached to `Mesh` by the `attach_ufl_id` class decorator,
+        # which mypy cannot see.
+        name = f"J{domain.ufl_id()}"  # type: ignore[attr-defined]
         return self.computed_value(name, mt, tabledata, quadrature_rule, L.DataType.REAL)
 
     def domain_dof_access(self, dof, component, gdim, num_scalar_dofs, restriction):
@@ -242,6 +248,7 @@ class FFCXBackendSymbols:
         else:
             entity = self.entity(entity_type, restriction)
 
+        iq: int | L.Symbol
         if tabledata.is_piecewise:
             iq = 0
         else:

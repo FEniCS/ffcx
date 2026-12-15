@@ -21,7 +21,7 @@ def basix_index(indices: tuple[int]) -> int:
 
 def create_quadrature(
     cellname: str, degree: int, rule: str, elements: list[basix.ufl._ElementBase]
-) -> tuple[npt.ArrayLike, npt.ArrayLike]:
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """Create a quadrature rule."""
     if cellname == "vertex":
         return (np.ones((1, 0), dtype=np.float64), np.ones(1, dtype=np.float64))
