@@ -720,3 +720,69 @@ def test_multiple_mesh_codim1_interior_facet_restriction_offset(compile_args):
             )
             np.testing.assert_allclose(A_minus, A_plus, atol=1e-10)
             assert abs(A_plus[0]) > 1e-3
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float64",
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("point_number", [0, 1])
+def test_multiple_mesh_codim1_point(dtype, point_number, compile_args):
+    """Couple a P3 space on an interval to a DG0 space on a point submesh.
+
+    On the point (facet) i of the interval, the coupling is the P3 basis
+    evaluated at vertex i. This is a regression test
+    for an assertion in the loop-invariant code motion, which expected a
+    product in each update, while a constant point table leaves a single
+    factor.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    point = ufl.Mesh(basix.ufl.element("P", "point", 0, shape=(1,)))
+    element = basix.ufl.element("Lagrange", "interval", 3)
+    V = ufl.FunctionSpace(domain, element)
+    Q = ufl.FunctionSpace(point, basix.ufl.element("DG", "point", 0))
+    (interval_number,) = {0, 1} - {point_number}
+    arguments = {
+        point_number: ufl.Argument(Q, point_number),
+        interval_number: ufl.Argument(V, interval_number),
+    }
+    a = ufl.inner(arguments[1], arguments[0]) * ufl.Measure("ds", domain=domain)
+    shape = (1, element.dim) if point_number == 0 else (element.dim, 1)
+
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [a], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    ffi = module.ffi
+    kernel = getattr(compiled_forms[0].form_integrals[0], f"tabulate_tensor_{dtype}")
+
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.array([0.0, 0.0, 0.0, 2.0, 0.0, 0.0], dtype=xdtype)
+    vertices = basix.geometry(basix.CellType.interval)
+    w = np.array([], dtype=dtype)
+    c = np.array([], dtype=dtype)
+    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+    for facet in range(2):
+        A = np.zeros(shape, dtype=dtype)
+        local_index = np.array([facet], dtype=np.int32)
+        perm = np.array([0], dtype=np.uint8)
+        kernel(
+            ffi.cast(f"{c_type} *", A.ctypes.data),
+            ffi.cast(f"{c_type} *", w.ctypes.data),
+            ffi.cast(f"{c_type} *", c.ctypes.data),
+            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
+            ffi.cast("int *", local_index.ctypes.data),
+            ffi.cast("uint8_t *", perm.ctypes.data),
+            ffi.NULL,
+        )
+        expected = element.tabulate(0, vertices[facet : facet + 1])[0, 0]
+        np.testing.assert_allclose(A.ravel(), expected, atol=1e-12)
