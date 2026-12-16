@@ -101,14 +101,14 @@ def _call_kernel(
             position += size
         return array
 
-    coefficients = pack(
-        f"{label}_w",
-        symbols.coefficients,
-        [
-            (symbols.coefficient_offsets[c] + side * c.ufl_element().dim, c.ufl_element().dim)
-            for c in kernel.coefficients
-        ],
-    )
+    coefficient_blocks = []
+    for c in kernel.coefficients:
+        element = c.ufl_element()
+        assert isinstance(element, basix.ufl._ElementBase)
+        coefficient_blocks.append(
+            (symbols.coefficient_offsets[c] + side * element.dim, element.dim)
+        )
+    coefficients = pack(f"{label}_w", symbols.coefficients, coefficient_blocks)
     constants = pack(
         f"{label}_c",
         symbols.constants,
@@ -181,10 +181,12 @@ def _proxy_coefficients(kernels: list[SubKernelIR], backend: FFCXBackend) -> lis
     for i, kernel in enumerate(kernels):
         proxy = kernel.target
         assert isinstance(proxy, ProxyCoefficient)
+        element = proxy.ufl_element()
+        assert isinstance(element, basix.ufl._ElementBase)
         for side in range(sides):
             label = f"proxy{i}" if side == 0 else f"proxy{i}_{side}"
             values, declarations, statements = _call_kernel(kernel, label, backend, side)
-            offset = offsets[proxy] + side * proxy.ufl_element().dim
+            offset = offsets[proxy] + side * element.dim
             statements += _interpolate(proxy, values, pw, offset, label, declarations)
             parts.append(
                 L.Section(f"Proxy coefficient {i}", statements, declarations, input=[], output=[])
@@ -211,6 +213,7 @@ def _interpolate(
         declarations: Declarations to add to.
     """
     element = proxy.ufl_element()
+    assert isinstance(element, basix.ufl._ElementBase)
     # For a blocked element, this is the scalar sub-element that each block
     # component is interpolated with.
     basix_element = element.basix_element
