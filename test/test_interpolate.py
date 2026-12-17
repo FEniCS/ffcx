@@ -4,6 +4,7 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 import itertools
+import re
 import sys
 
 import basix.ufl
@@ -13,6 +14,7 @@ import ufl
 
 import ffcx.analysis
 import ffcx.codegeneration.jit
+import ffcx.compiler
 import ffcx.ir.representation
 import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
@@ -909,6 +911,106 @@ def test_interpolate_second_derivative(compile_args, dtype, ngrads, block_size):
     scale = max(np.abs(expected).max(), 1e-30)
     assert np.abs(A).max() > 1e-10
     assert np.abs(A - expected).max() / scale < (1e-6 if dtype == "float64" else 1e-2)
+
+
+@pytest.mark.parametrize("shape", [(), (2,)], ids=["scalar", "vector"])
+def test_interpolated_table_not_preintegrated(compile_args, shape):
+    """A table built for each cell is not integrated when the kernel is generated.
+
+    The Jacobian of the integral of I(u . u), with I interpolating into a
+    nodal space with nodes x_k and basis psi_k, is
+    sum_k 2 phi_i(x_k) . phi_j(x_k) int psi_k, a table built for each
+    cell. On an affine cell its factors are constant, so a table with
+    known values would be integrated against the weights into a
+    reference table.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    element_a = basix.ufl.element("Lagrange", cell, 1, shape=shape)
+    element_t = basix.ufl.element("Lagrange", cell, 2)
+    V_a = ufl.FunctionSpace(domain, element_a)
+    u = ufl.Coefficient(V_a)
+    v, du = ufl.TestFunction(V_a), ufl.TrialFunction(V_a)
+    integral = ufl.Interpolate(ufl.inner(u, u), ufl.FunctionSpace(domain, element_t))
+    # The degree integrates the target basis exactly
+    form = ufl.derivative(ufl.derivative(integral * ufl.dx(degree=4), u, v), u, du)
+
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": "float64"}, cffi_extra_compile_args=compile_args
+    )
+    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]])
+    n = element_a.dim
+    A = np.zeros((n, n))
+    w = np.linspace(0.5, 1.5, n)
+    ffi = module.ffi
+    integral_kernel = compiled_forms[0].form_integrals[0]
+    integral_kernel.tabulate_tensor_float64(
+        ffi.cast("double *", A.ctypes.data),
+        ffi.cast("double *", w.ctypes.data),
+        ffi.NULL,
+        ffi.cast("double *", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+
+    # int psi_k over the physical cell, whose Jacobian is constant
+    points, weights = basix.make_quadrature(basix.CellType.triangle, 2)
+    jacobian = (coords[1:, :2] - coords[0, :2]).T
+    target = element_t.basix_element
+    psi = target.tabulate(0, points)[0, :, :, 0]
+    integrals = abs(np.linalg.det(jacobian)) * weights @ psi
+
+    # phi_i(x_k) . phi_j(x_k), with the dofs of a blocked element interleaved
+    phi = element_a.sub_elements[0].basix_element if shape else element_a.basix_element
+    values = phi.tabulate(0, target.points)[0, :, :, 0]
+    block_size = n // phi.dim
+    expected = np.kron(np.einsum("k,ki,kj->ij", 2 * integrals, values, values), np.eye(block_size))
+    assert np.abs(expected).max() > 0
+    np.testing.assert_allclose(A, expected, rtol=1e-12, atol=1e-14)
+
+
+def test_interpolated_table_not_padded():
+    """Loops over the dofs of a table built for each cell stay within its extent.
+
+    The three components of the test function update three blocks of the
+    element tensor, which accumulate in local arrays. Their loop over the 6
+    trial dofs may run to a SIMD multiple only if every table it reads is
+    declared zero-padded, which a table built for each cell is not.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    V_u = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2))
+    V_v = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1, shape=(3,)))
+    V_t = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=(3,)))
+    u, du, v = ufl.Coefficient(V_u), ufl.TrialFunction(V_u), ufl.TestFunction(V_v)
+    g = ufl.as_vector([u * u, u * u * u, ufl.sin(u)])
+    form = ufl.derivative(ufl.inner(ufl.Interpolate(g, V_t), v) * ufl.dx(degree=4), u, du)
+    (_, source), _ = ffcx.compiler.compile_ufl_objects(
+        [form], options=ffcx.options.get_options({"scalar_type": "float64"})
+    )
+    assert "A_local_" in source
+
+    lines = source.splitlines()
+    extents = {
+        name: int(extent)
+        for name, extent in re.findall(r"^\s*double (FE\w*_I\d\w*)\[.*\]\[(\d+)\];", source, re.M)
+    }
+    assert extents
+    reads = 0
+    for number, line in enumerate(lines):
+        for name, index in re.findall(r"\b(FE\w*_I\d\w*)\[[^;=]*\]\[(\w+)\]", line):
+            if name not in extents or index.isdigit():
+                continue
+            loop = re.compile(rf"for \(int {index} = 0; {index} < (\d+);")
+            bound = next(
+                int(match.group(1))
+                for previous in reversed(lines[:number])
+                if (match := loop.search(previous))
+            )
+            assert bound <= extents[name], line
+            reads += 1
+    assert reads
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])

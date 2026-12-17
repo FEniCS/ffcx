@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fenics-ffcx"
-version = "0.12.0.dev0"
+version = "0.13.0.dev0"
 description = "The FEniCSx Form Compiler"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,8 +21,8 @@ dependencies = [
     "numpy>=1.21",
     "cffi",
     "setuptools>=77.0.3",        # cffi with compilation support requires setuptools
-    "fenics-basix>=0.12.0.dev0",
-    "fenics-ufl>=2026.3.0.dev0",
+    "fenics-basix>=0.13.0.dev0",
+    "fenics-ufl>=2027.1.0.dev0",
 ]
 
 [project.urls]
@@ -43,6 +43,7 @@ ci = [
     "coverage>=7.0.0",
     "pytest-cov",
     "pytest-xdist",
+    "types-cffi",
     "types-setuptools",
     "mypy",
     "fenics-ffcx[docs]",
@@ -81,12 +82,8 @@ warn_unused_ignores = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-module = ['basix', 'cffi', 'numba.*', 'pygraphviz', 'ufl.*']
+module = ['pygraphviz']
 ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = ["ffcx.*", "ffcx.ir.*", "ffcx.codegeneration.*"]
-disallow_any_unimported = false                           # most of these come from UFL
 
 [[tool.mypy.overrides]]
 module = ["ffcx.ir.*", "ffcx.codegeneration.*"]

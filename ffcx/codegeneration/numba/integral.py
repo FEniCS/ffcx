@@ -7,6 +7,7 @@
 """Generate UFCx code for an integral."""
 
 import logging
+import textwrap
 
 import basix
 from numpy import typing as npt
@@ -56,7 +57,6 @@ def generator(
     # Format code as string
     format = Formatter(options["scalar_type"])  # type: ignore
     body = format(parts)
-    body = "\n".join(["    " + line for line in body.split("\n")])
 
     # Generate generic FFCx code snippets and add specific parts
     d: dict[str, str] = {}
@@ -72,14 +72,14 @@ def generator(
     #       array.
     sizes = tensor_sizes(ir)
     header = f"""
-    A = numba.carray(_A, ({sizes.A}))
-    w = numba.carray(_w, ({sizes.w}))
-    c = numba.carray(_c, ({sizes.c}))
-    coordinate_dofs = numba.carray(_coordinate_dofs, ({sizes.coords}))
-    entity_local_index = numba.carray(_entity_local_index, ({sizes.local_index}))
-    quadrature_permutation = numba.carray(_quadrature_permutation, ({sizes.permutation}))
-    """
-    d["tabulate_tensor"] = header + body
+A = numba.carray(_A, ({sizes.A}))
+w = numba.carray(_w, ({sizes.w}))
+c = numba.carray(_c, ({sizes.c}))
+coordinate_dofs = numba.carray(_coordinate_dofs, ({sizes.coords}))
+entity_local_index = numba.carray(_entity_local_index, ({sizes.local_index}))
+quadrature_permutation = numba.carray(_quadrature_permutation, ({sizes.permutation}))
+"""
+    d["tabulate_tensor"] = textwrap.indent(header + body, "    ")
     d["needs_facet_permutations"] = "True" if ir.expression.needs_facet_permutations else "False"
     d["coordinate_element_hash"] = ir.expression.coordinate_element_hash
     d["domain"] = str(int(domain))
