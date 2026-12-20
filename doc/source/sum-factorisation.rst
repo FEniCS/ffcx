@@ -99,7 +99,13 @@ estimates the multiply-adds that contracting the argument tables takes each
 way, and uses sum factorisation only if it cuts them by at least the factor
 ``sum_factorization_min_speedup``, which defaults to ``1.33``. Low degree
 forms with several terms, such as a Poisson operator with degree 1 elements
-on quadrilaterals, then use ordinary quadrature. Linear forms are always sum factorised, since evaluating their
+on quadrilaterals, then use ordinary quadrature. A contraction of more than
+32 terms emits a loop nest for each, which takes the C compiler seconds to
+optimise, so it must cut the multiply-adds by 3.4 times that factor (4.5
+by default). Forms that couple the components of vector arguments on
+hexahedra, such as elasticity and div-div operators with 81 terms, then use
+ordinary quadrature with degree 1 and 2 elements, and sum factorisation
+from degree 3. Linear forms are always sum factorised, since evaluating their
 coefficients one direction at a time pays even at low degree. So are
 bilinear forms with degree 1 arguments on a rule with two points in each
 direction (``quadrature_degree`` 2 or 3) whose terms each contain a

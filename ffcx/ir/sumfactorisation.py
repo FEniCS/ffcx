@@ -301,6 +301,44 @@ def contraction_costs(
     return whole * math.prod(num_points), staged
 
 
+# A contraction of more than this many terms emits a loop nest for each,
+# which takes compilers seconds to optimise, so it must save this many times
+# the work required of other contractions. Calibrated against kernel and
+# compile times of mass, Laplace, elasticity and div-div operators with
+# scalar and vector elements of degree 1 to 4 on quadrilaterals and 1 to 3
+# on hexahedra, compiled with gcc -O2 and -O2 -march=native, and checked
+# with clang -O2. The forms with many terms couple the components of
+# vector arguments on hexahedra, with 81 terms in 9 blocks. Their estimates
+# overstate the saving most, as ordinary quadrature computes a block equal
+# to the transpose of another, and the upper half of a symmetric block,
+# only once, while the contraction computes every block.
+_MANY_TERMS = 32
+_MANY_TERMS_FACTOR = 3.4
+
+
+def contraction_pays(
+    plan: SumFactorisationPlan,
+    num_points: list[int],
+    block_contributions: dict[tuple[tuple[int, ...], ...], list[BlockDataT]],
+    min_speedup: float,
+) -> bool:
+    """Check whether a planned contraction saves enough work over ordinary quadrature.
+
+    Compares the estimates of `contraction_costs`. A plan with many terms
+    must save more, as its loop nests take long to compile. With degree 2
+    elements on hexahedra, elasticity and div-div operators then use
+    ordinary quadrature: sum factorisation makes their kernels at most a
+    third faster, and with gcc -march=native slower, at a cost of seconds
+    of compile time. With degree 3 elements they are sum factorised, which
+    makes them about 5 times faster.
+    """
+    whole, staged = contraction_costs(num_points, block_contributions)
+    terms = sum(len(group.terms) for batch in plan.batches for group in batch)
+    if terms > _MANY_TERMS:
+        min_speedup *= _MANY_TERMS_FACTOR
+    return whole >= min_speedup * staged
+
+
 def plan_sum_factorisation(
     quadrature_rule: QuadratureRule,
     block_contributions: dict[tuple[tuple[int, ...], ...], list[BlockDataT]],

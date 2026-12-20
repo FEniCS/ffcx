@@ -432,6 +432,28 @@ def test_sum_factorisation_min_speedup(name, P, expected):
 
 
 @pytest.mark.parametrize(
+    "cell_type,P,expected",
+    [
+        (basix.CellType.quadrilateral, 2, True),
+        (basix.CellType.hexahedron, 2, False),
+        (basix.CellType.hexahedron, 3, True),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_many_terms(cell_type, P, expected, entity_ordered):
+    """With 'auto', a contraction with many terms must save more work.
+
+    Elasticity on hexahedra couples the 3 components of the arguments in 81
+    terms, whose loop nests take seconds to compile. At degree 2 sum
+    factorisation saves too little to pay for that, and at degree 3 it pays.
+    On quadrilaterals the form has 16 terms.
+    """
+    form, _ = sum_factorisation_forms(cell_type, P, entity_ordered)["elasticity"]
+    assert sum_factorised(form, "float64", sum_factorization="auto") == expected
+    assert sum_factorised(form, "float64", sum_factorization="always")
+
+
+@pytest.mark.parametrize(
     "name,cell_type,unrolled",
     [
         ("laplace", basix.CellType.quadrilateral, True),

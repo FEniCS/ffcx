@@ -40,7 +40,7 @@ from ffcx.ir.elementtables import (
 from ffcx.ir.representationutils import QuadratureRule
 from ffcx.ir.sumfactorisation import (
     SumFactorisationPlan,
-    contraction_costs,
+    contraction_pays,
     evaluation_order,
     evaluation_stage_sizes,
     factorises,
@@ -372,8 +372,8 @@ def _compute_integral_ir(
                 for group in batch
             )
         ):
-            whole, staged = contraction_costs(num_points, block_contributions)
-            if whole < float(p["sum_factorization_min_speedup"]) * staged:
+            min_speedup = float(p["sum_factorization_min_speedup"])
+            if not contraction_pays(plan, num_points, block_contributions, min_speedup):
                 plan = None
         if plan is None:
             # The contraction doesn't pay, or its arrays don't fit the stack limit
