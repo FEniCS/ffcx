@@ -639,7 +639,7 @@ def lagrange_triangle_symbolic(order, corners=((1, 0), (2, 0), (0, 1)), fun=lamb
                 for i in range(1, order)
             ]
     # face
-    for f in [(0, 1, 2)]:
+    for f in basix.topology(basix.CellType.triangle)[2]:
         p0 = corners[f[0]]
         p1 = corners[f[1]]
         p2 = corners[f[2]]
@@ -1310,9 +1310,7 @@ def test_mixed_dim_form(compile_args, dtype, permutation):
     form where the test function and g are codim 0 but have the same trace on the facet.
     """
 
-    (facet_index,) = [
-        i for i, v in enumerate(basix.topology(basix.CellType.triangle)[1]) if v == [1, 2]
-    ]
+    facet_index = basix.topology(basix.CellType.triangle)[1].index([1, 2])
 
     def tabulate_tensor(ele_type, V_cell_type, W_cell_type, coeffs):
         "Helper function to create a form and compute the local element tensor"
@@ -1420,7 +1418,8 @@ def test_mixed_dim_form(compile_args, dtype, permutation):
     # can be obtained by fixing the triangle and considering flipping the interval.
     if permutation[0] == 1:
         A_ref[:, [1, 2]] = A_ref[:, [2, 1]]
-        edge_dofs = [3 + i for i in range(3) if i != facet_index]
+        p2_edge_dofs = basix.ufl.element(ele_type, V_cell_type, 2).entity_dofs[1]
+        edge_dofs = [p2_edge_dofs[e][0] for e in range(3) if e != facet_index]
         A_ref[:, edge_dofs] = A_ref[:, edge_dofs[::-1]]
 
     assert np.allclose(A, A_ref)
@@ -1967,9 +1966,7 @@ def test_ridge_integral(compile_args, dtype, permutation):
     V_cell_type = "tetrahedron"
 
     # Tabulate the tensor for the mixed-dimensional form
-    (ridge_index,) = [
-        i for i, v in enumerate(basix.topology(basix.CellType.tetrahedron)[1]) if v == [2, 3]
-    ]
+    ridge_index = basix.topology(basix.CellType.tetrahedron)[1].index([2, 3])
     b = tabulate_tensor(ele_type, V_cell_type, ridge_index)
 
     # Ref first ridge integral length

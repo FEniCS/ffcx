@@ -329,7 +329,7 @@ def test_facet_expression(compile_args):
         assert np.isclose(np.linalg.norm(output), 1)
 
         # Check that facet normal is pointing out of the cell
-        assert max(np.dot(midpoint - c, output) for c in coords) > 0
+        assert np.dot(midpoint - coords.mean(axis=0), output) > 0
 
 
 def test_facet_geometry_expressions(compile_args):
@@ -518,12 +518,12 @@ def test_mixed_mesh_expression(compile_args):
 
     # Define exact normals
     face_normal = np.array([0.0, 0.0, 1.0])
-    topology = basix.cell.topology(basix.CellType.triangle)
-    edges = np.array([coords[j] - coords[i] for i, j in topology[1]])
-    edge_normals = np.cross(edges, face_normal)[:, :2]
-    for i, orient in enumerate(basix.cell.facet_orientations(basix.CellType.triangle)):
-        if orient == 1:
-            edge_normals[i] *= -1
+    edges = basix.topology(basix.CellType.triangle)[1]
+    tangents = np.array([coords[j] - coords[i] for i, j in edges])
+    edge_normals = np.cross(tangents, face_normal)[:, :2]
+    # Orient outwards: away from the centroid
+    outwards = np.array([(coords[i] + coords[j]) / 2 for i, j in edges]) - coords.mean(axis=0)
+    edge_normals *= np.sign(np.sum(edge_normals * outwards[:, :2], axis=1))[:, None]
     norms = np.linalg.norm(edge_normals, axis=1, keepdims=True)
     edge_normals_normalized = edge_normals / norms
 
@@ -606,13 +606,11 @@ def test_expression_facet_perm(compile_args, facet_perm, local_index):
         ffi.NULL,
     )
 
-    edges = basix.topology(basix.CellType.triangle)[1]
-
     ordered_points = points * (facet_perm == 0) + (1 - points) * (facet_perm == 1)
-    facet = [coords[i][:2] for i in edges[local_index]]
+    facet = coords[basix.topology(basix.CellType.triangle)[1][local_index], :2]
     edge = facet[1] - facet[0]
     exact_value = facet[0] + ordered_points * edge
-    np.testing.assert_allclose(output, exact_value, 1e-10)
+    np.testing.assert_allclose(output, exact_value, rtol=1e-10)
 
 
 @pytest.mark.parametrize("ridge_perm", [0, 1], ids=["no_perm", "perm"])
