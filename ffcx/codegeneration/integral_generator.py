@@ -2421,9 +2421,9 @@ class IntegralGenerator:
         # on a quadrilateral it saves one of four.
         for k in list(symmetric):
             row = group.rows[k]
-            total = len(row.single) + sum(len(m) for m in row.combined)
-            dropped = total - len(symmetric[k][0])
-            if 3 * dropped < total or dropped * iq.sizes[-1] < _SYMMETRIC_ROW_SAVING * len(
+            num_terms = len(row.single) + sum(len(m) for m in row.combined)
+            dropped = num_terms - len(symmetric[k][0])
+            if 3 * dropped < num_terms or dropped * iq.sizes[-1] < _SYMMETRIC_ROW_SAVING * len(
                 row.targets
             ):
                 del symmetric[k]
@@ -2434,7 +2434,9 @@ class IntegralGenerator:
         # transpose to its blocks
         for k in symmetric:
             transposed_targets[k] += group.rows[k].targets
-        row_terms: dict[int, tuple[list, list, set[int]]] = {}
+        row_terms: dict[
+            int, tuple[list[ContractionTerm], list[list[ContractionTerm]], set[int]]
+        ] = {}
         for k, row in enumerate(group.rows):
             if k in transposed:
                 continue
@@ -2444,13 +2446,13 @@ class IntegralGenerator:
             # Keep the row's grouping, whose weighted tables the plan holds
             kept, halved = symmetric[k]
             ids = {id(term) for term in kept}
-            single = [term for term in row.single if id(term) in ids]
-            combined = [[m for m in members if id(m) in ids] for members in row.combined]
-            row_terms[k] = (single, [members for members in combined if members], halved)
+            kept_single = [term for term in row.single if id(term) in ids]
+            kept_combined = [[m for m in members if id(m) in ids] for members in row.combined]
+            row_terms[k] = (kept_single, [members for members in kept_combined if members], halved)
         contributions = {
             term.stage_keys[-1]
-            for single, combined, _ in row_terms.values()
-            for term in [*single, *(m for members in combined for m in members)]
+            for terms, groups_of_terms, _ in row_terms.values()
+            for term in [*terms, *(m for members in groups_of_terms for m in members)]
         }
         contracted = [term for term in group.terms if term.stage_keys[-1] in contributions]
         dim = iq.dim
