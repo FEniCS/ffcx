@@ -113,17 +113,19 @@ def _call_scalar_kernel(
     coefficients: np.ndarray,
     entity_local_index: int | Sequence[int] | None = None,
     quadrature_permutation: int | Sequence[int] = 0,
+    size: int = 1,
 ) -> np.ndarray:
-    """Call a compiled scalar-valued tabulate_tensor kernel and return its output.
+    """Call a compiled tabulate_tensor kernel and return its flattened output.
 
     Pass a pair for `entity_local_index`/`quadrature_permutation` to call
-    an interior-facet kernel, which sees both sides of the facet.
+    an interior-facet kernel, which sees both sides of the facet. `size`
+    is the number of entries in the element tensor.
     """
     ffi = module.ffi
     xdtype = dtype_to_scalar_dtype(dtype)
     c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
 
-    A = np.zeros(1, dtype=dtype)
+    A = np.zeros(size, dtype=dtype)
     c = np.array([], dtype=dtype)
 
     if entity_local_index is None:
@@ -740,49 +742,28 @@ def test_multiple_mesh_codim1_interior_facet_restriction_offset(compile_args):
 def test_multiple_mesh_codim1_point(dtype, point_number, compile_args):
     """Couple a P3 space on an interval to a DG0 space on a point submesh.
 
-    On the point (facet) i of the interval, the coupling is the P3 basis
-    evaluated at vertex i. This is a regression test
-    for an assertion in the loop-invariant code motion, which expected a
-    product in each update, while a constant point table leaves a single
-    factor.
+    On facet i of the interval, the coupling is the P3 basis evaluated at
+    vertex i. Regression test for loop-invariant code motion, which
+    assumed every update is a product, while a constant point table
+    leaves a single factor.
     """
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
     point = ufl.Mesh(basix.ufl.element("P", "point", 0, shape=(1,)))
     element = basix.ufl.element("Lagrange", "interval", 3)
     V = ufl.FunctionSpace(domain, element)
     Q = ufl.FunctionSpace(point, basix.ufl.element("DG", "point", 0))
-    (interval_number,) = {0, 1} - {point_number}
-    arguments = {
-        point_number: ufl.Argument(Q, point_number),
-        interval_number: ufl.Argument(V, interval_number),
-    }
-    a = ufl.inner(arguments[1], arguments[0]) * ufl.Measure("ds", domain=domain)
-    shape = (1, element.dim) if point_number == 0 else (element.dim, 1)
-
-    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
-        [a], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
-    )
-    ffi = module.ffi
-    kernel = getattr(compiled_forms[0].form_integrals[0], f"tabulate_tensor_{dtype}")
+    q = ufl.Argument(Q, point_number)
+    v = ufl.Argument(V, 1 - point_number)
+    trial, test = (v, q) if point_number == 0 else (q, v)
+    a = ufl.inner(trial, test) * ufl.Measure("ds", domain=domain)
+    integral, module = _compile_scalar_form(a, dtype, compile_args)
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([0.0, 0.0, 0.0, 2.0, 0.0, 0.0], dtype=xdtype)
-    vertices = basix.geometry(basix.CellType.interval)
     w = np.array([], dtype=dtype)
-    c = np.array([], dtype=dtype)
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+    expected = element.tabulate(0, basix.geometry(basix.CellType.interval))[0]
     for facet in range(2):
-        A = np.zeros(shape, dtype=dtype)
-        local_index = np.array([facet], dtype=np.int32)
-        perm = np.array([0], dtype=np.uint8)
-        kernel(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.cast(f"{c_type} *", w.ctypes.data),
-            ffi.cast(f"{c_type} *", c.ctypes.data),
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.cast("int *", local_index.ctypes.data),
-            ffi.cast("uint8_t *", perm.ctypes.data),
-            ffi.NULL,
+        A = _call_scalar_kernel(
+            integral, module, dtype, coords, w, entity_local_index=facet, size=element.dim
         )
-        expected = element.tabulate(0, vertices[facet : facet + 1])[0, 0]
-        np.testing.assert_allclose(A.ravel(), expected, atol=1e-12)
+        np.testing.assert_allclose(A, expected[facet], atol=1e-12)
