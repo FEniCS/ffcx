@@ -36,19 +36,19 @@ file_dir = os.path.dirname(os.path.abspath(__file__))
 with open(file_dir + "/ufcx.h") as f:
     ufcx_h = "".join(f.readlines())
 
-# Emulate C preprocessor on __STDC_NO_COMPLEX__
+# Emulate C preprocessor on UFCX_NO_COMPLEX
 if sys.platform.startswith("win32"):
     # Remove macro statements and content
     ufcx_h = re.sub(
-        r"\#ifndef __STDC_NO_COMPLEX__.*?\#endif // __STDC_NO_COMPLEX__",
+        r"\#ifndef UFCX_NO_COMPLEX.*?\#endif // UFCX_NO_COMPLEX",
         "",
         ufcx_h,
         flags=re.DOTALL,
     )
 else:
     # Remove only macros keeping content
-    ufcx_h = ufcx_h.replace("#ifndef __STDC_NO_COMPLEX__", "")
-    ufcx_h = ufcx_h.replace("#endif // __STDC_NO_COMPLEX__", "")
+    ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
+    ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
 
 header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
 header = header.replace("{", "{{").replace("}", "}}")
@@ -185,11 +185,11 @@ def compile_forms(
     options: dict = {},
     cache_dir: Path | None = None,
     timeout: int = 10,
-    cffi_extra_compile_args: list[str] = [],
+    cffi_extra_compile_args: list[str] | None = None,
     cffi_verbose: bool = False,
     cffi_debug: bool = False,
-    cffi_libraries: list[str] = [],
-    visualise: bool = False,
+    cffi_libraries: list[str] | None = None,
+    visualise: bool | str | None = False,
 ):
     """Compile a list of UFL forms into UFCx Python objects.
 
@@ -202,9 +202,12 @@ def compile_forms(
         cffi_verbose: Use verbose compile
         cffi_debug: Use compiler debug mode
         cffi_libraries: libraries to use with compiler
-        visualise: Toggle visualisation
+        visualise: If set, the image format in which to store the IR
+            graphs, e.g. "pdf" or "png". `True` means "pdf".
     """
     p = ffcx.options.get_options(options)
+    cffi_extra_compile_args = cffi_extra_compile_args or []
+    cffi_libraries = cffi_libraries or []
 
     # If requested, replace bi-linear forms by their diagonal part
     if p["part"] == "diagonal":
@@ -218,9 +221,11 @@ def compile_forms(
                     # If there are no sub-elements, continue
                     continue
                 diagonal_form = ufl.ZeroBaseForm(())
-                for j in range(len(blocked_form)):
-                    if blocked_form[j][j] is not None:
-                        diagonal_form += blocked_form[j][j]
+                for j, row in enumerate(blocked_form):
+                    assert isinstance(row, tuple)
+                    block = row[j]
+                    if block is not None:
+                        diagonal_form += block
                 if diagonal_form == 0:
                     raise RuntimeError("Diagonal form seems to be zero.")
                 forms[i] = diagonal_form  # type: ignore
@@ -280,15 +285,15 @@ def compile_forms(
 
 
 def compile_expressions(
-    expressions: list[tuple[ufl.Expr, npt.NDArray[np.floating]]],  # type: ignore
-    options: dict = {},
+    expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating]]],
+    options: dict | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
-    cffi_extra_compile_args: list[str] = [],
+    cffi_extra_compile_args: list[str] | None = None,
     cffi_verbose: bool = False,
     cffi_debug: bool = False,
     cffi_libraries: list[str] = [],
-    visualise: bool = False,
+    visualise: bool | str | None = False,
 ):
     """Compile a list of UFL expressions into UFCx Python objects.
 
@@ -301,9 +306,11 @@ def compile_expressions(
         cffi_verbose: Use verbose compile
         cffi_debug: Use compiler debug mode
         cffi_libraries: libraries to use with compiler
-        visualise: Toggle visualisation
+        visualise: If set, the image format in which to store the IR
+            graphs, e.g. "pdf" or "png". `True` means "pdf".
     """
     p = ffcx.options.get_options(options)
+    cffi_extra_compile_args = cffi_extra_compile_args or []
 
     module_name = "libffcx_expressions_" + ffcx.naming.compute_signature(
         expressions,
@@ -371,7 +378,7 @@ def _compile_objects(
     cffi_verbose,
     cffi_debug,
     cffi_libraries,
-    visualise: bool = False,
+    visualise: bool | str | None = False,
 ):
     import ffcx.compiler
 
