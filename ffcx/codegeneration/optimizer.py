@@ -540,11 +540,9 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
         assert isinstance(statements, list)
         for statement in statements:
             assert isinstance(statement, L.AssignAdd)  # Expecting AssignAdd
-            rhs = statement.rhs
-            assert isinstance(rhs, L.Product)  # Expecting Sum
             lhs = statement.lhs
             assert isinstance(lhs, L.ArrayAccess)  # Expecting ArrayAccess
-            expressions[lhs].append(rhs)
+            expressions[lhs].append(statement.rhs)
 
     pre_loop: list[L.LNode] = []
     inner_body: list[L.LNode] = []
@@ -566,7 +564,10 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
         for r in rhs:
             hoist_candidates = []
             keep = []
-            for arg in r.args:
+            # A single factor (e.g. a constant point-cell table folded away)
+            # has nothing to hoist and is kept unchanged below
+            factors = r.args if isinstance(r, L.Product) else [r]
+            for arg in factors:
                 if check_dependency(arg, inner_loop.index):
                     keep.append(arg)
                 else:
