@@ -3025,8 +3025,10 @@ class IntegralGenerator:
         key = id(group)
         if key not in self._contraction_row_plans:
 
-            def last_key(members: list[ContractionTerm]) -> tuple:
-                return tuple(members[0].stage_keys[-1][-1][:-1])
+            def last_key(members: list[ContractionTerm]) -> tuple[str, ...]:
+                last_tables = members[0].stage_keys[-1][-1]
+                assert isinstance(last_tables, tuple)
+                return last_tables[:-1]
 
             self._contraction_row_plans[key] = [
                 r._replace(
@@ -3142,7 +3144,7 @@ class IntegralGenerator:
         A_indices: list[L.LExpr] = []
         for i, index in enumerate(B_indices):
             tabledata = blockdata.ma_data[i].tabledata
-            offset: L.LExpr | int = int(tabledata.offset or 0) if offsets is None else offsets[i]
+            offset: L.LExpr | int = (tabledata.offset or 0) if offsets is None else offsets[i]
             scale = 1 if len(blockmap[i]) == 1 else tabledata.block_size
             permutation = tabledata.tensor_permutation
             if all(isinstance(s, L.LiteralInt) for s in index.symbols):
@@ -3172,7 +3174,7 @@ class IntegralGenerator:
         """
         offsets: list[L.LExpr | int] = []
         for slot in range(len(targets[0].blockdata.ma_data)):
-            values = [int(t.blockdata.ma_data[slot].tabledata.offset or 0) for t in targets]
+            values = [t.blockdata.ma_data[slot].tabledata.offset or 0 for t in targets]
             if len(set(values)) == 1:
                 offsets.append(values[0])
             else:
