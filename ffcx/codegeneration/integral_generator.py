@@ -679,8 +679,8 @@ class IntegralGenerator:
         # Loop generation code will produce parts to go before
         # quadloops, to define the quadloops, and to go after the
         # quadloops
-        all_preparts = []
-        all_quadparts = []
+        all_preparts: list[L.LNode] = []
+        all_quadparts: list[L.LNode] = []
 
         # Call the sub-kernels, for the proxy coefficients and the element
         # tables that are built for each cell
@@ -781,7 +781,7 @@ class IntegralGenerator:
                         "into this product rather than emitted separately."
                     ),
                 ]
-        annotated = []
+        annotated: list[L.LNode] = []
         for node in code:
             if isinstance(node, L.ArrayDecl):
                 annotated += descriptions.get(node.symbol.name, [])
@@ -1345,14 +1345,14 @@ class IntegralGenerator:
             intermediates_fw = kept[::-1]
 
         # Check if we only have Section objects
-        inputs = []
+        inputs: list[L.Symbol] = []
         for definition in definitions:
             assert isinstance(definition, L.Section)
             inputs += definition.output
 
         # Create intermediates section
-        output = []
-        declarations = []
+        output: list[L.Symbol] = []
+        declarations: list[L.Declaration] = []
         for fw in intermediates_fw:
             output += [fw.symbol]
             # No initialiser: it's unconditionally assigned below, so one
@@ -1855,7 +1855,9 @@ class IntegralGenerator:
             for term in rhs:
                 if not isinstance(term, L.Product):
                     return None
-                rows, cols, scalars = [], [], []
+                rows: list[tuple[str | int, ...] | None] = []
+                cols: list[tuple[str | int, ...] | None] = []
+                scalars: list[int] = []
                 for arg in term.args:
                     if _references(arg, test):
                         rows.append(table_key(arg, test))
@@ -2144,7 +2146,8 @@ class IntegralGenerator:
         if iq.dim != 2 or len(group.terms[0].tables) != 1 or math.prod(iq.sizes) > 4:
             return None
         terms = {term.stage_keys[-1]: term for term in group.terms}
-        tables, constant = {}, {}
+        tables: dict[tuple, list[npt.NDArray[np.float64]]] = {}
+        constant: dict[tuple, list[int]] = {}
         for key, term in terms.items():
             basis_tables = [plan.tables[plan.weighted_table(d, term.tables)] for d in range(iq.dim)]
             if math.prod(table.shape[1] for table in basis_tables) > 4:
@@ -2298,7 +2301,8 @@ class IntegralGenerator:
             stages[key] = symbol
             return symbol
 
-        basis_tables, orders = {}, {}
+        basis_tables: dict[tuple, list[npt.NDArray[np.float64]]] = {}
+        orders: dict[tuple, tuple[int, ...]] = {}
         for term in group.terms:
             key = term.stage_keys[-1]
             tables = []
@@ -2326,7 +2330,8 @@ class IntegralGenerator:
                 dofs = [tuple(np.unravel_index(i, shape)) for i, shape in zip(indices, sizes)]
                 contributions: collections.Counter[L.Symbol] = collections.Counter()
                 for term in terms:
-                    columns, sign = [], 1
+                    columns: list[tuple[float, ...]] = []
+                    sign = 1
                     order = orders[term.stage_keys[-1]]
                     for d in order:
                         table = basis_tables[term.stage_keys[-1]][d]
@@ -3296,7 +3301,7 @@ class IntegralGenerator:
                 scalar_blockmap.append(b)
             block_groups[tuple(scalar_blockmap)].append(blockdata)
 
-        intermediates = []
+        intermediates: list[L.VariableDecl] = []
         for blockmap in block_groups:
             block_quadparts, intermediate = self.generate_block_parts(
                 quadrature_rule,
@@ -3374,8 +3379,8 @@ class IntegralGenerator:
         # The parts to return
         quadparts: list[L.Section] = []
         intermediates: list[L.VariableDecl] = []
-        tables = []
-        vars = []
+        tables: list[L.Symbol] = []
+        vars: list[L.Symbol] = []
 
         # RHS expressions grouped by LHS "dofmap"
         rhs_expressions: dict[tuple[L.LExpr, ...], list[L.LExpr]] = collections.defaultdict(list)

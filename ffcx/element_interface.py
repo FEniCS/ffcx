@@ -77,6 +77,7 @@ def _ordered_tensor_product_factorisation(
         and e.value_size == 1
         and len(e.dof_ordering) == 0
     ):
+        factors: list[list[basix.finite_element.FiniteElement]]
         try:
             tp = basix.create_tp_element(
                 e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous

@@ -9,6 +9,8 @@ from collections.abc import Callable
 from typing import Any
 
 import numba
+import numba.core.typing
+import numba.extending
 import numpy as np
 import numpy.typing as npt
 

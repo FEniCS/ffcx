@@ -25,6 +25,7 @@ import numpy.typing as npt
 import ufl
 
 import ffcx
+import ffcx.codegeneration
 import ffcx.naming
 from ffcx.codegeneration.C.file_template import libraries as _libraries
 

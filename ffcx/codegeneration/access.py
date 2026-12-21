@@ -439,7 +439,7 @@ class FFCXBackendAccess:
         restriction: str,
         quadrature_index: L.MultiIndex,
         dof_index: L.MultiIndex,
-    ):
+    ) -> tuple[L.LExpr, list[L.Symbol]]:
         """Access element table for given entity, quadrature point, and dof index.
 
         Args:

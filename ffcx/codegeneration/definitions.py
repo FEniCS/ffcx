@@ -296,8 +296,8 @@ class FFCXBackendDefinitions:
             )
             constant = tabledata.is_piecewise and tabledata.is_uniform and not tabledata.is_permuted
             if len(active) < num_dofs or unroll_dense or constant:
-                terms = []
-                tables = []
+                terms: list[L.LExpr] = []
+                tables: list[L.Symbol] = []
                 for k in active:
                     ic_k = L.MultiIndex([L.LiteralInt(int(k))], [num_dofs])
                     FE, term_tables = self.access.table_access(
@@ -627,7 +627,8 @@ class FFCXBackendDefinitions:
             """Describe logical tensor axes before and after this dof contraction."""
 
             def layout(done: set[int]) -> str:
-                axes, shape = [], []
+                axes: list[str] = []
+                shape: list[int] = []
                 for d in range(dim):
                     if d in done:
                         if num_points[d] == 1:
@@ -714,7 +715,8 @@ class FFCXBackendDefinitions:
             point_code: list[L.LNode] = []
             for point_index in points:
                 i = L.Symbol("sfc_i", dtype=L.DataType.INT)
-                initial, updates = [], []
+                initial: list[L.LNode] = []
+                updates: list[L.LNode] = []
                 for lane in range(width):
                     point = b * width + lane
                     out = stage[(a * num_points[d] + point_index) * inner + point]

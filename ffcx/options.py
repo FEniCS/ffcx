@@ -111,6 +111,7 @@ def _load_options() -> tuple[dict, dict]:
     user_config_file = os.getenv("XDG_CONFIG_HOME", default=Path.home().joinpath(".config")) / Path(
         "ffcx", "ffcx_options.json"
     )
+    user_options: dict[str, int | float | npt.DTypeLike]
     try:
         with open(user_config_file) as f:
             user_options = json.load(f)
@@ -118,6 +119,7 @@ def _load_options() -> tuple[dict, dict]:
         user_options = {}
 
     pwd_config_file = Path.cwd().joinpath("ffcx_options.json")
+    pwd_options: dict[str, int | float | npt.DTypeLike]
     try:
         with open(pwd_config_file) as f:
             pwd_options = json.load(f)

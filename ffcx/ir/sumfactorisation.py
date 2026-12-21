@@ -103,7 +103,8 @@ def evaluation_stage_sizes(
     Each stage holds, in each direction, the dofs or, once that direction is
     contracted, its stored points.
     """
-    shape, sizes = list(num_dofs), []
+    shape = list(num_dofs)
+    sizes: list[int] = []
     for d in directions:
         shape[d] = num_points[d]
         sizes.append(math.prod(shape))
@@ -204,7 +205,8 @@ def _plan_group(terms: list[ContractionTerm]) -> ContractionGroup:
         by_outer_tables: dict[tuple, list[ContractionTerm]] = collections.defaultdict(list)
         for key in keys:
             by_outer_tables[key[-1][:-1]].append(contributions[key])
-        combined, single = [], []
+        combined: list[list[ContractionTerm]] = []
+        single: list[ContractionTerm] = []
         for members in by_outer_tables.values():
             if rank > 1 and len(members) > 1:
                 combined.append(members)

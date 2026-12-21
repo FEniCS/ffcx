@@ -101,7 +101,7 @@ class FormIR(typing.NamedTuple):
     constant_names: list[str]
     finite_element_hashes: list[int]
     integral_names: dict[str, list[str]]
-    integral_domains: dict[str, list[basix.CellType]]
+    integral_domains: dict[str, list[set[basix.CellType]]]
     subdomain_ids: dict[str, list[int]]
 
 
@@ -698,7 +698,7 @@ def _compute_form_ir(
     prefix,
     form_names,
     integral_names,
-    integral_domains,
+    integral_domains: dict[str, set[basix.CellType]],
     object_names,
     tensor_part: TensorPart,
 ) -> FormIR:
@@ -756,9 +756,14 @@ def _compute_form_ir(
         "vertex",
         "ridge",
     )
-    ir["subdomain_ids"] = {itg_type: [] for itg_type in ufcx_integral_types}
-    ir["integral_names"] = {itg_type: [] for itg_type in ufcx_integral_types}
-    ir["integral_domains"] = {itg_type: [] for itg_type in ufcx_integral_types}
+    subdomain_ids_by_type: dict[str, list[int]] = {itg_type: [] for itg_type in ufcx_integral_types}
+    names_by_type: dict[str, list[str]] = {itg_type: [] for itg_type in ufcx_integral_types}
+    domains_by_type: dict[str, list[set[basix.CellType]]] = {
+        itg_type: [] for itg_type in ufcx_integral_types
+    }
+    ir["subdomain_ids"] = subdomain_ids_by_type
+    ir["integral_names"] = names_by_type
+    ir["integral_domains"] = domains_by_type
     for itg_index, itg_data in enumerate(form_data.integral_data):
         # UFL is using "otherwise" for default integrals (over whole mesh)
         # but FFCx needs integers, so otherwise = -1
@@ -767,11 +772,11 @@ def _compute_form_ir(
 
         if min(subdomain_ids) < -1:
             raise ValueError("Integral subdomain IDs must be non-negative.")
-        ir["subdomain_ids"][integral_type] += subdomain_ids
+        subdomain_ids_by_type[integral_type] += subdomain_ids
         for _ in range(len(subdomain_ids)):
             iname = integral_names[(form_id, itg_index)]
-            ir["integral_names"][integral_type] += [iname]
-            ir["integral_domains"][integral_type] += [integral_domains[iname]]
+            names_by_type[integral_type].append(iname)
+            domains_by_type[integral_type].append(integral_domains[iname])
 
     # pyrefly: ignore[missing-argument]
     return FormIR(**ir)

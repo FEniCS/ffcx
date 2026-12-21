@@ -11,6 +11,7 @@ import typing
 from enum import Enum
 
 import basix
+import basix.ufl
 import numpy as np
 import numpy.typing as npt
 import ufl
