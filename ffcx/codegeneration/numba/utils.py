@@ -5,14 +5,16 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Numba specific functionality."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numba
-import numba.core.typing
 import numba.extending
 import numpy as np
 import numpy.typing as npt
+from llvmlite import ir
+from numba.core.base import BaseContext
+from numba.core.typing.templates import Signature
 
 
 def ufcx_kernel_signature(dtype: npt.DTypeLike, xdtype: npt.DTypeLike) -> Any:
@@ -64,8 +66,10 @@ def empty_void_pointer(
 
 @numba.extending.intrinsic
 def get_void_pointer(
-    typingctx: Any, arr: npt.NDArray
-) -> tuple[numba.core.typing.Signature, Callable]:
+    typingctx: Any, arr: numba.types.Array
+) -> tuple[
+    Signature, Callable[[BaseContext, ir.IRBuilder, Signature, Sequence[ir.Value]], ir.Value]
+]:
     """Custom intrinsic to get a void* pointer from a NumPy array.
 
     This function takes a NumPy array and returns a void pointer to the array's data.

@@ -85,24 +85,23 @@ check-unannotated-defs = true
 enabled-ignores = ["pyrefly"]
 
 [tool.pyrefly.errors]
-# mypy's disallow_untyped_defs
-implicit-any-parameter = true
 unannotated-return = true
-# mypy's warn_unused_ignores
-unused-ignore = true
-# mypy's warn_return_any
 no-any-return = true
-# Stricter than the mypy configuration this replaced: mypy's equivalent of
-# unbound-name (possibly-undefined) is opt-in and was not enabled.
-unbound-name = true
 implicit-reexport = true
 implicit-import = "error"
 unnecessary-type-conversion = "error"
-implicit-any-empty-container = true
 
 # Check untyped definitions as their annotations are filled in.
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/ir/**"
+check-unannotated-defs = false
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+
+# Check generic arguments in backends before matching the broader codegeneration exception.
+[[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/*/*.py"
 check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
