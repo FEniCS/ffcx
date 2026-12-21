@@ -18,6 +18,7 @@ import tempfile
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import ModuleType
 
 import cffi
 import numpy as np
@@ -28,6 +29,7 @@ import ffcx
 import ffcx.naming
 from ffcx.codegeneration import get_include_path
 from ffcx.codegeneration.C.file_template import libraries as _libraries
+from ffcx.options import _OptionValue
 
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
@@ -88,7 +90,7 @@ def _compute_option_signature(options):
 # A module name signs the forms, options and compilation flags, so a repeat
 # lookup is the same generated code. The extension stays mapped once
 # imported, so an entry costs only a dict slot.
-_loaded_modules: dict[tuple[str, str], tuple[list, object]] = {}
+_loaded_modules: dict[tuple[str, str], tuple[list[object], ModuleType]] = {}
 
 
 def _load_extension_module(module_name, cache_dir):
@@ -183,7 +185,7 @@ def _compilation_signature(cffi_extra_compile_args, cffi_debug):
 
 def compile_forms(
     forms: list[ufl.Form],
-    options: dict = {},
+    options: dict[str, _OptionValue] = {},
     cache_dir: Path | None = None,
     timeout: int = 10,
     cffi_extra_compile_args: list[str] | None = None,
@@ -288,7 +290,7 @@ def compile_forms(
 
 def compile_expressions(
     expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating]]],
-    options: dict | None = None,
+    options: dict[str, _OptionValue] | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
     cffi_extra_compile_args: list[str] | None = None,
