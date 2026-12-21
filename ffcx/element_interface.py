@@ -69,8 +69,8 @@ def _ordered_tensor_product_factorisation(
 ) -> tuple[list[FiniteElement[np.float64]], npt.NDArray[np.int32]] | None:
     """Factorise an element numbering its dofs by entity, such as Lagrange.
 
-    The element with tensor product ordering of the same family and
-    variants supplies the factors. The dof of each product of factors is
+    Basix supplies the factors for the tensor product ordering of the
+    same family and variants. The dof of each product of factors is
     found by matching basis functions at points in the cell.
     """
     if element in _ordered_factorisations:
@@ -82,16 +82,11 @@ def _ordered_tensor_product_factorisation(
         and e.value_size == 1
         and len(e.dof_ordering) == 0
     ):
+        args = (e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous)
         factors: list[list[FiniteElement[np.float64]]]
         try:
-            tp = basix.create_tp_element(
-                e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous
-            )
-            factors = (
-                tp.get_tensor_product_representation()
-                if tp.has_tensor_product_factorisation
-                else []
-            )
+            dof_ordering = basix.finite_element.tp_dof_ordering(*args)
+            factors = basix.finite_element.tp_factors(*args, dof_ordering=dof_ordering) or []
         except (RuntimeError, ValueError):
             factors = []
         if len(factors) == 1:
