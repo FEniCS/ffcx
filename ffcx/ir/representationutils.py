@@ -48,7 +48,7 @@ class QuadratureRule:
     def __hash__(self) -> int:
         """Hash."""
         if self._hash is None:
-            self.hash_obj = hashlib.sha1(self.points)
+            self.hash_obj = hashlib.sha1(self.points.data)
             self._hash = int(self.hash_obj.hexdigest(), 32)
         return self._hash
 
