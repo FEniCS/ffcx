@@ -49,6 +49,7 @@ from ffcx.ir.sumfactorisation import (
     plan_sum_factorisation,
     unrolls_matrix_contraction,
 )
+from ffcx.options import _OptionValue
 
 logger = logging.getLogger("ffcx")
 
@@ -162,6 +163,18 @@ class CommonExpressionIR(typing.NamedTuple):
     integration_domain_coordinate_element: basix.ufl._ElementBase | None = None
 
 
+class _IntegralOptions(typing.TypedDict):
+    """Compiler options read while constructing the integral IR."""
+
+    scalar_type: npt.DTypeLike
+    part: str
+    table_atol: float
+    table_rtol: float
+    sum_factorization: str
+    sum_factorization_min_speedup: float | str
+    sum_factorization_stack_limit: int | float | str
+
+
 def _compute_integral_ir(
     expression: ufl.core.expr.Expr,
     existing_tables: dict[str, npt.NDArray[np.float64]],
@@ -172,7 +185,7 @@ def _compute_integral_ir(
     argument_shape: tuple[int, ...],
     visualise: str | None,
     graph_name: str,
-    p: dict,
+    p: _IntegralOptions,
 ) -> tuple[
     dict[str, npt.NDArray[np.float64]],
     dict[str, _table_types],
@@ -445,7 +458,7 @@ def _block_contributions(
     argument_factorization: dict[tuple[int, ...], list[tuple[int, int]]],
     tables: dict[str, npt.NDArray[np.float64]],
     rank: int,
-    p: dict,
+    p: _IntegralOptions,
 ) -> dict[tuple[tuple[int, ...], ...], list[BlockDataT]]:
     """Return the blocks of the element tensor each factorisation term contributes to."""
     block_contributions: dict[tuple[tuple[int, ...], ...], list[BlockDataT]] = (
@@ -520,8 +533,14 @@ def _block_contributions(
     return block_contributions
 
 
+_EvaluationStageKey = tuple[object, int | None, *tuple[int | tuple[int, str] | None, ...]]
+
+
 def _max_sum_factorisation_scalars(
-    F: ExpressionGraph, argkeys: set[int], quadrature_rule: QuadratureRule, p: dict
+    F: ExpressionGraph,
+    argkeys: set[int],
+    quadrature_rule: QuadratureRule,
+    p: _IntegralOptions,
 ) -> int | None:
     """Return how many scalars the arrays of a sum-factorised contraction may take.
 
@@ -535,10 +554,10 @@ def _max_sum_factorisation_scalars(
     if limit <= 0:
         return None
     scalar = np.dtype(p["scalar_type"])
-    real = np.finfo(scalar).dtype
+    real = np.finfo(scalar.name).dtype
     num_points = quadrature_rule.num_points
     evaluation = 0
-    stages: set[tuple] = set()
+    stages: set[_EvaluationStageKey] = set()
     for i, v in F.nodes.items():
         tr = v.get("tr")
         if i in argkeys or tr is None or not tr.has_tensor_factorisation:
@@ -550,9 +569,10 @@ def _max_sum_factorisation_scalars(
         num_dofs = [int(factor.values.shape[-1]) for factor in tr.tensor_factors]
         directions, points = evaluation_order(tr.tensor_factors, list(num_points))
         sizes = evaluation_stage_sizes(num_dofs, points, directions)
+        key: _EvaluationStageKey
         if isinstance(terminal, ufl.Coefficient):
             itemsize = scalar.itemsize
-            key: tuple = (terminal, tr.offset, tr.block_size)
+            key = (terminal, tr.offset, tr.block_size)
         else:
             # The spatial coordinate and the Jacobian read the coordinate dofs
             itemsize = real.itemsize
@@ -586,7 +606,7 @@ def compute_integral_ir(
     entity_type: entity_types,
     integrands: dict[basix.CellType | str, dict[QuadratureRule, ufl.core.expr.Expr]],
     argument_shape: tuple[int, ...],
-    p: dict,
+    p: dict[str, _OptionValue],
     visualise: str | None,
     name: str,
 ) -> IntermediateIntegralIR:
@@ -604,6 +624,8 @@ def compute_integral_ir(
         name: Name of the integral or expression, used as the stem of the
             graph file names
     """
+    options = typing.cast(_IntegralOptions, p)
+
     # Data that will populate the intermediate representation.
     needs_facet_permutations: bool = False
     unique_tables: dict[basix.CellType | str, dict[str, npt.NDArray[np.float64]]] = {}
@@ -640,7 +662,7 @@ def compute_integral_ir(
                 argument_shape,
                 visualise,
                 _graph_name(name, integral_domain, quadrature_rule),
-                p,
+                options,
             )
 
             # Add tables and types for this quadrature rule to global tables dict

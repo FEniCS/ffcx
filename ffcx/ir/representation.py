@@ -56,6 +56,7 @@ from ffcx.ir.representationutils import (
     QuadratureRule,
     create_quadrature_points_and_weights,
 )
+from ffcx.options import _OptionValue
 
 logger = logging.getLogger("ffcx")
 
@@ -288,7 +289,7 @@ def compute_ir(
     analysis: UFLData,
     object_names: dict[int, str],
     prefix: str,
-    options: dict[str, npt.DTypeLike | int | float | bool],
+    options: dict[str, _OptionValue],
     visualise: str | None,
 ) -> DataIR:
     """Compute intermediate representation."""
@@ -789,7 +790,7 @@ def _compute_expression_ir(
     is_sub_kernel: bool,
     prefix: str,
     analysis: UFLData,
-    options: dict,
+    options: dict[str, _OptionValue],
     visualise: str | None,
     object_names,
     kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],

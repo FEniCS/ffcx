@@ -100,14 +100,13 @@ implicit-import = "error"
 unnecessary-type-conversion = "error"
 implicit-any-empty-container = true
 
-# These packages still need annotations for untyped definitions and bare generics.
+# Check untyped definitions as their annotations are filled in.
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/ir/**"
 check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false
-implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/**"
