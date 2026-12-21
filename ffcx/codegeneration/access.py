@@ -21,6 +21,24 @@ from ffcx.ir.representationutils import QuadratureRule
 logger = logging.getLogger("ffcx")
 
 
+def _vertex_dofs(element: basix.ufl._ElementBase) -> list[int]:
+    """Return the scalar coordinate DOF at each reference vertex."""
+    entity_dofs = element.entity_dofs[0]
+    if all(len(dofs) == 1 for dofs in entity_dofs):
+        return [dofs[0] for dofs in entity_dofs]
+
+    # Discontinuous elements can have vertex nodes classified as cell DOFs.
+    vertices = np.asarray(element.reference_geometry)
+    values = element.tabulate(0, vertices)[0]
+    dofs = np.argmax(values, axis=1)
+    expected = np.zeros_like(values)
+    expected[np.arange(len(vertices)), dofs] = 1
+    atol = 100 * np.finfo(values.dtype).eps
+    if len(set(dofs)) != len(vertices) or not np.allclose(values, expected, rtol=0, atol=atol):
+        raise ValueError("The coordinate element must have one point-evaluation DOF per vertex.")
+    return dofs.tolist()
+
+
 class FFCXBackendAccess:
     """FFCx specific formatter class."""
 
@@ -333,11 +351,11 @@ class FFCXBackendAccess:
         scalar_element = ufl_scalar_element
         assert scalar_element.reference_value_size == 1 and scalar_element.block_size == 1
 
-        vertex_scalar_dofs = scalar_element.entity_dofs[0]
+        vertex_scalar_dofs = _vertex_dofs(scalar_element)
         num_scalar_dofs = scalar_element.dim
 
         # Get dof and component
-        (dof,) = vertex_scalar_dofs[mt.component[0]]
+        dof = vertex_scalar_dofs[mt.component[0]]
         component = mt.component[1]
 
         expr = self.symbols.domain_dof_access(dof, component, gdim, num_scalar_dofs, mt.restriction)
@@ -367,7 +385,7 @@ class FFCXBackendAccess:
         scalar_element = ufl_scalar_element
         assert scalar_element.reference_value_size == 1 and scalar_element.block_size == 1
 
-        vertex_scalar_dofs = scalar_element.entity_dofs[0]
+        vertex_scalar_dofs = _vertex_dofs(scalar_element)
         num_scalar_dofs = scalar_element.dim
 
         # Get edge vertices
@@ -375,8 +393,8 @@ class FFCXBackendAccess:
         vertex0, vertex1 = scalar_element.reference_topology[1][edge]
 
         # Get dofs and component
-        (dof0,) = vertex_scalar_dofs[vertex0]
-        (dof1,) = vertex_scalar_dofs[vertex1]
+        dof0 = vertex_scalar_dofs[vertex0]
+        dof1 = vertex_scalar_dofs[vertex1]
         component = mt.component[1]
 
         return self.symbols.domain_dof_access(
