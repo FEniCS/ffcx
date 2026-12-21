@@ -80,7 +80,6 @@ preset = "strict"
 # follow-up before enabling Pyrefly checks on its imports.
 replace-imports-with-any = ["pygraphviz", "ufl", "ufl.*"]
 
-# mypy's check_untyped_defs
 check-unannotated-defs = true
 enabled-ignores = ["pyrefly"]
 
