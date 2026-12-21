@@ -98,13 +98,13 @@ check-unannotated-defs = false
 implicit-any-parameter = false
 unannotated-return = false
 
-# Check generic arguments in backends before matching the broader codegeneration exception.
+# Apply strict checks in the backends before matching the broader codegeneration exception.
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/*/*.py"
-check-unannotated-defs = false
+check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
+implicit-any-parameter = true
+unannotated-return = true
 
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/**"

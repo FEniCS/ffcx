@@ -36,7 +36,9 @@ class Formatter(Protocol):
 Note:
     Needs to be callable as file.generator.
 """
-file_generator = Callable[[dict[str, int | float | npt.DTypeLike]], tuple[tuple[str], ...]]
+file_generator = Callable[
+    [dict[str, int | float | npt.DTypeLike]], tuple[tuple[str, ...], tuple[str, ...]]
+]
 
 """Form to source string.
 

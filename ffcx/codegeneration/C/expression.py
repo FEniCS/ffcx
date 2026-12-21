@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import logging
 import textwrap
+from typing import cast
 
 import numpy as np
+import numpy.typing as npt
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import expression_template
@@ -19,11 +21,12 @@ from ffcx.codegeneration.common import template_keys
 from ffcx.codegeneration.expression_generator import ExpressionGenerator
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.ir.representation import ExpressionIR
+from ffcx.options import _OptionValue
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: ExpressionIR, options):
+def generator(ir: ExpressionIR, options: dict[str, _OptionValue]) -> tuple[str, str]:
     """Generate UFCx code for an expression."""
     logger.info("Generating code for expression:")
     assert len(ir.expression.integrand) == 1, "Expressions only support single quadrature rule"
@@ -45,10 +48,11 @@ def generator(ir: ExpressionIR, options):
     d["factory_name"] = factory_name
     parts = eg.generate()
 
-    format = Formatter(options["scalar_type"])
+    scalar_type = cast(npt.DTypeLike, options["scalar_type"])
+    format = Formatter(scalar_type)
     d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
-    d["scalar_type"] = dtype_to_c_type(options["scalar_type"])
-    d["geom_type"] = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
+    d["scalar_type"] = dtype_to_c_type(scalar_type)
+    d["geom_type"] = dtype_to_c_type(dtype_to_scalar_dtype(scalar_type))
 
     if ir.is_sub_kernel:
         # Called by name from the kernels that hold the proxy coefficient,
@@ -91,7 +95,7 @@ def generator(ir: ExpressionIR, options):
     d["num_constants"] = len(ir.constant_names)
     d["num_points"] = points.shape[0]
     d["entity_dimension"] = points.shape[1]
-    d["np_scalar_type"] = np.dtype(options["scalar_type"]).name
+    d["np_scalar_type"] = np.dtype(scalar_type).name
 
     d["rank"] = len(ir.expression.tensor_shape)
 

@@ -6,7 +6,7 @@
 """Numba specific functionality."""
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numba
 import numba.extending
@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 from llvmlite import ir
 from numba.core.base import BaseContext
+from numba.core.cgutils import alloca_once_value
 from numba.core.typing.templates import Signature
 
 
@@ -92,7 +93,9 @@ def get_void_pointer(
     if not isinstance(arr, numba.types.Array):
         raise TypeError("Expected a NumPy array")
 
-    def codegen(context, builder, signature, args):
+    def codegen(
+        context: BaseContext, builder: ir.IRBuilder, signature: Signature, args: Sequence[ir.Value]
+    ) -> ir.Value:
         """Generate LLVM IR code to convert a NumPy array to a void* pointer.
 
         This function generates the necessary LLVM IR instructions to:
@@ -109,9 +112,9 @@ def get_void_pointer(
             A void* pointer to the array's data.
         """
         [arr] = args
-        raw_ptr = numba.core.cgutils.alloca_once_value(builder, arr)
+        raw_ptr = alloca_once_value(builder, arr)
         void_ptr = builder.bitcast(raw_ptr, context.get_value_type(numba.types.voidptr))
-        return void_ptr
+        return cast(ir.Value, void_ptr)
 
     sig = numba.types.voidptr(arr)
     return sig, codegen

@@ -11,19 +11,22 @@
 import logging
 import pprint
 import textwrap
+from typing import cast
 
 import numpy as np
+import numpy.typing as npt
 
 from ffcx import __version__ as FFCX_VERSION
 from ffcx.codegeneration import __version__ as UFC_VERSION
 from ffcx.codegeneration.C import file_template
+from ffcx.options import _OptionValue
 
 suffixes = (".h", ".c")
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(options):
+def generator(options: dict[str, _OptionValue]) -> tuple[tuple[str, str], tuple[str, str]]:
     """Generate UFCx code for file output."""
     logger.info("Generating code for file")
 
@@ -31,7 +34,7 @@ def generator(options):
     d = {"ffcx_version": FFCX_VERSION, "ufcx_version": UFC_VERSION}
     d["options"] = textwrap.indent(pprint.pformat(options), "//  ")
     extra_c_includes = []
-    if np.issubdtype(options["scalar_type"], np.complexfloating):
+    if np.issubdtype(cast(npt.DTypeLike, options["scalar_type"]), np.complexfloating):
         extra_c_includes += ["complex.h"]
     d["extra_c_includes"] = "\n".join(f"#include <{header}>" for header in extra_c_includes)
 
