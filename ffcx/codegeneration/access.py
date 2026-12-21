@@ -36,7 +36,7 @@ def _vertex_dofs(element: basix.ufl._ElementBase) -> list[int]:
     atol = 100 * np.finfo(values.dtype).eps
     if len(set(dofs)) != len(vertices) or not np.allclose(values, expected, rtol=0, atol=atol):
         raise ValueError("The coordinate element must have one point-evaluation DOF per vertex.")
-    return dofs.tolist()
+    return [int(dof) for dof in dofs]
 
 
 class FFCXBackendAccess:
