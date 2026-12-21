@@ -78,9 +78,18 @@ def _ordered_tensor_product_factorisation(
         and len(e.dof_ordering) == 0
     ):
         try:
-            tp = basix.create_tp_element(
-                e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous
+            args = (
+                e.family,
+                e.cell_type,
+                e.degree,
+                e.lagrange_variant,
+                e.dpc_variant,
+                e.discontinuous,
             )
+            dof_ordering = basix.finite_element.tp_dof_ordering(*args)
+            if dof_ordering is None:
+                raise ValueError("Element has no tensor product dof ordering.")
+            tp = basix.create_element(*args, dof_ordering=dof_ordering)
             factors = (
                 tp.get_tensor_product_representation()
                 if tp.has_tensor_product_factorisation

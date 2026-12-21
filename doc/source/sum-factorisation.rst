@@ -59,20 +59,23 @@ Lagrange and discontinuous Lagrange elements created with
 freedom (DOFs) by mesh entity, so the generated kernel reorders the DOFs
 it reads into tensor-product order and maps its contributions back to the
 element's DOFs. FFCx preserves the supplied element's DOF ordering.
-Elements created with Basix's ``create_tp_element`` number their DOFs in
-tensor-product order, which avoids the reordering:
+Passing the ordering from Basix's ``tp_dof_ordering`` to
+``create_element`` numbers the DOFs in tensor-product order, which avoids
+the reordering:
 
 .. code-block:: python
 
    import basix
    import basix.ufl
 
+   family, cell_type, degree = basix.ElementFamily.P, basix.CellType.hexahedron, 4
    element = basix.ufl.wrap_element(
-       basix.create_tp_element(
-           basix.ElementFamily.P,
-           basix.CellType.hexahedron,
-           degree=4,
+       basix.create_element(
+           family,
+           cell_type,
+           degree,
            lagrange_variant=basix.LagrangeVariant.gll_warped,
+           dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
        )
    )
 
