@@ -23,6 +23,15 @@ work for a bilinear form of degree :math:`p` in dimension :math:`d` from
 :math:`O(p^{3d})` to :math:`O(p^{2d+1})` when the number of quadrature points
 per direction grows proportionally to :math:`p`.
 
+The contraction uses the symmetry of the integrand. A block of the element
+tensor equal to the transpose of another, such as the blocks coupling two
+components of the displacement in an elasticity operator, is not
+contracted: the other block's sums also update it. A block equal to its own
+transpose, such as a Laplacian on a hexahedron with a non-affine geometry,
+contracts one of each pair of terms with exchanged test and trial
+derivatives, and adds the result and its transpose to the element tensor,
+where that saves enough work to pay for the transposed updates.
+
 Element and quadrature requirements
 -----------------------------------
 

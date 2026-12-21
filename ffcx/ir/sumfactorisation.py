@@ -155,6 +155,11 @@ class ContractionRow(typing.NamedTuple):
     combined: list[list[ContractionTerm]]
     single: list[ContractionTerm]
 
+    @property
+    def contributions(self) -> list[ContractionTerm]:
+        """Return all contributions to the row."""
+        return [*self.single, *(term for members in self.combined for term in members)]
+
 
 class ContractionGroup(typing.NamedTuple):
     """Element tensor blocks sharing their dof loops."""
@@ -255,9 +260,7 @@ def unrolls_matrix_contraction(group: ContractionGroup, num_points: list[int]) -
         for term in group.terms
     ):
         return False
-    contributions = sum(
-        len(row.single) + sum(len(members) for members in row.combined) for row in group.rows
-    )
+    contributions = sum(len(row.contributions) for row in group.rows)
     entries = int(4 ** len(num_points))  # Both arguments have 2 dofs in each direction
     return contributions * entries <= _MAX_UNROLLED_CONTRIBUTIONS
 
