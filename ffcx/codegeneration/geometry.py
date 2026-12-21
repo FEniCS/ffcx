@@ -10,6 +10,7 @@ from collections.abc import Iterable
 import basix
 import basix.ufl
 import numpy as np
+import numpy.typing as npt
 import ufl
 
 import ffcx.codegeneration.lnodes as L
@@ -85,7 +86,7 @@ def facet_edge_vertices(tablename, cellname):
     if len(topology) != 4:
         raise ValueError("Can only get facet edges for 3D cells.")
 
-    edge_vertices = []
+    edge_vertices: list[list[list[int]]] = []
     for facet in topology[-2]:
         if len(facet) == 3:
             edge_vertices += [[[facet[i] for i in edge] for edge in triangle_edges]]
@@ -233,7 +234,7 @@ def reference_facet_edge_vectors(tablename, cellname):
     if len(topology) != 4:
         raise ValueError("Can only get facet edges for 3D cells.")
 
-    edge_vectors = []
+    edge_vectors: list[npt.NDArray[np.float64]] = []
     for facet in topology[-2]:
         if len(facet) == 3:
             edge_vectors += [geometry[facet[j]] - geometry[facet[i]] for i, j in triangle_edges]
@@ -265,7 +266,7 @@ def facet_orientation(tablename, cellname):
     return L.ArrayDecl(symbol, values=np.asarray(out), const=True)
 
 
-def closure_dofs_tables(entity_type, integrands, parent_element):
+def closure_dofs_tables(entity_type, integrands, parent_element) -> list[L.Declaration]:
     """Write the closure-dofs tables a mixed-dimensional integrand needs.
 
     Returns the table declarations for gathering any lower-dimensional
@@ -329,7 +330,7 @@ def static_tables(
     entity_type: entity_types,
     integrands: Iterable[IntermediateIntegrandIR],
     parent_element: basix.ufl._ElementBase | None,
-) -> list[L.ArrayDecl]:
+) -> list[L.Declaration]:
     """Write the static tables of geometry data a kernel needs.
 
     The single entry point for both form and expression kernels: they read
@@ -371,7 +372,7 @@ def static_tables(
                 assert ud is not None and isinstance(ud, ufl.Mesh)
                 cellnames[terminal].add(ud.ufl_cell().cellname)
 
-    tables: list[L.ArrayDecl] = []
+    tables: list[L.Declaration] = []
     for terminal, names in cellnames.items():
         tablename = _GEOMETRY_TABLES[terminal]
         for cellname in sorted(names):
