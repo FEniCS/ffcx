@@ -2583,16 +2583,16 @@ class IntegralGenerator:
                         indices = [m * width + lane for lane in range(width)]
                         # The long written-out stages of a class of rows each
                         # begin at a compiler barrier: their input is complete
-                        # there, and the barrier saves compile time. On rules
-                        # of three points or fewer, and outside classes, the
-                        # stages are short and timing shows barriers slow them.
+                        # there, and the barrier saves compile time. Outside
+                        # classes, kernels are short and timing shows barriers
+                        # slow them.
                         description = (
                             f"{array.name}: sum {stage.array.name} over reference direction {s} "
                             "with its quadrature weights and argument basis products."
                         )
                         code: list[L.LNode] = [
                             L.CompilerBarrier(description)
-                            if num_rows > 1 and min(iq.sizes) > 3
+                            if num_rows > 1
                             else L.Comment(description)
                         ]
                         first_point = iq.sizes[s] == 3

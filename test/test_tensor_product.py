@@ -503,8 +503,8 @@ def test_sum_factorisation_row_classes(
     options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
     (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
     assert ("rows with the same tables" in source) == classes
-    # Their stages on rules of more than three points begin at compiler barriers
-    assert ("FFCX_COMPILER_BARRIER;" in source) == (classes and P > 1)
+    # Their stages begin at compiler barriers
+    assert ("FFCX_COMPILER_BARRIER;" in source) == classes
     args = (form, num_coefficients, cell_type, "float64")
     assert_matches_fused_loop(args, compile_args, tmp_path)
 
