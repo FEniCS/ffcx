@@ -98,9 +98,10 @@ def _ordered_tensor_product_factorisation(
                 product = (product[:, :, None] * f[:, None, :]).reshape(points.shape[0], -1)
             if product.shape == values.shape:
                 scale = np.abs(values).max()
-                match = np.isclose(
+                close = np.isclose(
                     product[:, :, None], values[:, None, :], rtol=0, atol=1e-10 * scale
-                ).all(axis=0)
+                )
+                match = np.asarray(close.all(axis=0))
                 dofs = np.flatnonzero(match.any(axis=1))
                 if len(dofs) == product.shape[1] and (match.sum(axis=1) == 1).all():
                     perm = match.argmax(axis=1).astype(np.int32)
