@@ -2856,7 +2856,8 @@ class IntegralGenerator:
             # Keep one of each pair of contributions with exchanged tables
             terms = row.contributions
             unmatched: collections.Counter = collections.Counter()
-            kept, halved = [], set()
+            kept: list[ContractionTerm] = []
+            halved: set[int] = set()
             for t in terms:
                 if t.tables[0].name == t.tables[1].name:
                     kept.append(t)
