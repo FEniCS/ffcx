@@ -51,6 +51,7 @@ from ffcx.ir.representation import IntegralIR
 from ffcx.ir.representationutils import QuadratureRule
 from ffcx.ir.sumfactorisation import (
     ContractionGroup,
+    ContractionRow,
     ContractionTerm,
     SumFactorisationPlan,
     constant_arguments,
@@ -74,21 +75,19 @@ class _Stage:
         return value if self.scale is None else L.Mul(self.scale, value)
 
 
-class _ContractionRows(typing.NamedTuple):
-    """The rows a sum-factorised contraction sums (see `_contraction_rows`)."""
+class _RowUpdate(typing.NamedTuple):
+    """A row of a sum-factorised contraction, as reduced by the integrand's symmetry."""
 
-    transposed: dict[int, int]  # Rows equal to the transpose of an earlier row, to that row
-    symmetric: dict[int, tuple[list[ContractionTerm], set[int]]]  # See `_row_symmetries`
-    # Targets each contracted row also updates transposed
-    transposed_targets: dict[int, list[ContractionTerm]]
-    # Contracted rows: single and combined contributions, and ids of those halved
-    terms: dict[int, tuple[list[ContractionTerm], list[list[ContractionTerm]], set[int]]]
+    row: ContractionRow  # With the contributions the row sums
+    transposed: list[ContractionTerm]  # A term of each block updated with the row's transpose
+    halved: set[int]  # Ids of the contributions counted half
+    symmetric: bool  # The row sums half its value, and adds it and its transpose
 
 
 class _RowClass(typing.NamedTuple):
     """Rows of a contraction with the same tables, contracted in one loop nest."""
 
-    rows: list[int]
+    rows: list[int]  # Positions in the group's reduced rows
     counter: L.Symbol  # Runs over the rows
 
 
@@ -637,12 +636,9 @@ class IntegralGenerator:
         # structurally identical definitions (see _value_key). Used to prove
         # that two factors are identical.
         self._value_ids: dict[str, int] = {}
-        # Value ids of the cached integrand factors of a sum-factorised
-        # contraction, by factorisation graph node
-        self._factor_values: dict[int, int] = {}
-        # Rows each sum-factorised contraction group sums, and classes of
-        # them contracted in one loop nest, by id of the group
-        self._contraction_row_plans: dict[int, _ContractionRows] = {}
+        # Reduced rows of each sum-factorised contraction group, and classes
+        # of them contracted in one loop nest, by id of the group
+        self._contraction_row_plans: dict[int, list[_RowUpdate]] = {}
         self._row_classes: dict[int, list[_RowClass]] = {}
         # Integrand factors cached in arrays stacked over a class of rows:
         # the array, the factor's row in it and the number of rows
@@ -2023,32 +2019,33 @@ class IntegralGenerator:
                 *code,
             ]
         caches: dict[int, L.Symbol] = {}
-        self._factor_values = {}
-        self._contraction_row_plans = {}
-        self._row_classes = {}
-        self._stacked_caches = {}
+        # Cached integrand factors, by factorisation graph node
+        factor_exprs: dict[int, L.LExpr] = {}
         # Caches and stage arrays store the last direction padded to whole
         # SIMD vectors (see _padded_point_sizes); padding entries stay zero.
         padded = self._padded_point_sizes(iq.sizes)
         self._sum_factorisation_sizes = padded
         cache_index = L.MultiIndex([iq.local_index(d) for d in range(iq.dim)], padded)
         groups = itertools.count()
+        self._contraction_row_plans = {}
+        self._row_classes = {}
+        self._stacked_caches = {}
         num_cached = math.prod(padded)
         for batch in plan.batches:
-            values: dict[int, L.LExpr] = {}
+            new: list[int] = []
             for group in batch:
                 for term in group.terms:
-                    if term.factor not in caches and term.factor not in values:
+                    if term.factor not in caches and term.factor not in factor_exprs:
                         node = F.nodes[term.factor]["expression"]
-                        values[term.factor] = self.get_var(quadrature_rule, domain, node)
-                        self._factor_values[term.factor] = self._value_key(values[term.factor])
-            self._plan_row_classes(batch, iq, rule_id)
+                        factor_exprs[term.factor] = self.get_var(quadrature_rule, domain, node)
+                        new.append(term.factor)
+            self._plan_row_classes(batch, iq, rule_id, factor_exprs)
             stores: list[tuple[L.Symbol, L.LNode]] = []
             sizes: dict[str, int] = {}
-            for factor, f in values.items():
+            for factor in new:
                 if factor in self._stacked_caches:
                     cache, row, num_rows = self._stacked_caches[factor]
-                    # Rows before the points of the last direction
+                    # The rows lie side by side before the points of the last direction
                     earlier = L.MultiIndex(
                         [iq.local_index(d) for d in range(iq.dim - 1)], padded[:-1]
                     ).global_index
@@ -2058,19 +2055,18 @@ class IntegralGenerator:
                     caches[factor] = cache
                     index = cache_index.global_index
                 sizes[cache.name] = sizes.get(cache.name, 0) + num_cached
-                stores.append((cache, L.Assign(cache[index], f)))
+                stores.append((cache, L.Assign(cache[index], factor_exprs[factor])))
             contractions: list[L.LNode] = []
             for group in batch:
                 contractions += self._sum_factorised_contraction(
-                    plan, group, iq, caches, next(groups)
+                    plan, group, iq, caches, factor_exprs, next(groups)
                 )
             # Factors only blocks recovered by symmetry read are not cached
             read = referenced_symbol_names(contractions)
-            store = [assign for cache, assign in stores if cache.name in read]
-            batch_caches = list(
-                {cache.name: cache for cache, _ in stores if cache.name in read}.values()
-            )
-            pruned = len(store) < len(stores)
+            kept = [(cache, assign) for cache, assign in stores if cache.name in read]
+            batch_caches = list({cache.name: cache for cache, _ in kept}.values())
+            store = [assign for _, assign in kept]
+            pruned = len(kept) < len(stores)
 
             evaluation: list[L.LNode] = [
                 *pointwise,
@@ -2385,7 +2381,7 @@ class IntegralGenerator:
 
         values = {}
         for row in group.rows:
-            terms = list(row.single) + [term for members in row.combined for term in members]
+            terms = row.contributions
             for indices in itertools.product(*(range(math.prod(shape)) for shape in sizes)):
                 dofs = [tuple(np.unravel_index(i, shape)) for i, shape in zip(indices, sizes)]
                 contributions: collections.Counter[L.Symbol] = collections.Counter()
@@ -2426,6 +2422,7 @@ class IntegralGenerator:
         group: ContractionGroup,
         iq: L.MultiIndex,
         caches: dict[int, L.Symbol],
+        factor_exprs: dict[int, L.LExpr],
         group_id: int,
     ) -> list[L.LNode]:
         """Contract cached integrand factors with the argument 1D tables, direction by direction.
@@ -2455,9 +2452,10 @@ class IntegralGenerator:
             for i, td in enumerate(group.terms[0].tables)
         ]
 
-        rows = self._contraction_rows(group, iq)
-        symmetric = rows.symmetric
-        transposed_targets, row_terms = rows.transposed_targets, rows.terms
+        # Rows equal to the transpose of an earlier row are not contracted:
+        # that row's sums also update their blocks, with the test and trial
+        # dofs exchanged. Stages only they read are not formed.
+        rows = self._contraction_rows(group, iq, factor_exprs)
         classes = self._row_classes.get(id(group), [])
         dim = iq.dim
         outer_indices, inner_index = B_indices[:-1], B_indices[-1]
@@ -2494,19 +2492,16 @@ class IntegralGenerator:
         def total(values: list[L.LExpr]) -> L.LExpr:
             return values[0] if len(values) == 1 else L.Sum(values)
 
-        def nest(
-            row_ids: list[int], cls: "_RowClass | None"
-        ) -> tuple[list[L.LNode], list[L.LNode]]:
+        def nest(row_ids: list[int], cls: _RowClass | None) -> tuple[list[L.LNode], list[L.LNode]]:
             """Contract some rows in one loop nest.
 
             For a class of rows (see `_plan_row_classes`), contract its first
             row's terms, reading each row's factors from stacked caches and
             updating its blocks through tables of their offsets in A.
             """
+            # Stages only rows recovered by symmetry read are not formed
             contributions = {
-                term.stage_keys[-1]
-                for k in row_ids
-                for term in [*row_terms[k][0], *(m for ms in row_terms[k][1] for m in ms)]
+                term.stage_keys[-1] for k in row_ids for term in rows[k].row.contributions
             }
             contracted = [term for term in group.terms if term.stage_keys[-1] in contributions]
             num_rows = 1 if cls is None else len(cls.rows)
@@ -2518,14 +2513,13 @@ class IntegralGenerator:
                 return _Stage(caches[term.factor])
 
             def entry(k: int, t: int, transpose: bool) -> L.ArrayAccess:
-                """Return the entry of A that row k's t-th target, or transposed target, updates."""
+                """Return the entry of A that row k's t-th block, or transposed block, updates."""
                 indices = B_indices[::-1] if transpose else B_indices
-                targets = transposed_targets[k] if transpose else group.rows[k].targets
+                targets = rows[k].transposed if transpose else rows[k].row.targets
                 if cls is None:
                     return self._element_tensor_entry(targets[t], indices)
                 members = [
-                    (transposed_targets[m] if transpose else group.rows[m].targets)[t]
-                    for m in cls.rows
+                    (rows[m].transposed if transpose else rows[m].row.targets)[t] for m in cls.rows
                 ]
                 offsets = self._class_offsets(members, cls.counter)
                 return self._element_tensor_entry(targets[t], indices, offsets)
@@ -2593,9 +2587,8 @@ class IntegralGenerator:
                         # of three points or fewer, and outside classes, the
                         # stages are short and timing shows barriers slow them.
                         description = (
-                            f"{array.name}: sum {stage.array.name} over reference "
-                            f"direction {s} with its quadrature weights and argument "
-                            "basis products."
+                            f"{array.name}: sum {stage.array.name} over reference direction {s} "
+                            "with its quadrature weights and argument basis products."
                         )
                         code: list[L.LNode] = [
                             L.CompilerBarrier(description)
@@ -2684,7 +2677,7 @@ class IntegralGenerator:
                 stage = stages[term.stage_keys[last]] if last > 0 else base(term)
                 if cls is None:
                     return stage
-                # A class's stages hold the rows before the last direction's points
+                # A class's stages hold its rows before the last direction's points
                 row = cls.counter * self._sum_factorisation_sizes[-1]
                 offset = (
                     row
@@ -2698,18 +2691,18 @@ class IntegralGenerator:
             pre_rows: list[L.LNode] = []
             row_code: list[L.LNode] = []
 
-            def half(term, value: L.LExpr) -> L.LExpr:
-                # Contributions with equal test and trial tables count half in S
+            def stage_value(term, halved: set[int]) -> L.LExpr:
+                # Contributions with equal test and trial tables count half in S.
+                # Scaling the stage keeps the product independent of the last dof.
+                value = last_stage(term)[q]
                 return (
                     L.float_product([L.LiteralFloat(0.5), value]) if id(term) in halved else value
                 )
 
             for k in row_ids:
-                row = group.rows[k]
-                row_single, row_combined, halved = row_terms[k]
-                single = [(term, last_stage(term), term.tables) for term in row_single]
+                row, transposed, halved, symmetric = rows[k]
                 combined = []
-                for members in row_combined:
+                for members in row.combined:
                     tables = members[0].tables
                     outer = [
                         weighted(last, tables[:1], q, [outer_indices[0].local_index(last)]),
@@ -2723,10 +2716,7 @@ class IntegralGenerator:
                     declarations.append(L.ArrayDecl(h, sizes=num_points * num_inner))
                     value = total(
                         [
-                            half(
-                                member,
-                                last_stage(member)[q] * factor(member.tables[-1], last, q, j),
-                            )
+                            stage_value(member, halved) * factor(member.tables[-1], last, q, j)
                             for member in members
                         ]
                     )
@@ -2762,8 +2752,8 @@ class IntegralGenerator:
                     ]
                     indices = [index.local_index(last) for index in outer_indices] + [dof]
                     values += [
-                        half(term, stage[q] * weighted(last, tables, q, indices))
-                        for term, stage, tables in single
+                        stage_value(term, halved) * weighted(last, term.tables, q, indices)
+                        for term in row.single
                     ]
                     return total(values)
 
@@ -2824,11 +2814,19 @@ class IntegralGenerator:
                         ),
                     ]
                 store = [L.AssignAdd(entry(k, t, False), acc[j]) for t in range(len(row.targets))]
-                store += [
-                    L.AssignAdd(entry(k, t, True), acc[j])
-                    for t in range(len(transposed_targets[k]))
-                ]
+                store += [L.AssignAdd(entry(k, t, True), acc[j]) for t in range(len(transposed))]
                 row_body.append(L.ForRange(j, 0, num_inner, store))
+                notes = []
+                if symmetric:
+                    notes.append(
+                        "By symmetry of the integrand, the row sums half of each block, "
+                        "and adds it and its transpose to the blocks."
+                    )
+                elif transposed:
+                    notes.append(
+                        "By symmetry of the integrand, the row also gives blocks equal "
+                        "to its transpose, with test and trial dofs exchanged."
+                    )
                 row_code += [
                     L.Comment("--- Final-direction contraction and element tensor updates ---"),
                     L.Comment(
@@ -2839,23 +2837,7 @@ class IntegralGenerator:
                         "Add the resulting dof row to A in flattened argument order; "
                         "reuse the row for blocks with identical contributions."
                     ),
-                    *(
-                        [
-                            L.Comment(
-                                "By symmetry of the integrand, the row sums half of each block, "
-                                "and adds it and its transpose to the blocks."
-                            )
-                        ]
-                        if k in symmetric
-                        else [
-                            L.Comment(
-                                "By symmetry of the integrand, the row also gives blocks equal "
-                                "to its transpose, with test and trial dofs exchanged."
-                            )
-                        ]
-                        if transposed_targets[k]
-                        else []
-                    ),
+                    *(L.Comment(note) for note in notes),
                     *row_body,
                 ]
 
@@ -2901,10 +2883,8 @@ class IntegralGenerator:
             body = pre_code + body
             return declarations, body
 
-        # Rows outside classes share one loop nest; each class of rows has
-        # its own, run for each of its rows
         in_classes = {k for cls in classes for k in cls.rows}
-        others = [k for k in row_terms if k not in in_classes]
+        others = [k for k in range(len(rows)) if k not in in_classes]
         declarations, body = nest(others, None) if others else ([], [])
         for cls in classes:
             class_declarations, class_body = nest(cls.rows[:1], cls)
@@ -2934,7 +2914,11 @@ class IntegralGenerator:
         ]
 
     def _plan_row_classes(
-        self, batch: list[ContractionGroup], iq: L.MultiIndex, rule_id: str
+        self,
+        batch: list[ContractionGroup],
+        iq: L.MultiIndex,
+        rule_id: str,
+        factor_exprs: dict[int, L.LExpr],
     ) -> None:
         """Find classes of rows to contract in one loop nest, and stack their caches.
 
@@ -2970,9 +2954,6 @@ class IntegralGenerator:
                 for i, md in enumerate(term.blockdata.ma_data)
             )
 
-        def flat(single, combined) -> list[ContractionTerm]:
-            return [*single, *(m for members in combined for m in members)]
-
         general = [
             group
             for group in batch
@@ -2983,115 +2964,79 @@ class IntegralGenerator:
         readers: collections.Counter = collections.Counter()
         for group in batch:
             if any(group is g for g in general):
-                for single, combined, _ in self._contraction_rows(group, iq).terms.values():
-                    readers.update(t.factor for t in flat(single, combined))
+                for r in self._contraction_rows(group, iq, factor_exprs):
+                    readers.update(t.factor for t in r.row.contributions)
             else:
                 readers.update(t.factor for t in group.terms for _ in range(2))
         for group in general:
-            rows = self._contraction_rows(group, iq)
+            rows = self._contraction_rows(group, iq, factor_exprs)
             by_signature: dict[tuple, list[int]] = collections.defaultdict(list)
-            for k, (single, combined, halved) in rows.terms.items():
-                if any(readers[t.factor] != 1 for t in flat(single, combined)):
+            for k, (row, transposed, halved, symmetric) in enumerate(rows):
+                if any(readers[t.factor] != 1 for t in row.contributions):
                     continue
                 signature = (
-                    k in rows.symmetric,
-                    tuple((names(t), id(t) in halved) for t in single),
-                    tuple(tuple((names(m), id(m) in halved) for m in ms) for ms in combined),
-                    tuple(layout(t) for t in group.rows[k].targets),
-                    tuple(layout(t) for t in rows.transposed_targets[k]),
+                    symmetric,
+                    tuple((names(t), id(t) in halved) for t in row.single),
+                    tuple(tuple((names(m), id(m) in halved) for m in ms) for ms in row.combined),
+                    tuple(layout(t) for t in row.targets),
+                    tuple(layout(t) for t in transposed),
                 )
                 by_signature[signature].append(k)
             classes = []
             for members in by_signature.values():
                 if len(members) < 2:
                     continue
-                count = len(self._stacked_caches)
-                index = L.Symbol(f"sf_row{count}_{rule_id}", dtype=L.DataType.INT)
-                terms = [flat(*rows.terms[k][:2]) for k in members]
+                counter = L.Symbol(
+                    f"sf_row{len(self._stacked_caches)}_{rule_id}", dtype=L.DataType.INT
+                )
+                terms = [rows[k].row.contributions for k in members]
                 for position in range(len(terms[0])):
                     array = L.Symbol(
                         f"fqs{len(self._stacked_caches)}_{rule_id}", dtype=L.DataType.SCALAR
                     )
-                    for row, row_terms in enumerate(terms):
+                    for row_index, row_terms in enumerate(terms):
                         self._stacked_caches[row_terms[position].factor] = (
                             array,
-                            row,
+                            row_index,
                             len(members),
                         )
-                classes.append(_RowClass(members, index))
+                classes.append(_RowClass(members, counter))
             self._row_classes[id(group)] = classes
 
-    def _contraction_rows(self, group: ContractionGroup, iq: L.MultiIndex) -> "_ContractionRows":
-        """Return the rows a sum-factorised contraction sums, and their contributions.
+    def _contraction_rows(
+        self, group: ContractionGroup, iq: L.MultiIndex, factor_exprs: dict[int, L.LExpr]
+    ) -> list[_RowUpdate]:
+        """Return the rows a sum-factorised contraction sums (see `_row_symmetries`).
 
-        Rows equal to the transpose of an earlier row are not contracted:
-        that row's sums also update their blocks, with the test and trial
-        dofs exchanged. Contributions of a row are ordered by their tables,
-        so rows with the same tables list them in the same order.
+        Contributions of a row are ordered by their tables, so rows with the
+        same tables list them in the same order.
         """
         key = id(group)
-        if key in self._contraction_row_plans:
-            return self._contraction_row_plans[key]
-        transposed, symmetric = self._row_symmetries(group, iq)
-        # Halving a symmetric row saves, for each entry of its blocks, the
-        # contributions dropped at each point of the last direction, and
-        # costs an update of each block's transposed entry, strided in A.
-        # Timing shows that pays only if it saves several times that, and a
-        # third of the contributions, as for a Laplacian on a hexahedron:
-        # on a quadrilateral it saves one of four.
-        for k in list(symmetric):
-            row = group.rows[k]
-            num_terms = len(row.single) + sum(len(m) for m in row.combined)
-            dropped = num_terms - len(symmetric[k][0])
-            if 3 * dropped < num_terms or dropped * iq.sizes[-1] < _SYMMETRIC_ROW_SAVING * len(
-                row.targets
-            ):
-                del symmetric[k]
-        transposed_targets: dict[int, list[ContractionTerm]] = collections.defaultdict(list)
-        for dropped, source in transposed.items():
-            transposed_targets[source] += group.rows[dropped].targets
-        # A symmetric row sums half its value, S, and adds S and its
-        # transpose to its blocks
-        for k in symmetric:
-            transposed_targets[k] += group.rows[k].targets
-        row_terms: dict[
-            int, tuple[list[ContractionTerm], list[list[ContractionTerm]], set[int]]
-        ] = {}
-        for k, row in enumerate(group.rows):
-            if k in transposed:
-                continue
-            if k not in symmetric:
-                row_terms[k] = (row.single, row.combined, set())
-                continue
-            # Keep the row's grouping, whose weighted tables the plan holds
-            kept, halved = symmetric[k]
-            ids = {id(term) for term in kept}
-            kept_single = [term for term in row.single if id(term) in ids]
-            kept_combined = [[m for m in members if id(m) in ids] for members in row.combined]
-            row_terms[k] = (kept_single, [members for members in kept_combined if members], halved)
+        if key not in self._contraction_row_plans:
 
-        def names(term: ContractionTerm) -> tuple[str, ...]:
-            return tuple(td.name for td in term.tables)
+            def names(term: ContractionTerm) -> tuple[str, ...]:
+                return tuple(td.name for td in term.tables)
 
-        def last_key(members: list[ContractionTerm]) -> tuple:
-            return tuple(members[0].stage_keys[-1][-1][:-1])
+            def last_key(members: list[ContractionTerm]) -> tuple:
+                return tuple(members[0].stage_keys[-1][-1][:-1])
 
-        ordered = {
-            k: (
-                sorted(single, key=names),
-                sorted((sorted(m, key=names) for m in combined), key=last_key),
-                halved,
-            )
-            for k, (single, combined, halved) in row_terms.items()
-        }
-        plan = _ContractionRows(transposed, symmetric, transposed_targets, ordered)
-        self._contraction_row_plans[key] = plan
-        return plan
+            self._contraction_row_plans[key] = [
+                r._replace(
+                    row=r.row._replace(
+                        single=sorted(r.row.single, key=names),
+                        combined=sorted(
+                            (sorted(m, key=names) for m in r.row.combined), key=last_key
+                        ),
+                    )
+                )
+                for r in self._row_symmetries(group, iq, factor_exprs)
+            ]
+        return self._contraction_row_plans[key]
 
     def _row_symmetries(
-        self, group: ContractionGroup, iq: L.MultiIndex
-    ) -> tuple[dict[int, int], dict[int, tuple[list[ContractionTerm], set[int]]]]:
-        """Find rows equal to the transpose of a row.
+        self, group: ContractionGroup, iq: L.MultiIndex, factor_exprs: dict[int, L.LExpr]
+    ) -> list[_RowUpdate]:
+        """Reduce the rows of a group by the symmetry of the integrand.
 
         A row's value is the sum of its contributions, each an integrand
         factor times a test table and a trial table. Exchanging the tables
@@ -3108,57 +3053,71 @@ class IntegralGenerator:
         transpose is the row's value.
 
         Both need the test and trial dofs to run over the same ranges.
-        Returns a map from each row equal to the transpose of an earlier row
-        to that row, and for each symmetric row with exchanged pairs, the
-        contributions of S and the ids of those halved.
+        Returns the rows to contract, without those equal to the transpose
+        of an earlier row, whose blocks the earlier row updates.
         """
+        rows = [_RowUpdate(row, [], set(), False) for row in group.rows]
         tables = group.terms[0].tables
         if len(tables) != 2 or self.ir.part != TensorPart.full:
-            return {}, {}
+            return rows
         sizes = [[int(f.values.shape[-1]) for f in td.tensor_factors or []] for td in tables]
         if not sizes[0] or sizes[0] != sizes[1] or len(sizes[0]) != iq.dim:
-            return {}, {}
-
-        def contributions(row) -> list[ContractionTerm]:
-            return [*row.single, *(m for members in row.combined for m in members)]
+            return rows
+        values = {term.factor: self._value_key(factor_exprs[term.factor]) for term in group.terms}
 
         def key(term, swap: bool = False) -> tuple:
             names = (term.tables[0].name, term.tables[1].name)
-            return (self._factor_values[term.factor], *(names[::-1] if swap else names))
+            return (values[term.factor], *(names[::-1] if swap else names))
 
-        def signature(row, swap: bool) -> tuple:
-            counts = collections.Counter(key(t, swap) for t in contributions(row))
+        def signature(row: ContractionRow, swap: bool) -> tuple:
+            counts = collections.Counter(key(t, swap) for t in row.contributions)
             return tuple(sorted(counts.items(), key=repr))
 
-        transposed: dict[int, int] = {}
-        symmetric: dict[int, tuple[list[ContractionTerm], set[int]]] = {}
+        updates: dict[int, _RowUpdate] = {}
         seen: dict[tuple, int] = {}
         for k, row in enumerate(group.rows):
             plain, swapped = signature(row, False), signature(row, True)
             if swapped != plain:
                 if swapped in seen:
-                    transposed[k] = seen[swapped]
+                    updates[seen[swapped]].transposed.extend(row.targets)
                 else:
                     seen.setdefault(plain, k)
+                    updates[k] = rows[k]
                 continue
             # Keep one of each pair of contributions with exchanged tables
-            terms = contributions(row)
-            if all(t.tables[0].name == t.tables[1].name for t in terms):
-                continue
+            terms = row.contributions
             unmatched: collections.Counter = collections.Counter()
             kept, halved = [], set()
             for t in terms:
-                test, trial = t.tables[0].name, t.tables[1].name
-                if test == trial:
+                if t.tables[0].name == t.tables[1].name:
                     kept.append(t)
                     halved.add(id(t))
-                elif unmatched[key(t, True)] > 0:
-                    unmatched[key(t, True)] -= 1
+                elif unmatched[transpose := key(t, True)] > 0:
+                    unmatched[transpose] -= 1
                 else:
                     kept.append(t)
                     unmatched[key(t)] += 1
-            symmetric[k] = (kept, halved)
-        return transposed, symmetric
+            # Halving a symmetric row saves, for each entry of its blocks, the
+            # contributions dropped at each point of the last direction, and
+            # costs an update of each block's transposed entry, strided in A.
+            # Timing shows that pays only if it saves several times that, and a
+            # third of the contributions, as for a Laplacian on a hexahedron:
+            # on a quadrilateral it saves one of four.
+            dropped = len(terms) - len(kept)
+            if 3 * dropped < len(terms) or dropped * iq.sizes[-1] < _SYMMETRIC_ROW_SAVING * len(
+                row.targets
+            ):
+                updates[k] = rows[k]
+                continue
+            # Keep the row's grouping, whose weighted tables the plan holds
+            ids = {id(t) for t in kept}
+            combined = [[m for m in members if id(m) in ids] for members in row.combined]
+            row = row._replace(
+                single=[t for t in row.single if id(t) in ids],
+                combined=[members for members in combined if members],
+            )
+            updates[k] = _RowUpdate(row, list(row.targets), halved, True)
+        return list(updates.values())
 
     def _element_tensor_indices(
         self,
