@@ -373,7 +373,7 @@ class MultiIndex(LExpr):
 
     precedence = PRECEDENCE.SYMBOL
 
-    def __init__(self, symbols: list, sizes: list):
+    def __init__(self, symbols: Sequence[LExpr | int | np.integer], sizes: list[int]):
         """Initialise."""
         self.dtype = DataType.INT
         self.sizes = sizes

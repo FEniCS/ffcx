@@ -131,6 +131,22 @@ implicit-any-parameter = true
 unannotated-return = true
 
 [[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/definitions.py"
+check-unannotated-defs = false
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any-type-argument = true
+
+[[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/lnodes.py"
+check-unannotated-defs = false
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any-type-argument = true
+
+[[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/**"
 check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]

@@ -35,6 +35,9 @@ _MAX_UNROLLED_FACTOR_SIZE = 3
 _MAX_UNROLLED_EVALUATION_SIZE = 27
 
 
+_StageKey: typing.TypeAlias = tuple[str | int | tuple[object, ...], ...]
+
+
 def _should_unroll_coordinate_dofs(num_dofs: int, has_tensor_factorisation: bool) -> bool:
     """Return whether a coordinate-dof linear combination should be unrolled."""
     return not has_tensor_factorisation and num_dofs <= _MAX_UNROLLED_COORDINATE_DOFS
@@ -181,7 +184,7 @@ class FFCXBackendDefinitions:
 
         # Stages of sum-factorised evaluations, by quadrature rule, dofs and
         # the 1D tables contracted with, shared by the terminals of a kernel
-        self._stages: dict[tuple, L.Symbol] = {}
+        self._stages: dict[_StageKey, L.Symbol] = {}
 
         # called, depending on the first argument type.
         self.handler_lookup = {
@@ -579,7 +582,7 @@ class FFCXBackendDefinitions:
         code: list[L.LNode] = []
         # Terminals reading the same dofs with the same 1D tables, such as x
         # and the derivatives of x, share their first stages
-        key: tuple = (quadrature_rule.id(), expr_key(dofs), stride)
+        key: _StageKey = (quadrature_rule.id(), expr_key(dofs), stride)
         code += [
             L.Comment(f"--- {type(mt.terminal).__name__} component: {access.name} ---"),
             L.Comment(
