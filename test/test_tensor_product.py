@@ -485,6 +485,29 @@ def test_sum_factorisation_symmetric_rows(
 
 
 @pytest.mark.parametrize(
+    "cell_type,P,classes",
+    [
+        (basix.CellType.hexahedron, 1, True),
+        (basix.CellType.hexahedron, 2, True),
+        (basix.CellType.hexahedron, 3, True),
+        # Stages on quadrilaterals are too short to pay
+        (basix.CellType.quadrilateral, 2, False),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_row_classes(
+    cell_type, P, classes, entity_ordered, compile_args, tmp_path
+):
+    """Component blocks with the same tables share one loop nest over stacked factors."""
+    form, num_coefficients = sum_factorisation_forms(cell_type, P, entity_ordered)["elasticity"]
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("rows with the same tables" in source) == classes
+    args = (form, num_coefficients, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
+@pytest.mark.parametrize(
     "name,cell_type,unrolled",
     [
         ("laplace", basix.CellType.quadrilateral, True),

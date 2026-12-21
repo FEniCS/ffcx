@@ -32,6 +32,13 @@ contracts one of each pair of terms with exchanged test and trial
 derivatives, and adds the result and its transpose to the element tensor,
 where that saves enough work to pay for the transposed updates.
 
+On hexahedra, blocks contracted with the same basis tables, such as the
+diagonal component blocks of an elasticity operator, are contracted
+together in one loop nest. Their integrand factors are stored side by side
+before the points of the last direction, so each contraction stage sums
+all the blocks in one contiguous stretch with the same table value. This
+gives longer vector loops and generates the code for those blocks once.
+
 Element and quadrature requirements
 -----------------------------------
 
