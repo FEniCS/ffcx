@@ -60,7 +60,7 @@ freedom (DOFs) by mesh entity, so the generated kernel reorders the DOFs
 it reads into tensor-product order and maps its contributions back to the
 element's DOFs. FFCx preserves the supplied element's DOF ordering.
 Passing the ordering from Basix's ``tp_dof_ordering`` to
-``create_element`` numbers the DOFs in tensor-product order, which avoids
+``basix.ufl.element`` numbers the DOFs in tensor-product order, which avoids
 the reordering:
 
 .. code-block:: python
@@ -69,14 +69,12 @@ the reordering:
    import basix.ufl
 
    family, cell_type, degree = basix.ElementFamily.P, basix.CellType.hexahedron, 4
-   element = basix.ufl.wrap_element(
-       basix.create_element(
-           family,
-           cell_type,
-           degree,
-           lagrange_variant=basix.LagrangeVariant.gll_warped,
-           dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
-       )
+   element = basix.ufl.element(
+       family,
+       cell_type,
+       degree,
+       lagrange_variant=basix.LagrangeVariant.gll_warped,
+       dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
    )
 
 Use ``basix.CellType.quadrilateral`` for a quad mesh. Vector and tensor

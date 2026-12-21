@@ -35,13 +35,14 @@ def cell_to_gdim(cell_type):
 def create_tensor_product_element(cell_type, degree, variant, shape=None):
     """Create tensor product element."""
     family = basix.ElementFamily.P
-    dof_ordering = basix.finite_element.tp_dof_ordering(family, cell_type, degree)
-    element = basix.create_element(family, cell_type, degree, variant, dof_ordering=dof_ordering)
-    uflelement = basix.ufl.wrap_element(element)
-    if shape is None:
-        return uflelement
-    else:
-        return basix.ufl.blocked_element(uflelement, shape=shape)
+    return basix.ufl.element(
+        family,
+        cell_type,
+        degree,
+        variant,
+        shape=shape,
+        dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
+    )
 
 
 # Sum factorise whenever possible, however few the dofs, to test the contraction
