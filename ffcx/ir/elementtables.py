@@ -15,7 +15,7 @@ import numpy.typing as npt
 import ufl
 
 from ffcx.analysis import interpolation_has_runtime_table
-from ffcx.definitions import entity_types
+from ffcx.definitions import entity_types, supported_integral_types
 from ffcx.element_interface import basix_index, tensor_product_factorisation
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal, modified_terminal_arguments
 from ffcx.ir.representationutils import (
@@ -137,7 +137,7 @@ _EXPRESSION_INTEGRAL_TYPES = {
     "cell": "cell",
     "facet": "exterior_facet",
     "ridge": "ridge",
-    "peak": "vertex",
+    "peak": "peak",
 }
 
 # Codimension of each entity type an expression can be evaluated on
@@ -171,8 +171,7 @@ def get_ffcx_table_values(
 
     if integral_type == "expression":
         # Tabulate an expression as the integral over its entity whose points
-        # are mapped the same way. A peak, only reachable on a 3D cell, maps
-        # as the vertex of a vertex integral.
+        # are mapped the same way.
         integral_type = _EXPRESSION_INTEGRAL_TYPES[entity_type]
 
     if avg in ("cell", "facet"):
@@ -256,7 +255,7 @@ def generate_psi_table_name(
     """Generate a name for the psi table.
 
     Format:
-        FE#[_I#]_C#_D###[_AC|_AF|][_F|V][_Q#], where '#' will be an integer value and:
+        FE#[_I#]_C#_D###[_AC|_AF|][_F|_R|_P][_Q#], where '#' will be an integer value and:
         - FE is a simple counter to distinguish the various bases, it will be
           assigned in an arbitrary fashion.
         - I marks that the table is an interpolation into FE#, numbered by the
@@ -269,7 +268,8 @@ def generate_psi_table_name(
         - AC marks that the element values are averaged over the cell
         - AF marks that the element values are averaged over the facet
         - F marks that the first array dimension enumerates facets on the cell
-        - V marks that the first array dimension enumerates vertices on the cell
+        - R marks that the first array dimension enumerates ridges on the cell
+        - P marks that the first array dimension enumerates peaks on the cell
         - Q unique ID of quadrature rule, to distinguish between tables
           in a mixed quadrature rule setting
     Args:
@@ -294,7 +294,7 @@ def generate_psi_table_name(
     if any(derivative_counts):
         name += "_D" + "".join(str(d) for d in derivative_counts)
     name += {None: "", "cell": "_AC", "facet": "_AF"}[averaged]
-    name += {"cell": "", "facet": "_F", "vertex": "_V", "ridge": "_R", "peak": "_P"}[entity_type]
+    name += {"cell": "", "facet": "_F", "ridge": "_R", "peak": "_P"}[entity_type]
     name += f"_Q{quadrature_rule.id()}"
     return name
 
@@ -453,7 +453,7 @@ def _interpolation_operator(
 def build_optimized_tables(
     quadrature_rule: QuadratureRule,
     cell: ufl.Cell | None,
-    integral_type: typing.Literal["interior_facet", "exterior_facet", "ridge", "cell", "vertex"],
+    integral_type: supported_integral_types | typing.Literal["expression"],
     entity_type: entity_types,
     modified_terminals: typing.Iterable[ModifiedTerminal],
     existing_tables: dict[str, npt.NDArray[np.float64]],
@@ -467,7 +467,7 @@ def build_optimized_tables(
     Args:
         quadrature_rule: The quadrature rule used for the tables.
         cell: The cell type of the domain the tables will be used with.
-        entity_type: The entity type (vertex,edge,facet,cell) that the tables are evaluated for.
+        entity_type: The entity type (cell, facet, ridge, peak) the tables are evaluated for.
         integral_type: The type of integral the tables are used for.
         modified_terminals: Ordered sequence of unique modified terminals
         existing_tables: Register of tables that already exist and reused.
@@ -544,17 +544,18 @@ def build_optimized_tables(
         tdim = cell.topological_dimension
         codim = tdim - element.cell.topological_dimension
         assert codim >= 0
-        if integral_type == "expression":
-            # An evaluation entity maps to a *cell* of the element's mesh
-            entity_codim = _ENTITY_CODIM[entity_type]
-            if codim not in (0, entity_codim):
-                raise ValueError(
-                    f"Cannot evaluate an expression on {entity_type}s (codimension "
-                    f"{entity_codim}) with data on a mesh of codimension {codim}. Data "
-                    "on another mesh must live on the entities evaluated over."
-                )
-        elif codim > 2:
-            raise RuntimeError("Codimension > 2 isn't supported.")
+        # An integration or evaluation entity maps to a *cell* of the
+        # element's mesh
+        entity_codim = _ENTITY_CODIM[entity_type]
+        if codim not in (0, entity_codim):
+            action = (
+                "evaluate an expression on" if integral_type == "expression" else "integrate over"
+            )
+            raise ValueError(
+                f"Cannot {action} {entity_type}s (codimension {entity_codim}) with data on a "
+                f"mesh of codimension {codim}. Data on another mesh must live on the entities "
+                "integrated or evaluated over."
+            )
 
         # Only permute quadrature rules for interior facets integrals and for
         # the codim zero element in mixed-dimensional integrals. The latter is
