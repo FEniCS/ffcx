@@ -87,7 +87,6 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["ffcx.ir.*", "ffcx.codegeneration.*"]
-check_untyped_defs = false
 disallow_untyped_defs = false
 
 [tool.ruff]

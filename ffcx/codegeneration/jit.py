@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
+import importlib.util
 import io
 import logging
 import os
@@ -109,11 +111,11 @@ def _load_extension_module(module_name, cache_dir):
         path = cache_dir / (module_name + suffix)
         if not path.is_file():
             continue
-        loader = importlib.machinery.ExtensionFileLoader(module_name, str(path))
-        spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
+        spec = importlib.util.spec_from_file_location(module_name, path)
         if spec is None:
             continue
         module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
         spec.loader.exec_module(module)
         return module
     return None

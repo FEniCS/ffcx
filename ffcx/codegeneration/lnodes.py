@@ -24,7 +24,7 @@ Not supported:
 """
 
 import numbers
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from enum import Enum
 
 import numpy as np
@@ -301,8 +301,10 @@ class LiteralFloat(LExprTerminal):
         """Check equality."""
         return isinstance(other, LiteralFloat) and self.value == other.value
 
-    def __float__(self):
+    def __float__(self) -> float:
         """Convert to float."""
+        if isinstance(self.value, complex):
+            raise TypeError("Cannot convert a complex literal to float.")
         return float(self.value)
 
     def __repr__(self):
@@ -324,6 +326,10 @@ class LiteralInt(LExprTerminal):
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, LiteralInt) and self.value == other.value
+
+    def __int__(self) -> int:
+        """Convert to int."""
+        return int(self.value)
 
     def __hash__(self):
         """Hash."""
@@ -1006,7 +1012,7 @@ class VariableDecl(Declaration):
         """Check equality."""
         return (
             isinstance(other, type(self))
-            and self.typename == other.typename
+            and self.symbol.dtype == other.symbol.dtype
             and self.symbol == other.symbol
             and self.value == other.value
         )
@@ -1156,7 +1162,7 @@ def _power(op, base, exponent):
     exponent falls back to a plain ``pow()`` call.
     """
     if isinstance(exponent, LiteralInt) and exponent.value in _POWER_EXPAND_RANGE:
-        n = exponent.value
+        n = int(exponent.value)
         if n == 0:
             return LiteralFloat(1.0)
         result = base
@@ -1168,7 +1174,7 @@ def _power(op, base, exponent):
 
 # Lookup table for handler to call when the ufl_to_lnodes method (below) is
 # called, depending on the first argument type.
-_ufl_call_lookup = {
+_ufl_call_lookup: dict[type, Callable[..., LExpr]] = {
     ufl.constantvalue.IntValue: lambda x: LiteralInt(int(x)),
     ufl.constantvalue.FloatValue: lambda x: LiteralFloat(float(x)),
     ufl.constantvalue.ComplexValue: lambda x: LiteralFloat(x.value()),

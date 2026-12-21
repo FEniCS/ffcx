@@ -6,6 +6,8 @@
 """Algorithms for value numbering within computational graphs."""
 
 import logging
+from collections.abc import Callable
+from typing import Any
 
 import ufl
 from ufl.pullback import SymmetricPullback
@@ -32,7 +34,7 @@ class ValueNumberer:
         self.symbol_count = 0
         self.G = G
         self.V_symbols = []
-        self.call_lookup = {
+        self.call_lookup: dict[type, Callable[[Any], Any]] = {
             ufl.classes.Expr: self.expr,
             ufl.classes.Argument: self.form_argument,
             ufl.classes.Coefficient: self.form_argument,
@@ -72,7 +74,7 @@ class ValueNumberer:
             expr = v["expression"]
             symbol = None
             # First look for exact type match
-            f = self.call_lookup.get(type(expr), False)
+            f = self.call_lookup.get(type(expr))
             if f:
                 symbol = f(expr)
             else:
@@ -102,7 +104,7 @@ class ValueNumberer:
         if isinstance(e.pullback, SymmetricPullback):
             # Build symbols with symmetric components skipped
             symbols = []
-            mapped_symbols = {}
+            mapped_symbols: dict[tuple[int, ...], int] = {}
             for c in ufl.permutation.compute_indices(v.ufl_shape):
                 # Build mapped component mc with symmetries from element considered
                 mc = min(i for i, j in e.pullback._symmetry.items() if j == e.pullback._symmetry[c])
@@ -158,10 +160,12 @@ class ValueNumberer:
         assert not (num_ld and num_gd)
         if num_ld:
             domain = ufl.domain.extract_unique_domain(mt.terminal)
+            assert domain is not None
             tdim = domain.topological_dimension
             d_components = ufl.permutation.compute_indices((tdim,) * num_ld)
         elif num_gd:
-            domain = ufl.domain.extract_unique_domiain(mt.terminal)
+            domain = ufl.domain.extract_unique_domain(mt.terminal)
+            assert domain is not None
             gdim = domain.geometric_dimension
             d_components = ufl.permutation.compute_indices((gdim,) * num_gd)
         else:
@@ -172,7 +176,7 @@ class ValueNumberer:
 
         # Build symbols with symmetric derivatives skipped
         symbols = []
-        mapped_symbols = {}
+        mapped_symbols: dict[tuple[int, ...], int] = {}
         for bc in base_components:
             for dc in d_components:
                 # Build mapped component mc with the derivatives sorted, as they commute

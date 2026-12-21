@@ -5,7 +5,11 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Reconstruct."""
 
+from collections.abc import Callable
+from typing import Any
+
 import ufl
+from ufl.utils.indexflattening import flatten_multiindex, shape_to_strides
 
 
 def handle_scalar_nary(o, ops):
@@ -94,15 +98,15 @@ def handle_product(o, ops):
 
     # Compute which component of o0 is used in component (comp,ind) of o
     # Compute strides within free index spaces
-    ist0 = ufl.utils.indexflattening.shape_to_strides(fid0)
-    ist1 = ufl.utils.indexflattening.shape_to_strides(fid1)
+    ist0 = shape_to_strides(fid0)
+    ist1 = shape_to_strides(fid1)
     # Map o0 and o1 indices to o indices
     indmap0 = [fi.index(i) for i in fi0]
     indmap1 = [fi.index(i) for i in fi1]
     indks = [
         (
-            ufl.utils.indexflattening.flatten_multiindex([ind[i] for i in indmap0], ist0),
-            ufl.utils.indexflattening.flatten_multiindex([ind[i] for i in indmap1], ist1),
+            flatten_multiindex([ind[i] for i in indmap0], ist0),
+            flatten_multiindex([ind[i] for i in indmap1], ist1),
         )
         for ind in indices
     ]
@@ -150,7 +154,7 @@ def handle_index_sum(o, ops):
 # and build expressions such as sum(a*b for a,b in zip(aops, bops))
 
 
-_reconstruct_call_lookup = {
+_reconstruct_call_lookup: dict[type, Callable[..., Any]] = {
     ufl.classes.MathFunction: handle_scalar_nary,
     ufl.classes.Abs: handle_scalar_nary,
     ufl.classes.MinValue: handle_scalar_nary,
@@ -173,7 +177,7 @@ _reconstruct_call_lookup = {
 def reconstruct(o, *args):
     """Reconstruct."""
     # First look for exact match
-    f = _reconstruct_call_lookup.get(type(o), False)
+    f = _reconstruct_call_lookup.get(type(o))
     if f:
         return f(o, *args)
     else:
