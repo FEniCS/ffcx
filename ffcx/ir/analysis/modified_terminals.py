@@ -145,7 +145,7 @@ class ModifiedTerminal:
         """Hash."""
         return hash(self.as_tuple())
 
-    def __eq__(self, other) -> bool:
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, ModifiedTerminal) and self.as_tuple() == other.as_tuple()
 
