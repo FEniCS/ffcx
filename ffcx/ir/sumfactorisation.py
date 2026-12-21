@@ -325,7 +325,9 @@ def plan_sum_factorisation(
     arrays take at most `max_scalars` scalars. Returns `None` if a single
     factor needs more.
     """
-    dim = len(quadrature_rule.tensor_factors)
+    quadrature_factors = quadrature_rule.tensor_factors
+    assert quadrature_factors is not None
+    dim = len(quadrature_factors)
     last = dim - 1
     num_points = quadrature_rule.num_points
 
@@ -379,7 +381,7 @@ def plan_sum_factorisation(
     def weight(direction: int, tables: list[UniqueTableReferenceT]) -> None:
         """Add the product of 1D tables and the 1D quadrature weights in a direction."""
         names = _names(tables, direction)
-        weights = quadrature_rule.tensor_factors[direction][1]
+        weights = quadrature_factors[direction][1]
         key = (names, weights.tobytes())
         if key not in by_values:
             table = weights.reshape((-1,) + (1,) * len(tables))

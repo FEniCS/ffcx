@@ -90,10 +90,9 @@ implicit-reexport = true
 implicit-import = "error"
 unnecessary-type-conversion = "error"
 
-# Check untyped definitions as their annotations are filled in.
+# Allow unannotated IR parameters while checking function bodies.
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/ir/**"
-check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 

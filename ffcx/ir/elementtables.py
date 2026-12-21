@@ -527,6 +527,7 @@ def build_optimized_tables(
     _existing_tables = existing_tables.copy()
 
     all_tensor_factors: list[UniqueTableReferenceT] = []
+    quadrature_factors = quadrature_rule.tensor_factors
     tensor_n = 0
 
     for mt, (element, avg, local_derivatives, flat_component) in analysis.items():
@@ -826,7 +827,7 @@ def build_optimized_tables(
         if (
             use_sum_factorization
             and factorisation is not None
-            and quadrature_rule.has_tensor_factors
+            and quadrature_factors is not None
             # The table of an interpolation is contracted with the
             # interpolation operator, which the 1D tables of its target
             # element leave out, so it is accessed whole.
@@ -834,10 +835,11 @@ def build_optimized_tables(
         ):
             factors, tensor_perm = factorisation
             factors_for_mt: list[UniqueTableReferenceT] = []
-            for i, j in enumerate(factors):
-                pts = quadrature_rule.tensor_factors[i][0]
+            for i, factor in enumerate(factors):
+                pts = quadrature_factors[i][0]
                 d = local_derivatives[i]
-                sub_tbl = j.tabulate(d, pts)[d]
+                # Basix converts the points to the element's dtype.
+                sub_tbl = factor.tabulate(d, pts)[d]  # pyrefly: ignore [bad-argument-type]
                 # Apply the full table's tolerances to its factors too, so
                 # tabulation round-off does not hide exact zeros and units.
                 sub_tbl = clamp_table_small_numbers(sub_tbl, rtol=rtol, atol=atol)

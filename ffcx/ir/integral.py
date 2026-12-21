@@ -346,7 +346,8 @@ def _compute_integral_ir(
     # arguments factorise over its directions. Only the tables of the
     # arguments, and of the terminals then evaluated on the whole rule, keep
     # their tensor factors; other tables are accessed whole.
-    dim = len(quadrature_rule.tensor_factors) if quadrature_rule.has_tensor_factors else 0
+    quadrature_factors = quadrature_rule.tensor_factors
+    dim = len(quadrature_factors) if quadrature_factors is not None else 0
     sum_factorise = (
         dim > 0
         and len(argument_factorization) > 0
