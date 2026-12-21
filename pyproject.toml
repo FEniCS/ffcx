@@ -148,7 +148,7 @@ implicit-any-type-argument = true
 
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/jit.py"
-check-unannotated-defs = false
+check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false

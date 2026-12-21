@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-import importlib
+import importlib.machinery
+import importlib.util
 import io
 import logging
 import os
@@ -117,7 +118,7 @@ def _load_extension_module(module_name, cache_dir):
         if spec is None:
             continue
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        loader.exec_module(module)
         return module
     return None
 
