@@ -480,7 +480,10 @@ def check_dependency(statement: L.Statement, index: L.Symbol) -> bool:
     return False
 
 
-def expr_key(expr) -> tuple:
+_FactorKey: typing.TypeAlias = tuple[object, ...]
+
+
+def expr_key(expr) -> _FactorKey:
     """Hashable identity of an expression, used to recognise equal factors.
 
     LNodes expressions are not generally hashable, so build a structural key
@@ -616,6 +619,9 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
     return section
 
 
+_Polynomial: typing.TypeAlias = dict[tuple[_FactorKey, ...], complex | float | int]
+
+
 def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     """Factor bounded scalar polynomials and reuse equivalent expressions.
 
@@ -645,17 +651,17 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             count(stmt.value)
 
     # A polynomial maps a sorted tuple of atomic factor keys to a coefficient.
-    expanded: dict[str, dict[tuple, complex | float | int]] = {}
-    atoms: dict[tuple, L.LExpr] = {}
+    expanded: dict[str, _Polynomial] = {}
+    atoms: dict[_FactorKey, L.LExpr] = {}
     output: list[L.LNode] = []
-    seen: dict[tuple, L.Symbol] = {}
+    seen: dict[_FactorKey, L.Symbol] = {}
 
-    def atom(expr):
+    def atom(expr: L.LExpr) -> _Polynomial:
         key = expr_key(expr)
         atoms[key] = expr
         return {(key,): 1}
 
-    def polynomial(expr):
+    def polynomial(expr: L.LExpr) -> _Polynomial:
         if isinstance(expr, L.Symbol):
             return expanded[expr.name] if expr.name in expanded else atom(expr)
         if isinstance(expr, L.LiteralInt | L.LiteralFloat):
@@ -673,7 +679,7 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             lhs, rhs = polynomial(expr.lhs), polynomial(expr.rhs)
             if len(lhs) * len(rhs) > max_terms:
                 return atom(expr)
-            result = {}
+            result: _Polynomial = {}
             for lk, lv in lhs.items():
                 for rk, rv in rhs.items():
                     key = tuple(sorted(lk + rk, key=repr))
@@ -683,13 +689,13 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             return {key: value / expr.rhs.value for key, value in polynomial(expr.lhs).items()}
         return atom(expr)
 
-    def literal(value):
+    def literal(value: complex | float | int) -> L.LExpr:
         return L.LiteralFloat(value) if isinstance(value, complex) else L.as_lexpr(value)
 
-    def product(args):
-        return L.as_lexpr(L.float_product(args))
+    def product(args: list[L.LExpr]) -> L.LExpr:
+        return typing.cast(L.LExpr, L.as_lexpr(L.float_product(args)))
 
-    def build(terms):
+    def build(terms: _Polynomial) -> L.LExpr:
         if not terms:
             return L.LiteralFloat(0.0)
         if len(terms) == 1:
@@ -697,13 +703,15 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             return product([literal(value), *[atoms[arg] for arg in key]])
         counts = Counter(arg for key in terms for arg in sorted(set(key), key=repr))
 
-        def priority(key):
-            reuse = uses[atoms[key].name] if isinstance(atoms[key], L.Symbol) else 0
+        def priority(key: _FactorKey) -> tuple[int, int]:
+            factor = atoms[key]
+            reuse = uses[factor.name] if isinstance(factor, L.Symbol) else 0
             return counts[key], reuse
 
         best = max(counts, key=priority, default=None)
         if best is not None and counts[best] > 1:
-            group, rest = {}, {}
+            group: _Polynomial = {}
+            rest: _Polynomial = {}
             for key, value in terms.items():
                 if best in key:
                     factors = list(key)
