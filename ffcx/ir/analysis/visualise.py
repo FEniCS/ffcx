@@ -16,10 +16,11 @@ from ufl.classes import (
     Sum,
 )
 
+from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.analysis.modified_terminals import strip_modified_terminal
 
 
-def visualise_graph(Gx, filename) -> None:
+def visualise_graph(Gx: ExpressionGraph, filename: str) -> None:
     """Visualise a graph."""
     try:
         import pygraphviz as pgv
