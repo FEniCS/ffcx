@@ -739,13 +739,16 @@ def test_multiple_mesh_codim1_interior_facet_restriction_offset(compile_args):
     ],
 )
 @pytest.mark.parametrize("point_number", [0, 1])
-def test_multiple_mesh_codim1_point(dtype, point_number, compile_args):
+@pytest.mark.parametrize("with_derivative", [False, True])
+def test_multiple_mesh_codim1_point(dtype, point_number, with_derivative, compile_args):
     """Couple a P3 space on an interval to a DG0 space on a point submesh.
 
     On facet i of the interval, the coupling is the P3 basis evaluated at
     vertex i. Regression test for loop-invariant code motion, which
     assumed every update is a product, while a constant point table
-    leaves a single factor.
+    leaves a single factor. With `with_derivative`, the P3 function is
+    replaced by v + x^2 v', so an entry is updated by a single factor and
+    by a product that is hoisted out of the loop.
     """
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
     point = ufl.Mesh(basix.ufl.element("P", "point", 0, shape=(1,)))
@@ -754,6 +757,9 @@ def test_multiple_mesh_codim1_point(dtype, point_number, compile_args):
     Q = ufl.FunctionSpace(point, basix.ufl.element("DG", "point", 0))
     q = ufl.Argument(Q, point_number)
     v = ufl.Argument(V, 1 - point_number)
+    if with_derivative:
+        x = ufl.SpatialCoordinate(domain)
+        v = v + x[0] ** 2 * v.dx(0)
     trial, test = (v, q) if point_number == 0 else (q, v)
     a = ufl.inner(trial, test) * ufl.Measure("ds", domain=domain)
     integral, module = _compile_scalar_form(a, dtype, compile_args)
@@ -761,7 +767,13 @@ def test_multiple_mesh_codim1_point(dtype, point_number, compile_args):
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([0.0, 0.0, 0.0, 2.0, 0.0, 0.0], dtype=xdtype)
     w = np.array([], dtype=dtype)
-    expected = element.tabulate(0, basix.geometry(basix.CellType.interval))[0]
+    vertices = basix.geometry(basix.CellType.interval)
+    phi, dphi = element.tabulate(1, vertices)
+    expected = phi
+    if with_derivative:
+        # x = 2X on this cell, so dv/dx = (dv/dX) / 2 and x^2 at vertex i is (2 X_i)^2
+        x = 2.0 * vertices[:, 0]
+        expected = phi + (x**2)[:, np.newaxis] * dphi / 2.0
     for facet in range(2):
         A = _call_scalar_kernel(
             integral, module, dtype, coords, w, entity_local_index=facet, size=element.dim
