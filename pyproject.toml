@@ -139,12 +139,28 @@ unannotated-return = false
 implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/common.py"
+check-unannotated-defs = true
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any-type-argument = false
+
+[[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/definitions.py"
-check-unannotated-defs = false
+check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false
 implicit-any-type-argument = true
+
+[[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/interpolation.py"
+check-unannotated-defs = true
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/jit.py"
@@ -164,6 +180,14 @@ implicit-any-type-argument = true
 
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/optimizer.py"
+check-unannotated-defs = true
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any-type-argument = false
+
+[[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/symbols.py"
 check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
