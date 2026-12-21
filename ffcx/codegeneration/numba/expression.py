@@ -6,6 +6,7 @@
 """Generate UFCx code for an expression."""
 
 import logging
+import textwrap
 
 import numpy as np
 import numpy.typing as npt
@@ -37,22 +38,26 @@ def generator(ir: ExpressionIR, options: dict[str, int | float | npt.DTypeLike])
     d["factory_name"] = factory_name
     parts = eg.generate()
 
-    # tabulate_expression
-    sizes = tensor_sizes(ir)
-    header = f"""
-    A = numba.carray(_A, ({sizes.A}))
-    w = numba.carray(_w, ({sizes.w}))
-    c = numba.carray(_c, ({sizes.c}))
-    coordinate_dofs = numba.carray(_coordinate_dofs, ({sizes.coords}))
-    entity_local_index = numba.carray(_entity_local_index, ({sizes.local_index}))
-    quadrature_permutation = numba.carray(_quadrature_permutation, ({sizes.permutation}))
-    """
     # pyrefly: ignore[bad-argument-type]
     format = Formatter(options["scalar_type"])
     body = format(parts)
-    body = "\n".join(["    " + line for line in body.split("\n")])
+    d["tabulate_expression"] = textwrap.indent(body, "    ")
 
-    d["tabulate_expression"] = header + body
+    if ir.is_sub_kernel:
+        d = {key: d[key] for key in template_keys(expression_template.sub_kernel)}
+        return (expression_template.sub_kernel.format_map(d),)
+
+    # tabulate_expression
+    sizes = tensor_sizes(ir)
+    header = f"""
+A = numba.carray(_A, ({sizes.A}))
+w = numba.carray(_w, ({sizes.w}))
+c = numba.carray(_c, ({sizes.c}))
+coordinate_dofs = numba.carray(_coordinate_dofs, ({sizes.coords}))
+entity_local_index = numba.carray(_entity_local_index, ({sizes.local_index}))
+quadrature_permutation = numba.carray(_quadrature_permutation, ({sizes.permutation}))
+"""
+    d["tabulate_expression"] = textwrap.indent(header + body, "    ")
 
     # TODO: original_coefficient_positions_init
     originals = ", ".join(str(i) for i in ir.original_coefficient_positions)

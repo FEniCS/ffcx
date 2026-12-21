@@ -185,10 +185,10 @@ def compile_forms(
     options: dict = {},
     cache_dir: Path | None = None,
     timeout: int = 10,
-    cffi_extra_compile_args: list[str] = [],
+    cffi_extra_compile_args: list[str] | None = None,
     cffi_verbose: bool = False,
     cffi_debug: bool = False,
-    cffi_libraries: list[str] = [],
+    cffi_libraries: list[str] | None = None,
     visualise: bool | str | None = False,
 ):
     """Compile a list of UFL forms into UFCx Python objects.
@@ -206,6 +206,8 @@ def compile_forms(
             graphs, e.g. "pdf" or "png". `True` means "pdf".
     """
     p = ffcx.options.get_options(options)
+    cffi_extra_compile_args = cffi_extra_compile_args or []
+    cffi_libraries = cffi_libraries or []
 
     # If requested, replace bi-linear forms by their diagonal part
     if p["part"] == "diagonal":
@@ -219,9 +221,11 @@ def compile_forms(
                     # If there are no sub-elements, continue
                     continue
                 diagonal_form = ufl.ZeroBaseForm(())
-                for j in range(len(blocked_form)):
-                    if blocked_form[j][j] is not None:
-                        diagonal_form += blocked_form[j][j]
+                for j, row in enumerate(blocked_form):
+                    assert isinstance(row, tuple)
+                    block = row[j]
+                    if block is not None:
+                        diagonal_form += block
                 if diagonal_form == 0:
                     raise RuntimeError("Diagonal form seems to be zero.")
                 forms[i] = diagonal_form
@@ -282,11 +286,11 @@ def compile_forms(
 
 
 def compile_expressions(
-    expressions: list[tuple[ufl.Expr, npt.NDArray[np.floating]]],
-    options: dict = {},
+    expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating]]],
+    options: dict | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
-    cffi_extra_compile_args: list[str] = [],
+    cffi_extra_compile_args: list[str] | None = None,
     cffi_verbose: bool = False,
     cffi_debug: bool = False,
     cffi_libraries: list[str] = [],
@@ -307,6 +311,7 @@ def compile_expressions(
             graphs, e.g. "pdf" or "png". `True` means "pdf".
     """
     p = ffcx.options.get_options(options)
+    cffi_extra_compile_args = cffi_extra_compile_args or []
 
     module_name = "libffcx_expressions_" + ffcx.naming.compute_signature(
         expressions,

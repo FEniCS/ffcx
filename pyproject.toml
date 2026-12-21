@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fenics-ffcx"
-version = "0.12.0.dev0"
+version = "0.13.0.dev0"
 description = "The FEniCSx Form Compiler"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,8 +21,8 @@ dependencies = [
     "numpy>=1.21",
     "cffi",
     "setuptools>=77.0.3",        # cffi with compilation support requires setuptools
-    "fenics-basix>=0.12.0.dev0",
-    "fenics-ufl>=2026.3.0.dev0",
+    "fenics-basix>=0.13.0.dev0",
+    "fenics-ufl>=2027.1.0.dev0",
 ]
 
 [project.urls]
@@ -43,6 +43,7 @@ ci = [
     "coverage>=7.0.0",
     "pytest-cov",
     "pytest-xdist",
+    "types-cffi",
     "pyrefly>=1.4",
     "fenics-ffcx[docs]",
     "fenics-ffcx[lint]",
@@ -65,6 +66,8 @@ addopts = "-ra"
 testpaths = ["test"]
 norecursedirs = ["libs", "docs"]
 log_cli = true
+# Registered for runs without pytest-xdist, which defines it
+markers = ["xdist_group: tests sharing compiled forms, run on one worker with --dist loadgroup"]
 
 [tool.pyrefly]
 project-includes = ["ffcx"]
@@ -74,13 +77,9 @@ project-includes = ["ffcx"]
 # replaced enabled.
 preset = "strict"
 
-# Modules the mypy configuration this replaced exempted from checking.
-# They are replaced with Any unconditionally rather than only when they
-# cannot be imported, so the result does not depend on whether a given
-# platform happens to have the package installed: pygraphviz is only
-# installed on some CI platforms, and cffi ships no type information.
-# UFL is included because most of the Any values in FFCx come from it.
-replace-imports-with-any = ["cffi", "pygraphviz", "ufl", "ufl.*"]
+# Pygraphviz is optional and untyped. UFL annotations still need
+# follow-up before enabling Pyrefly checks on its imports.
+replace-imports-with-any = ["pygraphviz", "ufl", "ufl.*"]
 
 # mypy's check_untyped_defs
 check-unannotated-defs = true

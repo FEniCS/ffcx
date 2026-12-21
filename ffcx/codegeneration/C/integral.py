@@ -7,6 +7,7 @@
 """Generate UFCx code for an integral."""
 
 import logging
+import textwrap
 
 import basix
 import numpy as np
@@ -73,7 +74,7 @@ def generator(
     # Format code as string
     # pyrefly: ignore[bad-argument-type]
     format = Formatter(options["scalar_type"])
-    body = format(parts)
+    body = textwrap.indent(format(parts), "  ")
 
     # Generate generic FFCx code snippets and add specific parts
     code = {}
