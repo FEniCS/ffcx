@@ -37,7 +37,13 @@ diagonal component blocks of an elasticity operator, are contracted
 together in one loop nest. Their integrand factors are stored side by side
 before the points of the last direction, so each contraction stage sums
 all the blocks in one contiguous stretch with the same table value. This
-gives longer vector loops and generates the code for those blocks once.
+gives longer vector loops and generates the code for those blocks once. On
+rules of more than three points per direction, each stage of such a nest
+begins at a compiler barrier (``FFCX_COMPILER_BARRIER``, which GCC and
+Clang define as an empty assembly statement that clobbers memory). The
+stage's input is complete at the barrier, so the kernel is unchanged, but
+GCC's analysis of each load no longer searches the earlier stages, which
+otherwise dominates its compile time.
 
 Element and quadrature requirements
 -----------------------------------

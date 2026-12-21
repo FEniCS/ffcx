@@ -964,6 +964,15 @@ class Comment(Statement):
         return isinstance(other, type(self)) and self.comment == other.comment
 
 
+class CompilerBarrier(Comment):
+    """A comment at which the compiler moves no memory access.
+
+    It begins a stage of independent memory traffic, sparing the compiler
+    long searches for earlier stores. Backends without such a barrier
+    format it as the comment.
+    """
+
+
 def commented_code_list(code, comments):
     """Add comment to code list if the list is not empty."""
     if isinstance(code, LNode):
