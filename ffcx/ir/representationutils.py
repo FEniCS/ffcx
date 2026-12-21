@@ -10,6 +10,7 @@ import itertools
 import logging
 
 import numpy as np
+import numpy.typing as npt
 import ufl
 
 from ffcx.element_interface import (
@@ -39,18 +40,18 @@ class QuadratureRule:
         assert self.tensor_factors is not None
         return [int(weights.size) for _, weights in self.tensor_factors]
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         if self._hash is None:
             self.hash_obj = hashlib.sha1(self.points)
             self._hash = int(self.hash_obj.hexdigest(), 32)
         return self._hash
 
-    def __eq__(self, other):
+    def __eq__(self, other) -> bool:
         """Check equality."""
         return np.allclose(self.points, other.points) and np.allclose(self.weights, other.weights)
 
-    def id(self):
+    def id(self) -> str:
         """Return unique deterministic identifier.
 
         Note:
@@ -62,10 +63,14 @@ class QuadratureRule:
 
 def create_quadrature_points_and_weights(
     integral_type, cell, degree, rule, elements, use_tensor_product=False
-):
+) -> tuple[
+    dict[str, npt.NDArray[np.float64]],
+    dict[str, npt.NDArray[np.float64]],
+    dict[str, list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]],
+]:
     """Create quadrature rule and return points and weights."""
-    pts = {}
-    wts = {}
+    pts: dict[str, npt.NDArray[np.float64]] = {}
+    wts: dict[str, npt.NDArray[np.float64]] = {}
     tensor_factors = {}
     if integral_type == "cell":
         cell_name = cell.cellname
@@ -134,7 +139,9 @@ def integral_type_to_entity_dim(integral_type: str, tdim: int) -> int:
     return entity_dim
 
 
-def map_integral_points(points, integral_type, cell, entity):
+def map_integral_points(
+    points: npt.NDArray[np.float64], integral_type, cell, entity
+) -> npt.NDArray[np.float64]:
     """Map points from reference entity to its parent reference cell."""
     tdim = cell.topological_dimension
     entity_dim = integral_type_to_entity_dim(integral_type, tdim)

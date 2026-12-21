@@ -61,7 +61,7 @@ class TensorPart(Enum):
     diagonal = 4
 
     @classmethod
-    def from_str(cls, value: str):
+    def from_str(cls, value: str) -> "TensorPart":
         """Workaround for string enum prior to Python 3.11."""
         if value == "full":
             return cls.full
@@ -445,7 +445,7 @@ def _compute_integral_ir(
 
 def _strip_tensor_factors(
     F: ExpressionGraph, keep: Callable[[int, UniqueTableReferenceT], bool] = lambda i, tr: False
-):
+) -> None:
     """Drop the tensor factors of the tables of nodes that are accessed whole."""
     for i, v in F.nodes.items():
         tr = v.get("tr")
@@ -699,7 +699,7 @@ def compute_integral_ir(
     )
 
 
-def analyse_dependencies(F, mt_unique_table_reference):
+def analyse_dependencies(F, mt_unique_table_reference) -> None:
     """Analyse dependencies.
 
     Sets 'status' of all nodes to either: 'inactive', 'piecewise' or 'varying'
@@ -756,7 +756,7 @@ def analyse_dependencies(F, mt_unique_table_reference):
             v["status"] = "piecewise"
 
 
-def replace_quadratureweight(expression):
+def replace_quadratureweight(expression) -> ufl.core.expr.Expr:
     """Remove any QuadratureWeight terminals and replace with 1.0."""
     r = []
     for node in unique_pre_traversal(expression):

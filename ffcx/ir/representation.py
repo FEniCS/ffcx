@@ -794,7 +794,7 @@ def _compute_expression_ir(
     visualise: str | None,
     object_names,
     kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
-):
+) -> ExpressionIR:
     """Compute intermediate representation of an Expression.
 
     Args:

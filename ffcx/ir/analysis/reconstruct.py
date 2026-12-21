@@ -8,7 +8,7 @@
 import ufl
 
 
-def handle_scalar_nary(o, ops):
+def handle_scalar_nary(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a scalary nary operator."""
     if o.ufl_shape != ():
         raise RuntimeError("Expecting scalar.")
@@ -16,14 +16,14 @@ def handle_scalar_nary(o, ops):
     return [o._ufl_expr_reconstruct_(*sops)]
 
 
-def handle_condition(o, ops):
+def handle_condition(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a condition."""
     # A condition is always scalar, so len(op) == 1
     sops = [op[0] for op in ops]
     return [o._ufl_expr_reconstruct_(*sops)]
 
 
-def handle_conditional(o, ops):
+def handle_conditional(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a conditional."""
     # A condition can be non scalar
     symbols = []
@@ -38,14 +38,14 @@ def handle_conditional(o, ops):
     return symbols
 
 
-def handle_elementwise_unary(o, ops):
+def handle_elementwise_unary(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a elementwise unary operator."""
     if len(ops) > 1:
         raise RuntimeError("Expecting unary operator.")
     return [o._ufl_expr_reconstruct_(op) for op in ops[0]]
 
 
-def handle_division(o, ops):
+def handle_division(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a division."""
     if len(ops) != 2:
         raise RuntimeError("Expecting two operands.")
@@ -55,7 +55,7 @@ def handle_division(o, ops):
     return [o._ufl_expr_reconstruct_(a, b) for a in ops[0]]
 
 
-def handle_sum(o, ops):
+def handle_sum(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a sum."""
     if len(ops) != 2:
         raise RuntimeError("Expecting two operands.")
@@ -64,7 +64,7 @@ def handle_sum(o, ops):
     return [o._ufl_expr_reconstruct_(a, b) for a, b in zip(ops[0], ops[1])]
 
 
-def handle_product(o, ops):
+def handle_product(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle a product."""
     if len(ops) != 2:
         raise RuntimeError("Expecting two operands.")
@@ -112,7 +112,7 @@ def handle_product(o, ops):
     return results
 
 
-def handle_index_sum(o, ops):
+def handle_index_sum(o, ops) -> list[ufl.core.expr.Expr]:
     """Handle an index sum."""
     summand, mi = o.ufl_operands
     ic = mi[0].count()
@@ -170,11 +170,11 @@ _reconstruct_call_lookup = {
 }
 
 
-def reconstruct(o, *args):
+def reconstruct(o, *args) -> list[ufl.core.expr.Expr]:
     """Reconstruct."""
     # First look for exact match
-    f = _reconstruct_call_lookup.get(type(o), False)
-    if f:
+    f = _reconstruct_call_lookup.get(type(o))
+    if f is not None:
         return f(o, *args)
     else:
         # Look for parent class types instead

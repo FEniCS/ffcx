@@ -96,7 +96,7 @@ class UniqueTableReferenceT(typing.NamedTuple):
     interpolation: InterpolatedTableT | None = None
 
     @property
-    def has_tensor_factorisation(self):
+    def has_tensor_factorisation(self) -> bool:
         """If table is a tensor factorization."""
         return self.tensor_factors is not None
 
@@ -111,7 +111,7 @@ class UniqueTableReferenceT(typing.NamedTuple):
         return self.ttype in uniform_ttypes
 
 
-def equal_tables(a, b, rtol=default_rtol, atol=default_atol):
+def equal_tables(a, b, rtol=default_rtol, atol=default_atol) -> bool:
     """Check if two tables are equal."""
     a = np.asarray(a)
     b = np.asarray(b)
@@ -121,9 +121,12 @@ def equal_tables(a, b, rtol=default_rtol, atol=default_atol):
         return np.allclose(a, b, rtol=rtol, atol=atol)
 
 
+_Scalar = typing.TypeVar("_Scalar", bound=np.generic)
+
+
 def clamp_table_small_numbers(
-    table, rtol=default_rtol, atol=default_atol, numbers=(-1.0, 0.0, 1.0)
-):
+    table: npt.NDArray[_Scalar], rtol=default_rtol, atol=default_atol, numbers=(-1.0, 0.0, 1.0)
+) -> npt.NDArray[_Scalar]:
     """Clamp almost 0,1,-1 values to integers. Returns new table."""
     # Get shape of table and number of columns, defined as the last axis
     table = np.asarray(table)
@@ -165,14 +168,14 @@ def get_ffcx_table_values(
 ) -> TableValues:
     """Extract values from FFCx element table.
 
-    Returns a 4D numpy array with axes
-    (1, entity number, quadrature point number, dof number)
-    where the first dimension represents the number of permuted tables.
-    It is here to simplify construction later.
+    The returned table contains the values, component offset and stride.
+    Its value axes are permutation, entity, quadrature point and dof.
+    There is one permutation and, for averages, one value per entity and dof.
     """
     deriv_order = sum(derivative_counts)
 
     weights = None
+    average_points = average_weights = None
     if integral_type in ufl.custom_integral_types:
         # Use quadrature points on cell for analysis in custom integral types
         integral_type = "cell"
@@ -206,10 +209,10 @@ def get_ffcx_table_values(
             weights = element._weights
         else:
             # Make quadrature rule and get points and weights
-            points, weights = create_quadrature_points_and_weights(
+            average_points, average_weights, _ = create_quadrature_points_and_weights(
                 integral_type,
                 cell,
-                element.embedded_superdegree(),
+                element.embedded_superdegree,
                 "default",
                 [element],
             )
@@ -223,24 +226,20 @@ def get_ffcx_table_values(
     component_tables = []
     component_element, offset, stride = element.get_component_element(flat_component)
     for entity in range(num_entities):
+        rule_points, rule_weights = points, weights
+        if average_points is not None and average_weights is not None:
+            entity_cell = cell.sub_entities(entity_dim)[entity].cellname
+            rule_points, rule_weights = average_points[entity_cell], average_weights[entity_cell]
         if codim == 0:
-            entity_points = map_integral_points(points, integral_type, cell, entity)
+            entity_points = map_integral_points(rule_points, integral_type, cell, entity)
         else:
             # The element is on the entity, whose reference cell holds the points
-            entity_points = points
+            entity_points = rule_points
         tbl = component_element.tabulate(deriv_order, entity_points)
         tbl = tbl[basix_index(derivative_counts)]
+        if rule_weights is not None:
+            tbl = (rule_weights @ tbl / np.sum(rule_weights)).reshape(1, tbl.shape[1])
         component_tables.append(tbl)
-
-    if avg in ("cell", "facet"):
-        # Compute numeric integral of the each component table
-        assert weights is not None
-        wsum = sum(weights)
-        for entity, tbl in enumerate(component_tables):
-            num_dofs = tbl.shape[1]
-            tbl = np.dot(tbl, weights) / wsum
-            tbl = np.reshape(tbl, (1, num_dofs))
-            component_tables[entity] = tbl
 
     # Loop over entities and fill table blockwise (each block = points x dofs)
     # Reorder axes as (points, dofs) instead of (dofs, points)
@@ -262,7 +261,7 @@ def generate_psi_table_name(
     derivative_counts,
     flat_component,
     interpolated_from: int | None = None,
-):
+) -> str:
     """Generate a name for the psi table.
 
     Format:
@@ -379,7 +378,9 @@ def get_modified_terminal_element(mt: ModifiedTerminal) -> ModifiedTerminalEleme
     return ModifiedTerminalElement(element, mt.averaged, local_derivatives, fc)
 
 
-def permute_quadrature_interval(points, reflections=0):
+def permute_quadrature_interval(
+    points: npt.NDArray[np.float64], reflections=0
+) -> npt.NDArray[np.float64]:
     """Permute quadrature points for an interval."""
     output = points.copy()
     for p in output:
@@ -391,7 +392,9 @@ def permute_quadrature_interval(points, reflections=0):
     return output
 
 
-def permute_quadrature_triangle(points, reflections=0, rotations=0):
+def permute_quadrature_triangle(
+    points: npt.NDArray[np.float64], reflections=0, rotations=0
+) -> npt.NDArray[np.float64]:
     """Permute quadrature points for a triangle."""
     output = points.copy()
     for p in output:
@@ -405,7 +408,9 @@ def permute_quadrature_triangle(points, reflections=0, rotations=0):
     return output
 
 
-def permute_quadrature_quadrilateral(points, reflections=0, rotations=0):
+def permute_quadrature_quadrilateral(
+    points: npt.NDArray[np.float64], reflections=0, rotations=0
+) -> npt.NDArray[np.float64]:
     """Permute quadrature points for a quadrilateral."""
     output = points.copy()
     for p in output:
@@ -879,19 +884,19 @@ def build_optimized_tables(
     return mt_tables
 
 
-def is_zeros_table(table, rtol=default_rtol, atol=default_atol):
+def is_zeros_table(table, rtol=default_rtol, atol=default_atol) -> bool | np.bool_:
     """Check if table values are all zero."""
     return np.prod(table.shape) == 0 or np.allclose(
         table, np.zeros(table.shape), rtol=rtol, atol=atol
     )
 
 
-def is_ones_table(table, rtol=default_rtol, atol=default_atol):
+def is_ones_table(table, rtol=default_rtol, atol=default_atol) -> bool:
     """Check if table values are all one."""
     return np.allclose(table, np.ones(table.shape), rtol=rtol, atol=atol)
 
 
-def is_quadrature_table(table, rtol=default_rtol, atol=default_atol):
+def is_quadrature_table(table, rtol=default_rtol, atol=default_atol) -> bool:
     """Check if table is a quadrature table."""
     _, num_entities, num_points, num_dofs = table.shape
     Id = np.eye(num_points)
@@ -900,7 +905,7 @@ def is_quadrature_table(table, rtol=default_rtol, atol=default_atol):
     )
 
 
-def is_permuted_table(table, rtol=default_rtol, atol=default_atol):
+def is_permuted_table(table, rtol=default_rtol, atol=default_atol) -> bool:
     """Check if table is permuted."""
     return not all(
         np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
@@ -908,7 +913,7 @@ def is_permuted_table(table, rtol=default_rtol, atol=default_atol):
     )
 
 
-def is_piecewise_table(table, rtol=default_rtol, atol=default_atol):
+def is_piecewise_table(table, rtol=default_rtol, atol=default_atol) -> bool:
     """Check if table is piecewise."""
     return all(
         np.allclose(table[0, :, 0, :], table[0, :, i, :], rtol=rtol, atol=atol)
@@ -916,7 +921,7 @@ def is_piecewise_table(table, rtol=default_rtol, atol=default_atol):
     )
 
 
-def is_uniform_table(table, rtol=default_rtol, atol=default_atol):
+def is_uniform_table(table, rtol=default_rtol, atol=default_atol) -> bool:
     """Check if table is uniform."""
     return all(
         np.allclose(table[0, 0, :, :], table[0, i, :, :], rtol=rtol, atol=atol)
@@ -924,7 +929,7 @@ def is_uniform_table(table, rtol=default_rtol, atol=default_atol):
     )
 
 
-def analyse_table_type(table, rtol=default_rtol, atol=default_atol):
+def analyse_table_type(table, rtol=default_rtol, atol=default_atol) -> table_types:
     """Analyse table type."""
     if is_zeros_table(table, rtol=rtol, atol=atol):
         # Table is empty or all values are 0.0

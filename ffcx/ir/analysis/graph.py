@@ -6,8 +6,10 @@
 """Linearized data structure for the computational graph."""
 
 import logging
+from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import ufl
 
 from ffcx.ir.analysis.modified_terminals import is_modified_terminal
@@ -24,25 +26,25 @@ class ExpressionGraph:
     and respects the insertion order of nodes and edges.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialise."""
         # Data structures for directed multi-edge graph
-        self.nodes = {}
-        self.out_edges = {}
-        self.in_edges = {}
-        self.e2i = {}
+        self.nodes: dict[int, dict[str, Any]] = {}
+        self.out_edges: dict[int, list[int]] = {}
+        self.in_edges: dict[int, list[int]] = {}
+        self.e2i: dict[ufl.core.expr.Expr, int] = {}
 
-    def number_of_nodes(self):
+    def number_of_nodes(self) -> int:
         """Get number of nodes."""
         return len(self.nodes)
 
-    def add_node(self, key, **kwargs):
+    def add_node(self, key, **kwargs) -> None:
         """Add a node with optional properties."""
         self.nodes[key] = kwargs
         self.out_edges[key] = []
         self.in_edges[key] = []
 
-    def add_edge(self, node1, node2):
+    def add_edge(self, node1, node2) -> None:
         """Add a directed edge from node1 to node2."""
         if node1 not in self.nodes or node2 not in self.nodes:
             raise KeyError("Adding edge to unknown node")
@@ -58,7 +60,7 @@ def build_graph_vertices(expressions, skip_terminal_modifiers=False) -> Expressi
     G.e2i = _count_nodes_with_unique_post_traversal(expressions, skip_terminal_modifiers)
 
     # Invert the map to get index->expression
-    GV = sorted(G.e2i, key=G.e2i.get)
+    GV = sorted(G.e2i, key=G.e2i.__getitem__)
 
     # Add nodes to 'new' graph structure
     for i, v in enumerate(GV):
@@ -104,19 +106,8 @@ def build_scalar_graph(expression) -> ExpressionGraph:
     return G
 
 
-def rebuild_with_scalar_subexpressions(G):
-    """Build a new expression2index mapping where each subexpression is scalar valued.
-
-    Input:
-    - G.e2i
-    - G.V
-    - G.V_symbols
-    - G.total_unique_symbols
-
-    Output:
-    - NV   - Array with reverse mapping from index to expression
-    - nvs  - Tuple of ne2i indices corresponding to the last vertex of G.V
-    """
+def rebuild_with_scalar_subexpressions(G) -> npt.NDArray[np.object_]:
+    """Rebuild the graph's output expression as an array of scalar UFL expressions."""
     # Compute symbols over graph and rebuild scalar expression
     #
     # New expression which represents usually an algebraic operation
@@ -205,13 +196,15 @@ def rebuild_with_scalar_subexpressions(G):
     return scalar_expressions
 
 
-def _count_nodes_with_unique_post_traversal(expressions, skip_terminal_modifiers=False):
+def _count_nodes_with_unique_post_traversal(
+    expressions, skip_terminal_modifiers=False
+) -> dict[ufl.core.expr.Expr, int]:
     """Yield o for each node o in expr, child before parent.
 
     Never visits a node twice.
     """
 
-    def getops(e):
+    def getops(e) -> list[ufl.core.expr.Expr | None]:
         """Get a modifiable list of operands of e.
 
         Optionally treating modified terminals as a unit.
@@ -222,7 +215,7 @@ def _count_nodes_with_unique_post_traversal(expressions, skip_terminal_modifiers
         else:
             return list(e.ufl_operands)
 
-    e2i = {}
+    e2i: dict[ufl.core.expr.Expr, int] = {}
     stack = [(expr, getops(expr)) for expr in reversed(expressions)]
     while stack:
         expr, ops = stack[-1]

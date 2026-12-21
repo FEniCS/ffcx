@@ -373,7 +373,7 @@ def plan_sum_factorisation(
     values: dict[str, npt.NDArray[np.float64]] = {}
     factors: set[str] = set()
 
-    def weight(direction: int, tables: list[UniqueTableReferenceT]):
+    def weight(direction: int, tables: list[UniqueTableReferenceT]) -> None:
         """Add the product of 1D tables and the 1D quadrature weights in a direction."""
         names = _names(tables, direction)
         weights = quadrature_rule.tensor_factors[direction][1]

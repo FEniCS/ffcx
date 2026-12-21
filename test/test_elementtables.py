@@ -1,0 +1,46 @@
+# This file is part of FFCx. (https://www.fenicsproject.org)
+#
+# SPDX-License-Identifier:    LGPL-3.0-or-later
+"""Tests for element tables."""
+
+import basix
+import basix.ufl
+import numpy as np
+import pytest
+import ufl
+
+from ffcx.ir.elementtables import get_ffcx_table_values
+
+
+@pytest.mark.parametrize(
+    "cell_name, average, entity_type",
+    [("triangle", "cell", "cell"), ("triangle", "facet", "facet"), ("prism", "facet", "facet")],
+)
+def test_averaged_element_table(cell_name, average, entity_type):
+    """Averaged basis tables reproduce the mean of a linear function on each entity."""
+    cell = ufl.Cell(cell_name)
+    cell_type = basix.CellType[cell_name]
+    element = basix.ufl.element(
+        "Lagrange", cell_name, 1, lagrange_variant=basix.LagrangeVariant.equispaced
+    )
+    tdim = cell.topological_dimension
+    integral_type = "cell" if entity_type == "cell" else "exterior_facet"
+    entity_dim = tdim if entity_type == "cell" else tdim - 1
+
+    table = get_ffcx_table_values(
+        np.empty((0, entity_dim)),
+        cell,
+        integral_type,
+        element,
+        average,
+        entity_type,
+        (0,) * tdim,
+        0,
+        0,
+    )["array"]
+    np.testing.assert_equal(table.shape, (1, cell.num_sub_entities(entity_dim), 1, element.dim))
+
+    vertex_x = basix.geometry(cell_type)[:, 0]
+    expected = [vertex_x[vertices].mean() for vertices in basix.topology(cell_type)[entity_dim]]
+    coefficients = element.basix_element.points[:, 0]
+    np.testing.assert_allclose(table[0, :, 0, :] @ coefficients, expected, atol=1e-12)

@@ -36,6 +36,11 @@ A :class:`ufl.core.terminal.Terminal`, or an :class:`ufl.Interpolate`.
 """
 
 
+_ArgumentOrderingKey: TypeAlias = tuple[
+    int, int | None, bool, int, tuple[int, ...], tuple[int, ...], str | None, str | None
+]
+
+
 class ModifiedTerminal:
     """A modified terminal."""
 
@@ -95,7 +100,9 @@ class ModifiedTerminal:
         # Restriction to one cell or the other for interior facet integrals
         self.restriction = restriction
 
-    def as_tuple(self):
+    def as_tuple(
+        self,
+    ) -> tuple[CoreTerminal, bool, int, tuple[int, ...], tuple[int, ...], str | None, str | None]:
         """Return a tuple with hashable values that uniquely identifies this modified terminal.
 
         Some of the derived variables can be omitted here as long as
@@ -112,7 +119,7 @@ class ModifiedTerminal:
         r = self.restriction
         return (t, rv, fc, gd, ld, a, r)
 
-    def argument_ordering_key(self):
+    def argument_ordering_key(self) -> _ArgumentOrderingKey:
         """Return a key for deterministic sorting of argument vertex indices.
 
         The key is based on the properties of the modified terminal.
@@ -134,15 +141,15 @@ class ModifiedTerminal:
         r = self.restriction
         return (n, p, rv, fc, gd, ld, a, r)
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(self.as_tuple())
 
-    def __eq__(self, other):
+    def __eq__(self, other) -> bool:
         """Check equality."""
         return isinstance(other, ModifiedTerminal) and self.as_tuple() == other.as_tuple()
 
-    def __str__(self):
+    def __str__(self) -> str:
         """Format as string."""
         return (
             f"terminal:           {self.terminal}\n"

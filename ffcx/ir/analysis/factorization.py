@@ -13,6 +13,7 @@ from ufl.classes import Conditional, Conj, Division, Product, Sum, Zero
 
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.analysis.modified_terminals import (
+    _ArgumentOrderingKey,
     analyse_modified_terminal,
     modified_terminal_arguments,
     strip_modified_terminal,
@@ -21,7 +22,7 @@ from ffcx.ir.analysis.modified_terminals import (
 logger = logging.getLogger("ffcx")
 
 
-def build_argument_indices(S):
+def build_argument_indices(S) -> list[int]:
     """Build ordered list of indices to modified arguments."""
     arg_indices = []
     for i, v in S.nodes.items():
@@ -30,7 +31,7 @@ def build_argument_indices(S):
             arg_indices.append(i)
 
     # Make a canonical ordering of vertex indices for modified arguments
-    def arg_ordering_key(i):
+    def arg_ordering_key(i: int) -> _ArgumentOrderingKey:
         """Return a key for sorting argument vertex indices.
 
         Key is based on the properties of the modified terminal.
@@ -42,7 +43,7 @@ def build_argument_indices(S):
     return ordered_arg_indices
 
 
-def graph_insert(F, expr):
+def graph_insert(F: ExpressionGraph, expr) -> int:
     """Add new expression expr to factorisation graph or return existing index."""
     fi = F.e2i.get(expr)
     if fi is None:
@@ -52,12 +53,14 @@ def graph_insert(F, expr):
     return fi
 
 
-# Reuse these empty objects where appropriate to save memory
-noargs: dict[tuple[int, ...], int] = {}
+_ArgumentFactors = dict[tuple[int, ...], int]
+
+# Reuse the empty factor map for expressions without arguments.
+noargs: _ArgumentFactors = {}
 
 
 @singledispatch
-def handler(v, fac, sf, F):
+def handler(v, fac, sf, F) -> _ArgumentFactors:
     """Handler."""
     # Error checking
     if any(fac):
@@ -70,7 +73,7 @@ def handler(v, fac, sf, F):
 
 
 @handler.register(Sum)
-def handle_sum(v, fac, sf, F):
+def handle_sum(v, fac, sf, F) -> _ArgumentFactors:
     """Handle a sum."""
     if len(fac) != 2:
         raise RuntimeError("Assuming binary sum here. This can be fixed if needed.")
@@ -106,7 +109,7 @@ def handle_sum(v, fac, sf, F):
 
 
 @handler.register(Product)
-def handle_product(v, fac, sf, F):
+def handle_product(v, fac, sf, F) -> _ArgumentFactors:
     """Handle a product."""
     if len(fac) != 2:
         raise RuntimeError("Assuming binary product here. This can be fixed if needed.")
@@ -146,7 +149,7 @@ def handle_product(v, fac, sf, F):
 
 
 @handler.register(Conj)
-def handle_conj(v, fac, sf, F):
+def handle_conj(v, fac, sf, F) -> _ArgumentFactors:
     """Handle a conjugation."""
     fac = fac[0]
     if fac:
@@ -161,7 +164,7 @@ def handle_conj(v, fac, sf, F):
 
 
 @handler.register(Division)
-def handle_division(v, fac, sf, F):
+def handle_division(v, fac, sf, F) -> _ArgumentFactors:
     """Handle a division."""
     fac0 = fac[0]
     fac1 = fac[1]
@@ -182,7 +185,7 @@ def handle_division(v, fac, sf, F):
 
 
 @handler.register(Conditional)
-def handle_conditional(v, fac, sf, F):
+def handle_conditional(v, fac, sf, F) -> _ArgumentFactors:
     """Handle a conditional."""
     fac0 = fac[0]
     fac1 = fac[1]
@@ -219,25 +222,12 @@ def handle_conditional(v, fac, sf, F):
     return factors
 
 
-def compute_argument_factorization(S, rank):
-    """Factorize a scalar expression graph w.r.t. scalar Argument components.
+def compute_argument_factorization(S, rank) -> ExpressionGraph:
+    """Factorize a scalar expression graph by its scalar argument components.
 
-    Returns:
-        a triplet (AV, FV, IM), where:
-        - The scalar argument component subgraph:
-            AV[ai] = v
-          with the property
-            SV[arg_indices] == AV[:]
-
-        - An expression graph vertex list with all non-argument factors:
-            FV[fi] = f
-          with the property that none of the expressions depend on Arguments.
-        - A dict representation of the final integrand of rank r:
-            IM = { (ai1_1, ..., ai1_r): fi1, (ai2_1, ..., ai2_r): fi2, }
-          This mapping represents the factorization of SV[-1] w.r.t. Arguments s.t.:
-            SV[-1] := sum(FV[fik] * product(AV[ai] for ai in aik) for aik, fik in IM.items())
-          where := means equivalence in the mathematical sense,
-          of course in a different technical representation.
+    The returned graph starts with the argument nodes and then contains the
+    argument-independent factors. Each target factor records the arguments
+    it multiplies and the expression components it contributes to.
     """
     # Extract argument component subgraph
     arg_indices = build_argument_indices(S)
@@ -245,8 +235,6 @@ def compute_argument_factorization(S, rank):
 
     # Data structure for building non-argument factors
     F = ExpressionGraph()
-    # Attach a quick lookup dict for expression to index
-    F.e2i = {}
 
     # Insert arguments as first entries in factorisation graph
     # They will not be connected to other nodes, but will be available
@@ -302,7 +290,7 @@ def compute_argument_factorization(S, rank):
     assert len(F.nodes) == len(F.e2i)
 
     # Prepare a mapping from component of expression to factors
-    factors = {}
+    component_factors: dict[int, _ArgumentFactors] = {}
     S_targets = [i for i, v in S.nodes.items() if v.get("target", False)]
 
     for S_target in S_targets:
@@ -311,7 +299,7 @@ def compute_argument_factorization(S, rank):
             if rank == 0:
                 # Functionals and expressions: store as no args * factor
                 for comp in S.nodes[S_target]["component"]:
-                    factors[comp] = {(): F.e2i[S.nodes[S_target]["expression"]]}
+                    component_factors[comp] = {(): F.e2i[S.nodes[S_target]["expression"]]}
             else:
                 # Zero form of arity 1 or higher: make factors empty
                 pass
@@ -322,13 +310,13 @@ def compute_argument_factorization(S, rank):
             for argkey, fi in S.nodes[S_target]["factors"].items():
                 ai_fi = {tuple(sorted(arg_indices.index(si) for si in argkey)): fi}
                 for comp in S.nodes[S_target]["component"]:
-                    if factors.get(comp):
-                        factors[comp].update(ai_fi)
+                    if component_factors.get(comp):
+                        component_factors[comp].update(ai_fi)
                     else:
-                        factors[comp] = ai_fi
+                        component_factors[comp] = ai_fi
 
     # Indices into F that are needed for final result
-    for comp, target in factors.items():
+    for comp, target in component_factors.items():
         for argkey, fi in target.items():
             F.nodes[fi]["target"] = F.nodes[fi].get("target", [])
             F.nodes[fi]["target"].append(argkey)

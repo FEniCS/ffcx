@@ -19,7 +19,7 @@ from ufl.classes import (
 from ffcx.ir.analysis.modified_terminals import strip_modified_terminal
 
 
-def visualise_graph(Gx, filename):
+def visualise_graph(Gx, filename) -> None:
     """Visualise a graph."""
     try:
         import pygraphviz as pgv

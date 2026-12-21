@@ -96,7 +96,6 @@ matches = "ffcx/ir/**"
 check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
-unannotated-return = false
 
 # Apply strict checks in the backends before matching the broader codegeneration exception.
 [[tool.pyrefly.sub-config]]
