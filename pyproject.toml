@@ -107,6 +107,11 @@ matches = "ffcx/ir/analysis/visualise.py"
 implicit-any-parameter = true
 
 [[tool.pyrefly.sub-config]]
+matches = "ffcx/ir/integral.py"
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = true
+
+[[tool.pyrefly.sub-config]]
 matches = "ffcx/ir/sumfactorisation.py"
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = true

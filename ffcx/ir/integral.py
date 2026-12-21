@@ -586,7 +586,9 @@ def _max_sum_factorisation_scalars(
     return max(limit - evaluation, 0) // scalar.itemsize
 
 
-def _graph_name(name, integral_domain, quadrature_rule) -> str:
+def _graph_name(
+    name: str, integral_domain: basix.CellType | str, quadrature_rule: QuadratureRule
+) -> str:
     """Build the file name stem for an integrand's graph visualisation.
 
     An integral may be split over several cell types and quadrature
@@ -596,6 +598,7 @@ def _graph_name(name, integral_domain, quadrature_rule) -> str:
     """
     parts: list[str] = [name]
     if integral_domain != "":
+        assert isinstance(integral_domain, basix.CellType)
         parts.append(integral_domain.name)
     parts.append(f"Q{quadrature_rule.id()}")
     return "_".join(parts)
@@ -700,7 +703,10 @@ def compute_integral_ir(
     )
 
 
-def analyse_dependencies(F, mt_unique_table_reference) -> None:
+def analyse_dependencies(
+    F: ExpressionGraph,
+    mt_unique_table_reference: dict[str | ModifiedTerminal, UniqueTableReferenceT],
+) -> None:
     """Analyse dependencies.
 
     Sets 'status' of all nodes to either: 'inactive', 'piecewise' or 'varying'
@@ -757,7 +763,7 @@ def analyse_dependencies(F, mt_unique_table_reference) -> None:
             v["status"] = "piecewise"
 
 
-def replace_quadratureweight(expression) -> ufl.core.expr.Expr:
+def replace_quadratureweight(expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
     """Remove any QuadratureWeight terminals and replace with 1.0."""
     r = []
     for node in unique_pre_traversal(expression):
