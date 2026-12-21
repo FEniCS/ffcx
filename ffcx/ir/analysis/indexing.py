@@ -13,7 +13,7 @@ from ufl.permutation import compute_indices
 from ufl.utils.indexflattening import flatten_multiindex, shape_to_strides
 
 
-def map_indexed_arg_components(indexed) -> list[int]:
+def map_indexed_arg_components(indexed: Indexed) -> list[int]:
     """Build a map from flattened components to subexpression.
 
     Builds integer list mapping between flattened components
@@ -86,7 +86,7 @@ def map_indexed_arg_components(indexed) -> list[int]:
     return cast(list[int], d1)
 
 
-def map_component_tensor_arg_components(tensor) -> list[int]:
+def map_component_tensor_arg_components(tensor: ComponentTensor) -> list[int]:
     """Build a map from flattened components to subexpression.
 
     Builds integer list mapping between flattended components
