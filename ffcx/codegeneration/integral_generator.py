@@ -69,10 +69,17 @@ class _Stage:
         self.array, self.offset, self.scale = array, offset, scale
 
     def __getitem__(self, index: L.LExpr | int) -> L.LExpr:
-        if not (isinstance(self.offset, int) and self.offset == 0):
-            index = self.offset + index
-        value = self.array[index]
+        value = self.array[self._add(index)]
         return value if self.scale is None else L.Mul(self.scale, value)
+
+    def shifted(self, delta: L.LExpr) -> "_Stage":
+        """Return the stage read from further along its array."""
+        return _Stage(self.array, self._add(delta), self.scale)
+
+    def _add(self, index: L.LExpr | int) -> L.LExpr | int:
+        if isinstance(self.offset, int) and self.offset == 0:
+            return index
+        return self.offset + index
 
 
 class _RowUpdate(typing.NamedTuple):
@@ -82,6 +89,18 @@ class _RowUpdate(typing.NamedTuple):
     transposed: list[ContractionTerm]  # A term of each block updated with the row's transpose
     halved: set[int]  # Ids of the contributions counted half
     symmetric: bool  # The row sums half its value, and adds it and its transpose
+
+
+def _table_names(term: ContractionTerm) -> tuple[str, ...]:
+    """Return the names of a contraction term's argument tables."""
+    return tuple(td.name for td in term.tables)
+
+
+class _RowClass(typing.NamedTuple):
+    """Rows of a contraction with the same tables, contracted in one loop nest."""
+
+    rows: list[int]  # Positions in the group's reduced rows
+    counter: L.Symbol  # Runs over the rows
 
 
 _FW_CACHE_BUDGET_BYTES = 32768
@@ -629,6 +648,13 @@ class IntegralGenerator:
         # structurally identical definitions (see _value_key). Used to prove
         # that two factors are identical.
         self._value_ids: dict[str, int] = {}
+        # Reduced rows of each sum-factorised contraction group, and classes
+        # of them contracted in one loop nest, by id of the group
+        self._contraction_row_plans: dict[int, list[_RowUpdate]] = {}
+        self._row_classes: dict[int, list[_RowClass]] = {}
+        # Integrand factors cached in arrays stacked over a class of rows:
+        # the array, the factor's row in it and the number of rows
+        self._stacked_caches: dict[int, tuple[L.Symbol, int, int]] = {}
         self._interned: dict[tuple, int] = {}
         self._polynomials: dict[str, dict[str, dict[tuple[int, ...], Any]]] = {}
 
@@ -2013,17 +2039,35 @@ class IntegralGenerator:
         self._sum_factorisation_sizes = padded
         cache_index = L.MultiIndex([iq.local_index(d) for d in range(iq.dim)], padded)
         groups = itertools.count()
+        self._contraction_row_plans = {}
+        self._row_classes = {}
+        self._stacked_caches = {}
+        num_cached = math.prod(padded)
         for batch in plan.batches:
-            stores: list[tuple[L.Symbol, L.LNode]] = []
+            new: list[int] = []
             for group in batch:
                 for term in group.terms:
-                    if term.factor not in caches:
+                    if term.factor not in caches and term.factor not in factor_exprs:
                         node = F.nodes[term.factor]["expression"]
-                        f = self.get_var(quadrature_rule, domain, node)
-                        factor_exprs[term.factor] = f
-                        cache = L.Symbol(f"fq{len(caches)}_{rule_id}", dtype=L.DataType.SCALAR)
-                        caches[term.factor] = cache
-                        stores.append((cache, L.Assign(cache[cache_index.global_index], f)))
+                        factor_exprs[term.factor] = self.get_var(quadrature_rule, domain, node)
+                        new.append(term.factor)
+            self._plan_row_classes(batch, iq, rule_id, factor_exprs)
+            stores: list[tuple[L.Symbol, L.LNode]] = []
+            sizes: dict[str, int] = {}
+            for factor in new:
+                if factor in self._stacked_caches:
+                    cache, row, num_rows = self._stacked_caches[factor]
+                    # The rows lie side by side before the points of the last direction
+                    points = [iq.local_index(d) for d in range(iq.dim)]
+                    index = L.MultiIndex(
+                        [*points[:-1], row, points[-1]], [*padded[:-1], num_rows, padded[-1]]
+                    ).global_index
+                else:
+                    cache = L.Symbol(f"fq{len(caches)}_{rule_id}", dtype=L.DataType.SCALAR)
+                    caches[factor] = cache
+                    index = cache_index.global_index
+                sizes[cache.name] = sizes.get(cache.name, 0) + num_cached
+                stores.append((cache, L.Assign(cache[index], factor_exprs[factor])))
             contractions: list[L.LNode] = []
             for group in batch:
                 contractions += self._sum_factorised_contraction(
@@ -2032,7 +2076,7 @@ class IntegralGenerator:
             # Factors only blocks recovered by symmetry read are not cached
             read = referenced_symbol_names(contractions)
             kept = [(cache, assign) for cache, assign in stores if cache.name in read]
-            batch_caches = [cache for cache, _ in kept]
+            batch_caches = list({cache.name: cache for cache, _ in kept}.values())
             store = [assign for _, assign in kept]
             pruned = len(kept) < len(stores)
 
@@ -2071,7 +2115,7 @@ class IntegralGenerator:
             batch_code += [
                 L.ArrayDecl(
                     cache,
-                    sizes=math.prod(padded),
+                    sizes=sizes[cache.name],
                     values=np.zeros((1,)) if padded != iq.sizes else None,
                 )
                 for cache in batch_caches
@@ -2426,9 +2470,8 @@ class IntegralGenerator:
         # Rows equal to the transpose of an earlier row are not contracted:
         # that row's sums also update their blocks, with the test and trial
         # dofs exchanged. Stages only they read are not formed.
-        rows = self._row_symmetries(group, iq, factor_exprs)
-        contributions = {term.stage_keys[-1] for r in rows for term in r.row.contributions}
-        contracted = [term for term in group.terms if term.stage_keys[-1] in contributions]
+        rows = self._contraction_rows(group, iq, factor_exprs)
+        classes = self._row_classes.get(id(group), [])
         dim = iq.dim
         outer_indices, inner_index = B_indices[:-1], B_indices[-1]
         last = dim - 1
@@ -2464,329 +2507,405 @@ class IntegralGenerator:
         def total(values: list[L.LExpr]) -> L.LExpr:
             return values[0] if len(values) == 1 else L.Sum(values)
 
-        # level_code[s] runs inside the dof loops of directions <= s, and
-        # pre_code before those of direction 0. A stage array g_s holds a
-        # cache contracted over directions < s, on the points of directions
-        # >= s. Where some arguments' tables are constant in direction s,
-        # the stage leaves them out and holds, for every dof of the other
-        # arguments, a sum that the constant tables then scale. It is
-        # contracted once, before the dof loops of direction s, rather than
-        # again for each dof of the constant arguments.
-        level_code: list[list[L.LNode]] = [[] for _ in range(dim)]
-        pre_code: list[L.LNode] = []
-        declarations: list[L.LNode] = []
-        stages: dict[tuple, _Stage] = {}
-        for term in contracted:
-            stage = _Stage(caches[term.factor])
-            keys = term.stage_keys
-            for s in range(last):
-                if keys[s + 1] not in stages:
-                    stride = contraction_stage_size(s, self._sum_factorisation_sizes)
-                    constant = constant_arguments(term.tables, s)
-                    varying = [a for a in range(len(term.tables)) if a not in constant]
-                    dof_indices = [B_indices[a].local_index(s) for a in varying]
-                    num_dofs = [B_indices[a].sizes[s] for a in varying]
-                    # Where the stage holds each varying dof's sum, the current one
-                    start: L.LExpr | int = 0
-                    if constant:
-                        for index, n in zip(dof_indices, num_dofs):
-                            start = start * n + index
-                        start = start * stride
-                    array = L.Symbol(
-                        f"{caches[term.factor].name}_{group_id}_g{s + 1}_{len(stages)}",
-                        dtype=L.DataType.SCALAR,
-                    )
-                    declarations.append(
-                        L.ArrayDecl(
-                            array, sizes=math.prod(num_dofs) * stride if constant else stride
+        def nest(row_ids: list[int], cls: _RowClass | None) -> tuple[list[L.LNode], list[L.LNode]]:
+            """Contract some rows in one loop nest.
+
+            For a class of rows (see `_plan_row_classes`), contract its first
+            row's terms, reading each row's factors from stacked caches and
+            updating its blocks through tables of their offsets in A.
+            """
+            # Stages only rows recovered by symmetry read are not formed
+            contributions = {
+                term.stage_keys[-1] for k in row_ids for term in rows[k].row.contributions
+            }
+            contracted = [term for term in group.terms if term.stage_keys[-1] in contributions]
+            num_rows = 1 if cls is None else len(cls.rows)
+
+            def base(term: ContractionTerm) -> _Stage:
+                """Return the cache of a term's integrand factor on the whole rule."""
+                if cls is not None:
+                    return _Stage(self._stacked_caches[term.factor][0])
+                return _Stage(caches[term.factor])
+
+            def entry(k: int, t: int, transpose: bool) -> L.ArrayAccess:
+                """Return the entry of A that row k's t-th block, or transposed block, updates."""
+                indices = B_indices[::-1] if transpose else B_indices
+                targets = rows[k].transposed if transpose else rows[k].row.targets
+                if cls is None:
+                    return self._element_tensor_entry(targets[t], indices)
+                members = [
+                    (rows[m].transposed if transpose else rows[m].row.targets)[t] for m in cls.rows
+                ]
+                offsets = self._class_offsets(members, cls.counter)
+                return self._element_tensor_entry(targets[t], indices, offsets)
+
+            # level_code[s] runs inside the dof loops of directions <= s, and
+            # pre_code before those of direction 0. A stage array g_s holds a
+            # cache contracted over directions < s, on the points of directions
+            # >= s. Where some arguments' tables are constant in direction s,
+            # the stage leaves them out and holds, for every dof of the other
+            # arguments, a sum that the constant tables then scale. It is
+            # contracted once, before the dof loops of direction s, rather than
+            # again for each dof of the constant arguments.
+            level_code: list[list[L.LNode]] = [[] for _ in range(dim)]
+            pre_code: list[L.LNode] = []
+            declarations: list[L.LNode] = []
+            stages: dict[tuple, _Stage] = {}
+            for term in contracted:
+                stage = base(term)
+                keys = term.stage_keys
+                for s in range(last):
+                    if keys[s + 1] not in stages:
+                        stride = num_rows * contraction_stage_size(s, self._sum_factorisation_sizes)
+                        constant = constant_arguments(term.tables, s)
+                        varying = [a for a in range(len(term.tables)) if a not in constant]
+                        dof_indices = [B_indices[a].local_index(s) for a in varying]
+                        num_dofs = [B_indices[a].sizes[s] for a in varying]
+                        # Where the stage holds each varying dof's sum, the current one
+                        start: L.LExpr | int = 0
+                        if constant:
+                            for index, n in zip(dof_indices, num_dofs):
+                                start = start * n + index
+                            start = start * stride
+                        array = L.Symbol(
+                            f"{stage.array.name}_{group_id}_g{s + 1}_{len(stages)}",
+                            dtype=L.DataType.SCALAR,
                         )
-                    )
-                    m = L.Symbol(f"iqm{s}", dtype=L.DataType.INT)
-                    qs = iq.local_index(s)
-                    scale = self.new_temp_symbol("basis", dtype=L.DataType.REAL)
-                    basis = weighted(s, [term.tables[a] for a in varying], qs, dof_indices)
-                    # Accumulate independent entries along the contiguous
-                    # remaining points, preserving the quadrature order of
-                    # each entry. When they fill whole SIMD vectors and the
-                    # direction has a vector's worth of points, one plain
-                    # loop kept rolled vectorises whole; otherwise the
-                    # entries of each last-direction row are written out.
-                    rolled = self._whole_vectors(stride) and iq.sizes[s] >= self._simd_width
-                    width = 1 if rolled else self._sum_factorisation_sizes[-1]
-                    indices = [m * width + lane for lane in range(width)]
-                    code: list[L.LNode] = [
-                        L.Comment(
+                        declarations.append(
+                            L.ArrayDecl(
+                                array, sizes=math.prod(num_dofs) * stride if constant else stride
+                            )
+                        )
+                        m = L.Symbol(f"iqm{s}", dtype=L.DataType.INT)
+                        qs = iq.local_index(s)
+                        scale = self.new_temp_symbol("basis", dtype=L.DataType.REAL)
+                        basis = weighted(s, [term.tables[a] for a in varying], qs, dof_indices)
+                        # Accumulate independent entries along the contiguous
+                        # remaining points, preserving the quadrature order of
+                        # each entry. When they fill whole SIMD vectors and the
+                        # direction has a vector's worth of points, one plain
+                        # loop kept rolled vectorises whole; otherwise the
+                        # entries of each last-direction row are written out.
+                        # The rows of a class lie side by side in each last-direction
+                        # stretch: written out together, their entries pack into
+                        # whole vectors scaled by the same table value.
+                        rolled = (
+                            num_rows == 1
+                            and self._whole_vectors(stride)
+                            and iq.sizes[s] >= self._simd_width
+                        )
+                        width = 1 if rolled else num_rows * self._sum_factorisation_sizes[-1]
+                        indices = [m * width + lane for lane in range(width)]
+                        # The long written-out stages of a class of rows each
+                        # begin at a compiler barrier: their input is complete
+                        # there, and the barrier saves compile time. Outside
+                        # classes, kernels are short and timing shows barriers
+                        # slow them.
+                        description = (
                             f"{array.name}: sum {stage.array.name} over reference direction {s} "
                             "with its quadrature weights and argument basis products."
                         )
-                    ]
-                    first_point = iq.sizes[s] == 3
-                    if first_point:
-                        # Initialise a three-point reduction from its first
-                        # point, leaving a two-point loop and no zeroing pass.
-                        initial_basis = substitute(basis, qs, L.LiteralInt(0))
-                        code += [
-                            L.VariableDecl(scale, initial_basis),
-                            L.ForRange(
-                                m,
-                                0,
-                                stride // width,
-                                [
-                                    L.Assign(array[start + index], stage[index] * scale)
-                                    for index in indices
-                                ],
-                                keep_rolled=rolled,
-                            ),
+                        code: list[L.LNode] = [
+                            L.CompilerBarrier(description)
+                            if num_rows > 1
+                            else L.Comment(description)
                         ]
-                    else:
-                        code.append(
-                            L.ForRange(
-                                m,
-                                0,
-                                stride,
-                                [L.Assign(array[start + m], 0.0)],
-                                keep_rolled=rolled,
-                            )
-                        )
-                    scale_assignment = L.Assign if first_point else L.VariableDecl
-                    code.append(
-                        L.ForRange(
-                            qs,
-                            int(first_point),
-                            iq.sizes[s],
-                            [
-                                scale_assignment(scale, basis),
+                        first_point = iq.sizes[s] == 3
+                        if first_point:
+                            # Initialise a three-point reduction from its first
+                            # point, leaving a two-point loop and no zeroing pass.
+                            initial_basis = substitute(basis, qs, L.LiteralInt(0))
+                            code += [
+                                L.VariableDecl(scale, initial_basis),
                                 L.ForRange(
                                     m,
                                     0,
                                     stride // width,
                                     [
-                                        L.AssignAdd(
-                                            array[start + index],
-                                            stage[qs * stride + index] * scale,
-                                        )
+                                        L.Assign(array[start + index], stage[index] * scale)
                                         for index in indices
                                     ],
                                     keep_rolled=rolled,
                                 ),
+                            ]
+                        else:
+                            code.append(
+                                L.ForRange(
+                                    m,
+                                    0,
+                                    stride,
+                                    [L.Assign(array[start + m], 0.0)],
+                                    keep_rolled=rolled,
+                                )
+                            )
+                        scale_assignment = L.Assign if first_point else L.VariableDecl
+                        code.append(
+                            L.ForRange(
+                                qs,
+                                int(first_point),
+                                iq.sizes[s],
+                                [
+                                    scale_assignment(scale, basis),
+                                    L.ForRange(
+                                        m,
+                                        0,
+                                        stride // width,
+                                        [
+                                            L.AssignAdd(
+                                                array[start + index],
+                                                stage[qs * stride + index] * scale,
+                                            )
+                                            for index in indices
+                                        ],
+                                        keep_rolled=rolled,
+                                    ),
+                                ],
+                            )
+                        )
+                        if constant:
+                            code.insert(
+                                1,
+                                L.Comment(
+                                    "The tables of arguments "
+                                    + ", ".join(str(a) for a in constant)
+                                    + " are constant in this direction; they scale the sum "
+                                    "where it is read, so it is formed once for all their dofs."
+                                ),
+                            )
+                            for index, n in reversed(list(zip(dof_indices, num_dofs))):
+                                code[2:] = [L.ForRange(index, 0, n, code[2:])]
+                            (level_code[s - 1] if s > 0 else pre_code).extend(code)
+                            factors = [
+                                factor(
+                                    term.tables[a], s, L.LiteralInt(0), B_indices[a].local_index(s)
+                                )
+                                for a in constant
+                            ]
+                            stages[keys[s + 1]] = _Stage(array, start, L.float_product(factors))
+                        else:
+                            level_code[s].extend(code)
+                            stages[keys[s + 1]] = _Stage(array)
+                    stage = stages[keys[s + 1]]
+
+            def last_stage(term) -> _Stage:
+                """Return the cache of a term contracted over all but the last direction."""
+                stage = stages[term.stage_keys[last]] if last > 0 else base(term)
+                if cls is None:
+                    return stage
+                # A class's stages hold its rows before the last direction's points
+                return stage.shifted(cls.counter * self._sum_factorisation_sizes[-1])
+
+            # pre_rows runs inside the dof loops of directions < last, before
+            # the last direction's; row_code inside those of the other arguments
+            pre_rows: list[L.LNode] = []
+            row_code: list[L.LNode] = []
+
+            def stage_value(term, halved: set[int]) -> L.LExpr:
+                # Contributions with equal test and trial tables count half in S.
+                # Scaling the stage keeps the product independent of the last dof.
+                value = last_stage(term)[q]
+                return (
+                    L.float_product([L.LiteralFloat(0.5), value]) if id(term) in halved else value
+                )
+
+            for k in row_ids:
+                row, transposed, halved, symmetric = rows[k]
+                combined = []
+                for members in row.combined:
+                    tables = members[0].tables
+                    outer = [
+                        weighted(last, tables[:1], q, [outer_indices[0].local_index(last)]),
+                        *[
+                            factor(td, last, q, index.local_index(last))
+                            for td, index in zip(tables[1:-1], outer_indices[1:])
+                        ],
+                    ]
+                    # h[q, j] = sum over the group of stage[q] * table[q, j]
+                    h = self.new_temp_symbol("h")
+                    declarations.append(L.ArrayDecl(h, sizes=num_points * num_inner))
+                    value = total(
+                        [
+                            stage_value(member, halved) * factor(member.tables[-1], last, q, j)
+                            for member in members
+                        ]
+                    )
+                    pre_rows.append(
+                        L.Comment(
+                            f"{h.name}[q,j] combines terms sharing outer-argument tables: "
+                            "sum_t g_t[q] B_t[q,j] in the final direction."
+                        )
+                    )
+                    pre_rows.append(
+                        L.ForRange(
+                            q,
+                            0,
+                            num_points,
+                            [
+                                L.ForRange(
+                                    j,
+                                    0,
+                                    num_inner,
+                                    [L.Assign(h[q * num_inner + j], value)],
+                                    keep_rolled=self._whole_vectors(num_inner)
+                                    and num_points >= self._simd_width,
+                                )
                             ],
                         )
                     )
-                    if constant:
-                        code.insert(
-                            1,
-                            L.Comment(
-                                "The tables of arguments "
-                                + ", ".join(str(a) for a in constant)
-                                + " are constant in this direction; they scale the sum where it "
-                                "is read, so it is formed once for all their dofs."
-                            ),
-                        )
-                        for index, n in reversed(list(zip(dof_indices, num_dofs))):
-                            code[2:] = [L.ForRange(index, 0, n, code[2:])]
-                        (level_code[s - 1] if s > 0 else pre_code).extend(code)
-                        factors = [
-                            factor(term.tables[a], s, L.LiteralInt(0), B_indices[a].local_index(s))
-                            for a in constant
-                        ]
-                        stages[keys[s + 1]] = _Stage(array, start, L.float_product(factors))
-                    else:
-                        level_code[s].extend(code)
-                        stages[keys[s + 1]] = _Stage(array)
-                stage = stages[keys[s + 1]]
+                    combined.append((outer, h))
 
-        def last_stage(term) -> _Stage:
-            """Return the cache of a term contracted over all but the last direction."""
-            return stages[term.stage_keys[last]] if last > 0 else _Stage(caches[term.factor])
-
-        # pre_rows runs inside the dof loops of directions < last, before
-        # the last direction's; row_code inside those of the other arguments
-        pre_rows: list[L.LNode] = []
-        row_code: list[L.LNode] = []
-
-        def stage_value(term, halved: set[int]) -> L.LExpr:
-            # Contributions with equal test and trial tables count half in S.
-            # Scaling the stage keeps the product independent of the last dof.
-            value = last_stage(term)[q]
-            return L.float_product([L.LiteralFloat(0.5), value]) if id(term) in halved else value
-
-        for row, transposed, halved, symmetric in rows:
-            combined = []
-            for members in row.combined:
-                tables = members[0].tables
-                outer = [
-                    weighted(last, tables[:1], q, [outer_indices[0].local_index(last)]),
-                    *[
-                        factor(td, last, q, index.local_index(last))
-                        for td, index in zip(tables[1:-1], outer_indices[1:])
-                    ],
-                ]
-                # h[q, j] = sum over the group of stage[q] * table[q, j]
-                h = self.new_temp_symbol("h")
-                declarations.append(L.ArrayDecl(h, sizes=num_points * num_inner))
-                value = total(
-                    [
-                        stage_value(member, halved) * factor(member.tables[-1], last, q, j)
-                        for member in members
+                def update(dof):
+                    """Return one entry's contribution at the current quadrature point."""
+                    values = [
+                        L.float_product([*outer, h[q * num_inner + dof]]) for outer, h in combined
                     ]
-                )
-                pre_rows.append(
+                    indices = [index.local_index(last) for index in outer_indices] + [dof]
+                    values += [
+                        stage_value(term, halved) * weighted(last, term.tables, q, indices)
+                        for term in row.single
+                    ]
+                    return total(values)
+
+                acc = self.new_temp_symbol("acc")
+                declarations.append(L.ArrayDecl(acc, sizes=num_inner))
+                # Each dof has an independent accumulator. Exposing the fixed-size
+                # row lets the compiler pack the updates without reassociating sums.
+                row_body: list[L.LNode] = []
+                if num_points <= 3:
+                    # Expose short quadrature reductions so each row entry can
+                    # stay in a register under ordinary optimisation flags.
+                    for point in range(num_points):
+                        value = L.LiteralInt(point)
+                        for dof in range(num_inner):
+                            contribution = substitute(update(L.LiteralInt(dof)), q, value)
+                            assign = L.Assign if point == 0 else L.AssignAdd
+                            row_body.append(assign(acc[dof], contribution))
+                elif num_points > self._simd_width and self._whole_vectors(num_inner):
+                    # A row filling whole SIMD vectors accumulates as vectors in a
+                    # loop kept rolled. Written out per entry over a quadrature
+                    # loop too long to unroll, the compiler keeps scalar
+                    # accumulators in memory whose stores the vector update of A
+                    # then cannot forward.
+                    row_body += [
+                        L.ForRange(
+                            j,
+                            0,
+                            num_inner,
+                            [L.Assign(acc[j], L.LiteralFloat(0.0))],
+                            keep_rolled=True,
+                        ),
+                        L.ForRange(
+                            q,
+                            0,
+                            num_points,
+                            [
+                                L.ForRange(
+                                    j,
+                                    0,
+                                    num_inner,
+                                    [L.AssignAdd(acc[j], update(j))],
+                                    keep_rolled=True,
+                                )
+                            ],
+                        ),
+                    ]
+                else:
+                    row_body += [
+                        L.ForRange(j, 0, num_inner, [L.Assign(acc[j], L.LiteralFloat(0.0))]),
+                        L.ForRange(
+                            q,
+                            0,
+                            num_points,
+                            [
+                                L.AssignAdd(acc[dof], update(L.LiteralInt(dof)))
+                                for dof in range(num_inner)
+                            ],
+                        ),
+                    ]
+                store = [L.AssignAdd(entry(k, t, False), acc[j]) for t in range(len(row.targets))]
+                store += [L.AssignAdd(entry(k, t, True), acc[j]) for t in range(len(transposed))]
+                row_body.append(L.ForRange(j, 0, num_inner, store))
+                notes = []
+                if symmetric:
+                    notes.append(
+                        "By symmetry of the integrand, the row sums half of each block, "
+                        "and adds it and its transpose to the blocks."
+                    )
+                elif transposed:
+                    notes.append(
+                        "By symmetry of the integrand, the row also gives blocks equal "
+                        "to its transpose, with test and trial dofs exchanged."
+                    )
+                row_code += [
+                    L.Comment("--- Final-direction contraction and element tensor updates ---"),
                     L.Comment(
-                        f"{h.name}[q,j] combines terms sharing outer-argument tables: "
-                        "sum_t g_t[q] B_t[q,j] in the final direction."
-                    )
-                )
-                pre_rows.append(
-                    L.ForRange(
-                        q,
-                        0,
-                        num_points,
-                        [
-                            L.ForRange(
-                                j,
-                                0,
-                                num_inner,
-                                [L.Assign(h[q * num_inner + j], value)],
-                                keep_rolled=self._whole_vectors(num_inner)
-                                and num_points >= self._simd_width,
-                            )
-                        ],
-                    )
-                )
-                combined.append((outer, h))
-
-            def update(dof):
-                """Return one entry's contribution at the current quadrature point."""
-                values = [
-                    L.float_product([*outer, h[q * num_inner + dof]]) for outer, h in combined
+                        f"Contract the final reference direction {last} into {acc.name}; "
+                        "each entry sums contributions at its quadrature points."
+                    ),
+                    L.Comment(
+                        "Add the resulting dof row to A in flattened argument order; "
+                        "reuse the row for blocks with identical contributions."
+                    ),
+                    *(L.Comment(note) for note in notes),
+                    *row_body,
                 ]
-                indices = [index.local_index(last) for index in outer_indices] + [dof]
-                values += [
-                    stage_value(term, halved) * weighted(last, term.tables, q, indices)
-                    for term in row.single
-                ]
-                return total(values)
 
-            acc = self.new_temp_symbol("acc")
-            declarations.append(L.ArrayDecl(acc, sizes=num_inner))
-            # Each dof has an independent accumulator. Exposing the fixed-size
-            # row lets the compiler pack the updates without reassociating sums.
-            row_body: list[L.LNode] = []
+            body = pre_rows + dof_loops(last, row_code, outer_indices)
+            if cls is not None:
+                body = [L.ForRange(cls.counter, 0, num_rows, body)]
             if num_points <= 3:
-                # Expose short quadrature reductions so each row entry can
-                # stay in a register under ordinary optimisation flags.
-                for point in range(num_points):
-                    value = L.LiteralInt(point)
-                    for dof in range(num_inner):
-                        contribution = substitute(update(L.LiteralInt(dof)), q, value)
-                        assign = L.Assign if point == 0 else L.AssignAdd
-                        row_body.append(assign(acc[dof], contribution))
-            elif num_points > self._simd_width and self._whole_vectors(num_inner):
-                # A row filling whole SIMD vectors accumulates as vectors in a
-                # loop kept rolled. Written out per entry over a quadrature
-                # loop too long to unroll, the compiler keeps scalar
-                # accumulators in memory whose stores the vector update of A
-                # then cannot forward.
-                row_body += [
-                    L.ForRange(
-                        j, 0, num_inner, [L.Assign(acc[j], L.LiteralFloat(0.0))], keep_rolled=True
-                    ),
-                    L.ForRange(
-                        q,
-                        0,
-                        num_points,
-                        [
-                            L.ForRange(
-                                j, 0, num_inner, [L.AssignAdd(acc[j], update(j))], keep_rolled=True
-                            )
-                        ],
-                    ),
-                ]
-            else:
-                row_body += [
-                    L.ForRange(j, 0, num_inner, [L.Assign(acc[j], L.LiteralFloat(0.0))]),
-                    L.ForRange(
-                        q,
-                        0,
-                        num_points,
-                        [
-                            L.AssignAdd(acc[dof], update(L.LiteralInt(dof)))
-                            for dof in range(num_inner)
-                        ],
-                    ),
-                ]
-            store = [
-                L.AssignAdd(self._element_tensor_entry(target, B_indices), acc[j])
-                for target in row.targets
-            ]
-            store += [
-                L.AssignAdd(self._element_tensor_entry(target, B_indices[::-1]), acc[j])
-                for target in transposed
-            ]
-            row_body.append(L.ForRange(j, 0, num_inner, store))
-            notes = []
-            if symmetric:
-                notes.append(
-                    "By symmetry of the integrand, the row sums half of each block, "
-                    "and adds it and its transpose to the blocks."
-                )
-            elif transposed:
-                notes.append(
-                    "By symmetry of the integrand, the row also gives blocks equal "
-                    "to its transpose, with test and trial dofs exchanged."
-                )
-            row_code += [
-                L.Comment("--- Final-direction contraction and element tensor updates ---"),
-                L.Comment(
-                    f"Contract the final reference direction {last} into {acc.name}; "
-                    "each entry sums contributions at its quadrature points."
-                ),
-                L.Comment(
-                    "Add the resulting dof row to A in flattened argument order; "
-                    "reuse the row for blocks with identical contributions."
-                ),
-                *(L.Comment(note) for note in notes),
-                *row_body,
-            ]
-
-        body = pre_rows + dof_loops(last, row_code, outer_indices)
-        if num_points <= 3:
-            # Literal dof and point indices expose exact zeros and units in
-            # the small weighted tables. Remove those products here rather
-            # than relying on reassociation flags in the native compiler.
-            def fold(node):
-                if getattr(node, "dtype", None) == L.DataType.INT:
-                    return None
-                if isinstance(node, L.ArrayAccess) and node.array.name in plan.tables:
-                    try:
-                        indices = tuple(_evaluate_index(index, {}) for index in node.indices)
-                    except (KeyError, ValueError):
+                # Literal dof and point indices expose exact zeros and units in
+                # the small weighted tables. Remove those products here rather
+                # than relying on reassociation flags in the native compiler.
+                def fold(node):
+                    if getattr(node, "dtype", None) == L.DataType.INT:
                         return None
-                    value = float(plan.tables[node.array.name][indices])
-                    return L.LiteralFloat(value) if value in (-1.0, 0.0, 1.0) else None
-                if isinstance(node, (L.Mul, L.Product)):
-                    args = node.args if isinstance(node, L.Product) else [node.lhs, node.rhs]
-                    values = [_map_expressions(arg, fold) for arg in args]
-                    if any(L.is_zero_lexpr(value) for value in values):
-                        return L.LiteralFloat(0.0)
-                    if any(L.is_one_lexpr(value) for value in values):
-                        return L.float_product(values)
-                    return L.Product(values) if isinstance(node, L.Product) else L.Mul(*values)
-                if isinstance(node, (L.Add, L.Sum)):
-                    args = node.args if isinstance(node, L.Sum) else [node.lhs, node.rhs]
-                    values = [_map_expressions(arg, fold) for arg in args]
-                    values = [value for value in values if not L.is_zero_lexpr(value)]
-                    if not values:
-                        return L.LiteralFloat(0.0)
-                    if len(values) == 1:
-                        return values[0]
-                    return L.Sum(values) if isinstance(node, L.Sum) else L.Add(*values)
-                return None
+                    if isinstance(node, L.ArrayAccess) and node.array.name in plan.tables:
+                        try:
+                            indices = tuple(_evaluate_index(index, {}) for index in node.indices)
+                        except (KeyError, ValueError):
+                            return None
+                        value = float(plan.tables[node.array.name][indices])
+                        return L.LiteralFloat(value) if value in (-1.0, 0.0, 1.0) else None
+                    if isinstance(node, (L.Mul, L.Product)):
+                        args = node.args if isinstance(node, L.Product) else [node.lhs, node.rhs]
+                        values = [_map_expressions(arg, fold) for arg in args]
+                        if any(L.is_zero_lexpr(value) for value in values):
+                            return L.LiteralFloat(0.0)
+                        if any(L.is_one_lexpr(value) for value in values):
+                            return L.float_product(values)
+                        return L.Product(values) if isinstance(node, L.Product) else L.Mul(*values)
+                    if isinstance(node, (L.Add, L.Sum)):
+                        args = node.args if isinstance(node, L.Sum) else [node.lhs, node.rhs]
+                        values = [_map_expressions(arg, fold) for arg in args]
+                        values = [value for value in values if not L.is_zero_lexpr(value)]
+                        if not values:
+                            return L.LiteralFloat(0.0)
+                        if len(values) == 1:
+                            return values[0]
+                        return L.Sum(values) if isinstance(node, L.Sum) else L.Add(*values)
+                    return None
 
-            body = _map_expressions(body, fold)
-        for s in reversed(range(last)):
-            body = dof_loops(s, level_code[s] + body, B_indices)
-        body = pre_code + body
+                body = _map_expressions(body, fold)
+            for s in reversed(range(last)):
+                body = dof_loops(s, level_code[s] + body, B_indices)
+            body = pre_code + body
+            return declarations, body
+
+        in_classes = {k for cls in classes for k in cls.rows}
+        others = [k for k in range(len(rows)) if k not in in_classes]
+        declarations, body = nest(others, None) if others else ([], [])
+        for cls in classes:
+            class_declarations, class_body = nest(cls.rows[:1], cls)
+            declarations += class_declarations
+            body += [
+                L.Comment(
+                    f"--- {len(cls.rows)} rows with the same tables, side by side in their "
+                    f"caches and stages; {cls.counter.name} runs over them in the last "
+                    "direction ---"
+                ),
+                *class_body,
+            ]
         # A scope per group lets the next reuse the stack of its arrays
         return [
             L.Scope(
@@ -2801,6 +2920,126 @@ class IntegralGenerator:
                 ]
             )
         ]
+
+    def _plan_row_classes(
+        self,
+        batch: list[ContractionGroup],
+        iq: L.MultiIndex,
+        rule_id: str,
+        factor_exprs: dict[int, L.LExpr],
+    ) -> None:
+        """Find classes of rows to contract in one loop nest, and stack their caches.
+
+        Rows of a bilinear contraction with the same tables in the same
+        order, the same halved contributions and the same layout of blocks,
+        such as the blocks of each pair of components of a vector argument,
+        differ only in their integrand factors and the offsets of their
+        blocks in A. A class of them is contracted in one loop nest, so its
+        code is generated once. Each factor of the class is cached in an
+        array stacked over the rows, which lie side by side before the
+        points of the last direction. Each stage of the class then sums all
+        its rows in one stretch with the same table value, and only the
+        last direction loops over the rows. A factor any other term reads
+        keeps its row out of classes.
+
+        Classes are formed on hexahedra only: on quadrilaterals the stages
+        are too short for the longer stretches to pay, and timing shows the
+        kernels slow down.
+        """
+
+        def layout(term: ContractionTerm) -> tuple:
+            return tuple(
+                (
+                    len(term.blockmap[i]),
+                    md.tabledata.block_size,
+                    None
+                    if md.tabledata.tensor_permutation is None
+                    else md.tabledata.tensor_permutation.tobytes(),
+                )
+                for i, md in enumerate(term.blockdata.ma_data)
+            )
+
+        general = [
+            group
+            for group in batch
+            if iq.dim > 2
+            and len(group.terms[0].tables) == 2
+            and not unrolls_matrix_contraction(group, iq.sizes)
+        ]
+        # A factor read by more than one contracted row, or by a group
+        # without classes, keeps its rows out of classes
+        readers: collections.Counter = collections.Counter()
+        unclassed: set[int] = set()
+        for group in batch:
+            if any(group is g for g in general):
+                for r in self._contraction_rows(group, iq, factor_exprs):
+                    readers.update(t.factor for t in r.row.contributions)
+            else:
+                unclassed.update(t.factor for t in group.terms)
+        shared = unclassed | {factor for factor, count in readers.items() if count > 1}
+        for group in general:
+            rows = self._contraction_rows(group, iq, factor_exprs)
+            by_signature: dict[tuple, list[int]] = collections.defaultdict(list)
+            for k, (row, transposed, halved, symmetric) in enumerate(rows):
+                if any(t.factor in shared for t in row.contributions):
+                    continue
+                signature = (
+                    symmetric,
+                    tuple((_table_names(t), id(t) in halved) for t in row.single),
+                    tuple(
+                        tuple((_table_names(m), id(m) in halved) for m in ms) for ms in row.combined
+                    ),
+                    tuple(layout(t) for t in row.targets),
+                    tuple(layout(t) for t in transposed),
+                )
+                by_signature[signature].append(k)
+            classes = []
+            for members in by_signature.values():
+                if len(members) < 2:
+                    continue
+                counter = L.Symbol(
+                    f"sf_row{len(self._stacked_caches)}_{rule_id}", dtype=L.DataType.INT
+                )
+                terms = [rows[k].row.contributions for k in members]
+                for position in range(len(terms[0])):
+                    array = L.Symbol(
+                        f"fqs{len(self._stacked_caches)}_{rule_id}", dtype=L.DataType.SCALAR
+                    )
+                    for row_index, row_terms in enumerate(terms):
+                        self._stacked_caches[row_terms[position].factor] = (
+                            array,
+                            row_index,
+                            len(members),
+                        )
+                classes.append(_RowClass(members, counter))
+            self._row_classes[id(group)] = classes
+
+    def _contraction_rows(
+        self, group: ContractionGroup, iq: L.MultiIndex, factor_exprs: dict[int, L.LExpr]
+    ) -> list[_RowUpdate]:
+        """Return the rows a sum-factorised contraction sums (see `_row_symmetries`).
+
+        Contributions of a row are ordered by their tables, so rows with the
+        same tables list them in the same order.
+        """
+        key = id(group)
+        if key not in self._contraction_row_plans:
+
+            def last_key(members: list[ContractionTerm]) -> tuple:
+                return tuple(members[0].stage_keys[-1][-1][:-1])
+
+            self._contraction_row_plans[key] = [
+                r._replace(
+                    row=r.row._replace(
+                        single=sorted(r.row.single, key=_table_names),
+                        combined=sorted(
+                            (sorted(m, key=_table_names) for m in r.row.combined), key=last_key
+                        ),
+                    )
+                )
+                for r in self._row_symmetries(group, iq, factor_exprs)
+            ]
+        return self._contraction_row_plans[key]
 
     def _row_symmetries(
         self, group: ContractionGroup, iq: L.MultiIndex, factor_exprs: dict[int, L.LExpr]
@@ -2890,19 +3129,28 @@ class IntegralGenerator:
         return list(updates.values())
 
     def _element_tensor_indices(
-        self, blockmap: tuple, blockdata: BlockDataT, B_indices: list[L.MultiIndex]
+        self,
+        blockmap: tuple,
+        blockdata: BlockDataT,
+        B_indices: list[L.MultiIndex],
+        offsets: list[L.LExpr | int] | None = None,
     ) -> list[L.LExpr]:
-        """Return the indices into the element tensor of a block's argument dofs."""
+        """Return the indices into the element tensor of a block's argument dofs.
+
+        Each argument's offset is its table's, or the given expression.
+        """
         A_indices: list[L.LExpr] = []
         for i, index in enumerate(B_indices):
             tabledata = blockdata.ma_data[i].tabledata
-            offset = tabledata.offset
+            offset: L.LExpr | int = int(tabledata.offset or 0) if offsets is None else offsets[i]
             scale = 1 if len(blockmap[i]) == 1 else tabledata.block_size
             permutation = tabledata.tensor_permutation
             if all(isinstance(s, L.LiteralInt) for s in index.symbols):
                 dof = np.ravel_multi_index([s.value for s in index.symbols], index.sizes)
                 if permutation is not None:
                     dof = permutation[dof]
+                # Class offsets apply to loop indices only
+                assert isinstance(offset, int)
                 A_indices.append(L.LiteralInt(int(scale * dof + offset)))
                 continue
             dof_index: L.LExpr = index.global_index
@@ -2914,19 +3162,42 @@ class IntegralGenerator:
                 A_indices.append(scale * dof_index + offset)
         return A_indices
 
-    def _dof_map(self, permutation: npt.NDArray[np.int32]) -> L.Symbol:
-        """Return a table of the element dof of each tensor product index."""
-        key = permutation.tobytes()
+    def _class_offsets(
+        self, targets: list[ContractionTerm], index: L.Symbol
+    ) -> list[L.LExpr | int]:
+        """Return each argument's offset in A of the blocks of a class of rows.
+
+        The blocks are the targets of the rows, in order. An offset the
+        same for all is a literal; others are read from a table at the row.
+        """
+        offsets: list[L.LExpr | int] = []
+        for slot in range(len(targets[0].blockdata.ma_data)):
+            values = [int(t.blockdata.ma_data[slot].tabledata.offset or 0) for t in targets]
+            if len(set(values)) == 1:
+                offsets.append(values[0])
+            else:
+                table = self._dof_map(np.array(values, dtype=np.int32), "sf_offsets")
+                offsets.append(table[index])
+        return offsets
+
+    def _dof_map(self, permutation: npt.NDArray[np.int32], prefix: str = "tp_dofs") -> L.Symbol:
+        """Return a table of the element dof of each tensor product index, or other integers."""
+        key = prefix.encode() + permutation.tobytes()
         if key not in self._dof_maps:
-            symbol = L.Symbol(f"tp_dofs{len(self._dof_maps)}", dtype=L.DataType.INT)
+            symbol = L.Symbol(f"{prefix}{len(self._dof_maps)}", dtype=L.DataType.INT)
             self._dof_maps[key] = (symbol, permutation)
         return self._dof_maps[key][0]
 
     def _element_tensor_entry(
-        self, target: ContractionTerm, B_indices: list[L.MultiIndex]
+        self,
+        target: ContractionTerm,
+        B_indices: list[L.MultiIndex],
+        offsets: list[L.LExpr | int] | None = None,
     ) -> L.ArrayAccess:
         """Return the element tensor entry updated by a block at given argument dofs."""
-        indices = self._element_tensor_indices(target.blockmap, target.blockdata, B_indices)
+        indices = self._element_tensor_indices(
+            target.blockmap, target.blockdata, B_indices, offsets
+        )
         A = self.backend.symbols.element_tensor
         return L.ArrayAccess(A, L.MultiIndex(indices, self.ir.expression.tensor_shape))
 

@@ -231,6 +231,11 @@ class Formatter(FormatterInterface):
         return f"// {c.comment}\n"
 
     @__call__.register
+    def _(self, c: L.CompilerBarrier) -> str:
+        """Format a comment and a compiler barrier."""
+        return f"// {c.comment}\nFFCX_COMPILER_BARRIER;\n"
+
+    @__call__.register
     def _(self, arr: L.ArrayDecl) -> str:
         """Format an array declaration."""
         dtype = arr.symbol.dtype
