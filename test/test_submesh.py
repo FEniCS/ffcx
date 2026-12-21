@@ -405,7 +405,8 @@ def test_multiple_mesh_codim2_ridge_gradient_quadrature_permutation(compile_args
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([0.0, 0.0, 0.0, 2.0, 0.3, 0.1, 0.2, 3.0, 0.4, 0.5, 0.6, 4.0], dtype=xdtype)
     w = np.array([3.2, 4.0], dtype=dtype)
-    ridge_local_index = 0  # connects parent-local vertices 2, 3 (basix tetrahedron ridge 0)
+    # Ridge connecting parent-local vertices 2, 3
+    ridge_local_index = basix.topology(basix.CellType.tetrahedron)[1].index([2, 3])
 
     A_perm0 = _call_scalar_kernel(
         parent_integral,
@@ -475,8 +476,8 @@ def test_multiple_mesh_codim1_2d_facet_gradient_quadrature_permutation(compile_a
     # with orientation.
     coords = np.array([0.0, 0.0, 0.0, 2.0, 0.3, 0.1, 0.2, 3.0, 0.4, 0.5, 0.6, 4.0], dtype=xdtype)
     w = np.array([3.2, 4.0, 1.5], dtype=dtype)
-    facet_local_index = 0  # connects parent-local vertices 1, 2, 3 (basix tetrahedron facet 0)
     facet_vertices = [1, 2, 3]
+    facet_local_index = basix.topology(basix.CellType.tetrahedron)[2].index(facet_vertices)
 
     vertex_permutations = reference_vertex_permutations(basix.CellType.triangle)
     results = []
