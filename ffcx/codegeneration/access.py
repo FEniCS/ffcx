@@ -6,7 +6,6 @@
 """FFCx/UFCx specific variable access."""
 
 import logging
-import warnings
 
 import basix.ufl
 import numpy as np
@@ -53,7 +52,6 @@ class FFCXBackendAccess:
             ufl.constant.Constant: self.constant,
             ufl.geometry.Jacobian: self.jacobian,
             ufl.geometry.CellCoordinate: self.cell_coordinate,
-            ufl.geometry.FacetCoordinate: self.facet_coordinate,
             ufl.geometry.CellVertices: self.cell_vertices,
             ufl.geometry.FacetEdgeVectors: self.facet_edge_vectors,
             ufl.geometry.CellEdgeVectors: self.cell_edge_vectors,
@@ -182,42 +180,6 @@ class FFCXBackendAccess:
             # X should be computed from x or Xf symbolically instead of
             # getting here
             raise RuntimeError("Expecting reference cell coordinate to be symbolically rewritten.")
-
-    def facet_coordinate(self, mt, tabledata, num_points):
-        """Access a facet coordinate."""
-        if mt.global_derivatives:
-            raise RuntimeError("Not expecting derivatives of FacetCoordinate.")
-        if mt.local_derivatives:
-            raise RuntimeError("Not expecting derivatives of FacetCoordinate.")
-        if mt.averaged is not None:
-            raise RuntimeError("Not expecting average of FacetCoordinate.")
-        if mt.restriction:
-            raise RuntimeError("Not expecting restriction of FacetCoordinate.")
-
-        if self.integral_type in ("interior_facet", "exterior_facet"):
-            (tdim,) = mt.terminal.ufl_shape
-            if tdim == 0:
-                raise RuntimeError("Vertices have no facet coordinates.")
-            elif tdim == 1:
-                warnings.warn(
-                    "Vertex coordinate is always 0, should get rid of this in UFL "
-                    "geometry lowering."
-                )
-                return L.LiteralFloat(0.0)
-            Xf = self.points_table(num_points)
-            iq = self.symbols.quadrature_loop_index()
-            assert 0 <= mt.flat_component < (tdim - 1)
-            if num_points == 1:
-                index = mt.flat_component
-            elif tdim == 2:
-                index = iq
-            else:
-                index = iq * (tdim - 1) + mt.flat_component
-            return Xf[index]
-        else:
-            # Xf should be computed from X or x symbolically instead of
-            # getting here
-            raise RuntimeError("Expecting reference facet coordinate to be symbolically rewritten.")
 
     def jacobian(self, mt, tabledata, quadrature_rule):
         """Access a jacobian."""

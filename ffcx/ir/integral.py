@@ -731,7 +731,8 @@ def analyse_dependencies(
     varying_ttypes = ("varying", "quadrature", "uniform")
     varying_indices = []
     for i, v in F.nodes.items():
-        if v.get("mt") is None:
+        mt = v.get("mt")
+        if mt is None:
             continue
         tr = v.get("tr")
         if tr is not None:
@@ -744,10 +745,9 @@ def analyse_dependencies(
                     raise RuntimeError(f"Invalid ttype {ttype}.")
 
         elif not is_cellwise_constant(v["expression"]):
-            raise RuntimeError("Error " + str(tr))
-            # Keeping this check to be on the safe side,
-            # not sure which cases this will cover (if any)
-            # varying_indices.append(i)
+            raise RuntimeError(
+                f"No element table for varying terminal {type(mt.terminal).__name__}."
+            )
 
     # Set all parents of active varying nodes to 'varying'
     while varying_indices:
