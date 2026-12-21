@@ -24,7 +24,7 @@ Not supported:
 """
 
 import numbers
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from enum import Enum
 
 import numpy as np
@@ -1159,7 +1159,13 @@ def _power(op, base, exponent):
 
 # Lookup table for handler to call when the ufl_to_lnodes method (below) is
 # called, depending on the first argument type.
-_ufl_call_lookup = {
+_ufl_call_lookup: dict[
+    type[ufl.core.expr.Expr],
+    Callable[[ufl.core.expr.Expr], LExpr]
+    | Callable[[ufl.core.expr.Expr, LExpr], LExpr]
+    | Callable[[ufl.core.expr.Expr, LExpr, LExpr], LExpr]
+    | Callable[[ufl.core.expr.Expr, LExpr, LExpr, LExpr], LExpr],
+] = {
     ufl.constantvalue.IntValue: lambda x: LiteralInt(int(x)),
     ufl.constantvalue.FloatValue: lambda x: LiteralFloat(float(x)),
     ufl.constantvalue.ComplexValue: lambda x: LiteralFloat(x.value()),

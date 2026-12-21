@@ -223,7 +223,7 @@ class Formatter(FormatterInterface):
             body = body[:-2] + "}\n"
 
         body += "// ------------------------ \n"
-        return str(comments + declarations + body)
+        return comments + declarations + body
 
     @__call__.register
     def _(self, c: L.Comment) -> str:

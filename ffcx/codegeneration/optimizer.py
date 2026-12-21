@@ -3,6 +3,7 @@
 import math
 import typing
 from collections import Counter, defaultdict
+from collections.abc import Callable
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.ir.representationutils import QuadratureRule
@@ -739,7 +740,7 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     return output
 
 
-def map_expressions(node, fn):
+def map_expressions(node, fn: Callable[[L.LNode], L.LNode | None]):
     """Rebuild a statement or expression tree, replacing nodes with ``fn``.
 
     ``fn`` returns a replacement for a node or ``None`` to keep it and

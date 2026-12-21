@@ -96,10 +96,10 @@ no-any-return = true
 unbound-name = true
 implicit-reexport = true
 implicit-import = "error"
+unnecessary-type-conversion = "error"
 implicit-any-empty-container = true
 
 # These checks still need annotations in the compiler and IR.
-implicit-any-lambda = false
 implicit-any-type-argument = false
 missing-override-decorator = false
 

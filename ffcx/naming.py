@@ -74,9 +74,9 @@ def compute_signature(
     # Build combined signature
     signatures = [
         object_signature,
-        str(ffcx.__version__),
+        ffcx.__version__,
         # Generated code depends on Basix's tables and UFL's form processing
-        str(basix.__version__),
+        basix.__version__,
         str(ufl.__version__),
         ffcx.codegeneration.get_signature(),
         kind,

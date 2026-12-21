@@ -586,7 +586,7 @@ def _analyze_expression(
             from a processed form or expression, and whose interpolations have
             been classified with it.
     """
-    complex_mode = bool(np.issubdtype(scalar_type, np.complexfloating))
+    complex_mode = np.issubdtype(scalar_type, np.complexfloating)
     expression = _process_expression(expression, complex_mode, do_apply_function_pullbacks)
     processing = None
     if do_apply_function_pullbacks:
@@ -678,7 +678,7 @@ def _analyze_form(
         assert isinstance(_integral.ufl_domain().ufl_coordinate_element(), basix.ufl._ElementBase)
 
     # Check for complex mode
-    complex_mode = bool(np.issubdtype(scalar_type, np.complexfloating))
+    complex_mode = np.issubdtype(scalar_type, np.complexfloating)
 
     # Interpolations of an expression are left in the form for UFL to process,
     # so that it accounts for the coefficients they read, and replaced by proxy

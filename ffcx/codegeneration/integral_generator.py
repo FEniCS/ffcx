@@ -521,7 +521,7 @@ def _repeated_work(node, work: Callable[[Any], int], declarations: bool) -> int 
     if isinstance(node, L.ForRange):
         if not isinstance(node.begin, L.LiteralInt) or not isinstance(node.end, L.LiteralInt):
             return 0
-        return int(max(0, node.end.value - node.begin.value)) * work(node.body)
+        return max(0, node.end.value - node.begin.value) * work(node.body)
     return None
 
 
@@ -1659,7 +1659,7 @@ class IntegralGenerator:
         real_bytes = scalar_type.itemsize
         if np.issubdtype(scalar_type, np.complexfloating):
             real_bytes //= 2
-        return _LOCAL_TENSOR_ALIGNMENT_BYTES // int(real_bytes)
+        return _LOCAL_TENSOR_ALIGNMENT_BYTES // real_bytes
 
     def _block_layout(
         self, lhs: L.ArrayAccess, indices: list[L.Symbol]

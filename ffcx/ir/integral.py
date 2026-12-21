@@ -8,6 +8,7 @@
 import collections
 import logging
 import typing
+from collections.abc import Callable
 from enum import Enum
 
 import basix
@@ -429,7 +430,9 @@ def _compute_integral_ir(
     )
 
 
-def _strip_tensor_factors(F: ExpressionGraph, keep=lambda i, tr: False):
+def _strip_tensor_factors(
+    F: ExpressionGraph, keep: Callable[[int, UniqueTableReferenceT], bool] = lambda i, tr: False
+):
     """Drop the tensor factors of the tables of nodes that are accessed whole."""
     for i, v in F.nodes.items():
         tr = v.get("tr")
@@ -559,7 +562,7 @@ def _max_sum_factorisation_scalars(
             if key not in stages:
                 stages.add(key)
                 evaluation += size * itemsize
-    return max(limit - evaluation, 0) // int(scalar.itemsize)
+    return max(limit - evaluation, 0) // scalar.itemsize
 
 
 def _graph_name(name, integral_domain, quadrature_rule) -> str:
