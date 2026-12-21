@@ -81,9 +81,10 @@ preset = "strict"
 replace-imports-with-any = ["pygraphviz", "ufl", "ufl.*"]
 
 check-unannotated-defs = true
-enabled-ignores = ["pyrefly"]
+enabled-ignores = ["pyrefly", "type"]
 
 [tool.pyrefly.errors]
+unused-type-ignore = "error"
 unannotated-return = true
 no-any-return = true
 implicit-reexport = true
