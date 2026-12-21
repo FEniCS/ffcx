@@ -566,6 +566,7 @@ def build_optimized_tables(
         elif codim > 2:
             raise RuntimeError("Codimension > 2 isn't supported.")
 
+        t: TableValues
         # Only permute quadrature rules for interior facets integrals and for
         # the codim zero element in mixed-dimensional integrals. The latter is
         # needed because a cell may see its sub-entities as being oriented
