@@ -25,8 +25,8 @@ import numpy.typing as npt
 import ufl
 
 import ffcx
-import ffcx.codegeneration
 import ffcx.naming
+from ffcx.codegeneration import get_include_path
 from ffcx.codegeneration.C.file_template import libraries as _libraries
 
 logger = logging.getLogger("ffcx")
@@ -416,7 +416,7 @@ def _compile_objects(
     ffibuilder.set_source(
         module_name,
         code_body,
-        include_dirs=[ffcx.codegeneration.get_include_path()],
+        include_dirs=[get_include_path()],
         extra_compile_args=cffi_final_compile_args,
         libraries=libraries,
     )

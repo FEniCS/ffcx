@@ -95,7 +95,7 @@ no-any-return = true
 # unbound-name (possibly-undefined) is opt-in and was not enabled.
 unbound-name = true
 implicit-reexport = true
-implicit-import = true
+implicit-import = "error"
 implicit-any-empty-container = true
 
 # These checks still need annotations in the compiler and IR.
