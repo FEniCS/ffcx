@@ -87,6 +87,20 @@ implementation_pre = """
 #endif
 #endif
 
+// Mark a point that no memory access is moved across. GCC's value
+// numbering walks back from each load over earlier stores, which in long
+// sum-factorised kernels costs more compile time than the rest of the
+// optimisation; a barrier ends the walk. Each contraction stage reads
+// only arrays the stages before it have finished writing, so nothing
+// across the barrier is lost. Other compilers need no barrier.
+#ifndef FFCX_COMPILER_BARRIER
+#if defined(__GNUC__)
+#define FFCX_COMPILER_BARRIER __asm__ volatile("" ::: "memory")
+#else
+#define FFCX_COMPILER_BARRIER
+#endif
+#endif
+
 """
 
 

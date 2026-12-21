@@ -35,12 +35,14 @@ def cell_to_gdim(cell_type):
 def create_tensor_product_element(cell_type, degree, variant, shape=None):
     """Create tensor product element."""
     family = basix.ElementFamily.P
-    element = basix.create_tp_element(family, cell_type, degree, variant)
-    uflelement = basix.ufl.wrap_element(element)
-    if shape is None:
-        return uflelement
-    else:
-        return basix.ufl.blocked_element(uflelement, shape=shape)
+    return basix.ufl.element(
+        family,
+        cell_type,
+        degree,
+        variant,
+        shape=shape,
+        dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
+    )
 
 
 # Sum factorise whenever possible, however few the dofs, to test the contraction
@@ -429,6 +431,84 @@ def test_sum_factorisation_min_speedup(name, P, expected):
     form, _ = sum_factorisation_forms(basix.CellType.quadrilateral, P)[name]
     assert sum_factorised(form, "float64", sum_factorization="auto") == expected
     assert sum_factorised(form, "float64", sum_factorization="always")
+
+
+@pytest.mark.parametrize("cell_type", [basix.CellType.quadrilateral, basix.CellType.hexahedron])
+@pytest.mark.parametrize("entity_ordered", [False, True])
+@pytest.mark.parametrize("scales,transposed", [((2.0, 2.0), True), ((2.0, 3.0), False)])
+def test_sum_factorisation_transposed_rows(
+    cell_type, entity_ordered, scales, transposed, compile_args, tmp_path
+):
+    """A block equal to the transpose of another is updated from that block's sums.
+
+    The blocks coupling components 0 and 1 have exchanged tables. With equal
+    scales they are transposes of each other; with different scales they
+    are not, and each is contracted.
+    """
+    form, _ = sum_factorisation_forms(cell_type, 2, entity_ordered)["vector_laplace"]
+    uw, vw = form.arguments()[::-1]
+    a, b = scales
+    form = (
+        ufl.inner(ufl.grad(uw), ufl.grad(vw))
+        + a * uw[0].dx(1) * vw[1].dx(0)
+        + b * uw[1].dx(0) * vw[0].dx(1)
+    ) * ufl.dx
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("row also gives blocks equal to its transpose" in source) == transposed
+    args = (form, 0, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "name,cell_type,P,halved",
+    [
+        ("laplace", basix.CellType.hexahedron, 2, True),
+        ("laplace", basix.CellType.hexahedron, 3, True),
+        ("coefficient_mass", basix.CellType.hexahedron, 2, False),
+        # Halving saves one of four terms, too little for the transposed updates
+        ("laplace", basix.CellType.quadrilateral, 3, False),
+        ("laplace", basix.CellType.quadrilateral, 4, False),
+        # The row updates three blocks
+        ("vector_laplace", basix.CellType.hexahedron, 2, False),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_symmetric_rows(
+    name, cell_type, P, halved, entity_ordered, compile_args, tmp_path
+):
+    """A symmetric block sums half its terms and adds that and its transpose."""
+    form, num_coefficients = sum_factorisation_forms(cell_type, P, entity_ordered)[name]
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("the row sums half of each block" in source) == halved
+    args = (form, num_coefficients, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "cell_type,P,classes",
+    [
+        (basix.CellType.hexahedron, 1, True),
+        (basix.CellType.hexahedron, 2, True),
+        (basix.CellType.hexahedron, 3, True),
+        # Stages on quadrilaterals are too short to pay
+        (basix.CellType.quadrilateral, 2, False),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_row_classes(
+    cell_type, P, classes, entity_ordered, compile_args, tmp_path
+):
+    """Component blocks with the same tables share one loop nest over stacked factors."""
+    form, num_coefficients = sum_factorisation_forms(cell_type, P, entity_ordered)["elasticity"]
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("rows with the same tables" in source) == classes
+    # Their stages begin at compiler barriers
+    assert ("FFCX_COMPILER_BARRIER;" in source) == classes
+    args = (form, num_coefficients, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
 
 
 @pytest.mark.parametrize(

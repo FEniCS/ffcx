@@ -7,6 +7,7 @@
 
 import re
 
+import basix
 import basix.ufl
 import pytest
 import ufl
@@ -24,10 +25,12 @@ from ffcx.codegeneration.integral_generator import (
 )
 from ffcx.codegeneration.optimizer import (
     expr_key,
+    licm,
     prune_dead_scalars,
     reciprocal_cse_statements,
     scalar_declaration_names,
 )
+from ffcx.ir.representationutils import QuadratureRule
 
 
 def test_expression_keys_distinguish_math_functions():
@@ -161,6 +164,35 @@ def test_reciprocal_cse(dtype):
     # (possibly) wider type of r dictates the expression dtype
     assert r.symbol.dtype == dtype
     assert all(statement.value.dtype == dtype for statement in exprs_recip)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_licm_single_factor(axis):
+    # for i                      for i
+    #   for j              ==>     for j                  (k = i or j)
+    #     A[i, j] += T[k]            A[i, j] += T[k]
+    #
+    # The other factors, e.g. the constant table of a point element, are one
+    # and fold away. The update is then no product, with nothing to hoist.
+
+    i, j = (L.Symbol(name, L.DataType.INT) for name in ("i", "j"))
+    A = L.Symbol("A", L.DataType.SCALAR)
+    T = L.ArrayAccess(L.Symbol("T", L.DataType.REAL), [(i, j)[axis]])
+
+    rhs = L.float_product([L.LiteralFloat(1.0), T])
+    assert not isinstance(rhs, L.Product)
+
+    update = L.AssignAdd(L.ArrayAccess(A, [i, j]), rhs)
+    loop = L.ForRange(i, 0, 4, [L.ForRange(j, 0, 4, [update])])
+    section = L.Section("Tensor Computation", [loop], [], annotations=[L.Annotation.licm])
+    rule = QuadratureRule(*basix.make_quadrature(basix.CellType.point, 0))
+
+    # No temporaries in front of the loop nest, and the same update inside.
+    # Compare the update itself, as any two ForRange compare equal.
+    (outer,) = licm(section, rule).statements
+    (inner,) = outer.body.statements
+    (statement,) = inner.body.statements
+    assert statement.expr == update
 
 
 def test_library_calls_leave_the_evaluation_loop(compile_args, monkeypatch):

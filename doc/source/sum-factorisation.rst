@@ -23,6 +23,28 @@ work for a bilinear form of degree :math:`p` in dimension :math:`d` from
 :math:`O(p^{3d})` to :math:`O(p^{2d+1})` when the number of quadrature points
 per direction grows proportionally to :math:`p`.
 
+The contraction uses the symmetry of the integrand. A block of the element
+tensor equal to the transpose of another, such as the blocks coupling two
+components of the displacement in an elasticity operator, is not
+contracted: the other block's sums also update it. A block equal to its own
+transpose, such as a Laplacian on a hexahedron with a non-affine geometry,
+contracts one of each pair of terms with exchanged test and trial
+derivatives, and adds the result and its transpose to the element tensor,
+where that saves enough work to pay for the transposed updates.
+
+On hexahedra, blocks contracted with the same basis tables, such as the
+diagonal component blocks of an elasticity operator, are contracted
+together in one loop nest. Their integrand factors are stored side by side
+before the points of the last direction, so each contraction stage sums
+all the blocks in one contiguous stretch with the same table value. This
+gives longer vector loops and generates the code for those blocks once.
+Each stage of such a nest begins at a compiler barrier
+(``FFCX_COMPILER_BARRIER``, which GCC and Clang define as an empty
+assembly statement that clobbers memory). The stage's input is complete at
+the barrier, so the kernel is unchanged, but GCC's analysis of each load
+no longer searches the earlier stages, which otherwise dominates its
+compile time.
+
 Element and quadrature requirements
 -----------------------------------
 
@@ -37,21 +59,22 @@ Lagrange and discontinuous Lagrange elements created with
 freedom (DOFs) by mesh entity, so the generated kernel reorders the DOFs
 it reads into tensor-product order and maps its contributions back to the
 element's DOFs. FFCx preserves the supplied element's DOF ordering.
-Elements created with Basix's ``create_tp_element`` number their DOFs in
-tensor-product order, which avoids the reordering:
+Passing the ordering from Basix's ``tp_dof_ordering`` to
+``basix.ufl.element`` numbers the DOFs in tensor-product order, which avoids
+the reordering:
 
 .. code-block:: python
 
    import basix
    import basix.ufl
 
-   element = basix.ufl.wrap_element(
-       basix.create_tp_element(
-           basix.ElementFamily.P,
-           basix.CellType.hexahedron,
-           degree=4,
-           lagrange_variant=basix.LagrangeVariant.gll_warped,
-       )
+   family, cell_type, degree = basix.ElementFamily.P, basix.CellType.hexahedron, 4
+   element = basix.ufl.element(
+       family,
+       cell_type,
+       degree,
+       lagrange_variant=basix.LagrangeVariant.gll_warped,
+       dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
    )
 
 Use ``basix.CellType.quadrilateral`` for a quad mesh. Vector and tensor
