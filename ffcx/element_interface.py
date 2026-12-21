@@ -12,6 +12,9 @@ import basix.ufl
 import numpy as np
 import numpy.typing as npt
 from basix import CellType as _CellType
+from basix.finite_element import FiniteElement
+
+_Factors = list[FiniteElement[np.float32]] | list[FiniteElement[np.float64]]
 
 
 def basix_index(indices: tuple[int]) -> int:
@@ -37,7 +40,7 @@ def create_quadrature(
 
 def tensor_product_factorisation(
     element: basix.ufl._ElementBase,
-) -> tuple[list[basix.finite_element.FiniteElement], npt.NDArray[np.int32] | None] | None:
+) -> tuple[_Factors, npt.NDArray[np.int32] | None] | None:
     """Get the 1D factors of an element's basis and the dofs they give.
 
     The factors are the elements whose basis functions, multiplied
@@ -56,12 +59,14 @@ def tensor_product_factorisation(
     return None
 
 
-_ordered_factorisations: dict[basix.ufl._BasixElement, tuple | None] = {}
+_ordered_factorisations: dict[
+    basix.ufl._BasixElement, tuple[list[FiniteElement[np.float64]], npt.NDArray[np.int32]] | None
+] = {}
 
 
 def _ordered_tensor_product_factorisation(
     element: basix.ufl._BasixElement,
-) -> tuple[list[basix.finite_element.FiniteElement], npt.NDArray[np.int32]] | None:
+) -> tuple[list[FiniteElement[np.float64]], npt.NDArray[np.int32]] | None:
     """Factorise an element numbering its dofs by entity, such as Lagrange.
 
     The element with tensor product ordering of the same family and
@@ -77,7 +82,7 @@ def _ordered_tensor_product_factorisation(
         and e.value_size == 1
         and len(e.dof_ordering) == 0
     ):
-        factors: list[list[basix.finite_element.FiniteElement]]
+        factors: list[list[FiniteElement[np.float64]]]
         try:
             tp = basix.create_tp_element(
                 e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous

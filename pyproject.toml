@@ -23,6 +23,7 @@ dependencies = [
     "setuptools>=77.0.3",        # cffi with compilation support requires setuptools
     "fenics-basix>=0.13.0.dev0",
     "fenics-ufl>=2027.1.0.dev0",
+    "typing-extensions>=4.4; python_version < '3.12'",
 ]
 
 [project.urls]
@@ -99,18 +100,14 @@ implicit-import = "error"
 unnecessary-type-conversion = "error"
 implicit-any-empty-container = true
 
-# These checks still need annotations in the compiler and IR.
-implicit-any-type-argument = false
-missing-override-decorator = false
-
-# mypy turned check_untyped_defs and disallow_untyped_defs off for these
-# two packages. Goal would be to drop these long-term.
+# These packages still need annotations for untyped definitions and bare generics.
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/ir/**"
 check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false
+implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/**"
@@ -118,6 +115,7 @@ check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false
+implicit-any-type-argument = false
 
 [tool.ruff]
 line-length = 100

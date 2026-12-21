@@ -24,11 +24,17 @@ Not supported:
 """
 
 import numbers
+import sys
 from collections.abc import Callable, Sequence
 from enum import Enum
 
 import numpy as np
 import ufl
+
+if sys.version_info >= (3, 12):
+    from typing import override
+else:
+    from typing_extensions import override
 
 
 class PRECEDENCE:
@@ -297,6 +303,7 @@ class LiteralFloat(LExprTerminal):
         else:
             self.dtype = DataType.REAL
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, LiteralFloat) and self.value == other.value
@@ -321,6 +328,7 @@ class LiteralInt(LExprTerminal):
         self.value = value
         self.dtype = DataType.INT
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, LiteralInt) and self.value == other.value
@@ -346,6 +354,7 @@ class Symbol(LExprTerminal):
         self.name = name
         self.dtype = dtype
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, Symbol) and self.name == other.name
@@ -444,6 +453,7 @@ class PrefixUnaryOp(LExprOperator):
         """Initialise."""
         self.arg = as_lexpr(arg)
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, type(self)) and self.arg == other.arg
@@ -459,6 +469,7 @@ class BinOp(LExprOperator):
         self.lhs = as_lexpr(lhs)
         self.rhs = as_lexpr(rhs)
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, type(self)) and self.lhs == other.lhs and self.rhs == other.rhs
@@ -514,6 +525,7 @@ class NaryOp(LExprOperator):
         for arg in self.args:
             self.dtype = merge_dtypes([self.dtype, arg.dtype])
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return (
@@ -659,6 +671,7 @@ class MathFunction(LExprOperator):
         self.args = [as_lexpr(arg) for arg in args]
         self.dtype = self.args[0].dtype
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return (
@@ -748,6 +761,7 @@ class ArrayAccess(LExprOperator):
             ):
                 raise ValueError("Index value >= array dimension.")
 
+    @override
     def __getitem__(self, indices):
         """Handle nested expr[i][j]."""
         if isinstance(indices, list):
@@ -756,6 +770,7 @@ class ArrayAccess(LExprOperator):
             indices = (indices,)
         return ArrayAccess(self.array, self.indices + indices)
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return (
@@ -785,6 +800,7 @@ class Conditional(LExprOperator):
         self.false = as_lexpr(false)
         self.dtype = merge_dtypes([self.true.dtype, self.false.dtype])
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return (
@@ -818,6 +834,7 @@ class Statement(LNode):
         """Initialise."""
         self.expr = as_lexpr(expr)
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, type(self)) and self.expr == other.expr
@@ -875,6 +892,7 @@ class Declaration(Statement):
         """Initialise."""
         self.symbol = symbol
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, type(self)) and self.symbol == other.symbol
@@ -916,6 +934,7 @@ class Section(LNode):
             if decl.symbol not in self.output:
                 self.output.append(decl.symbol)
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         attributes = ("name", "input", "output", "annotations", "statements")
@@ -931,6 +950,7 @@ class StatementList(LNode):
         """Initialise."""
         self.statements = [as_statement(st) for st in statements]
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, type(self)) and self.statements == other.statements
@@ -959,6 +979,7 @@ class Comment(Statement):
         assert isinstance(comment, str)
         self.comment = comment
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return isinstance(other, type(self)) and self.comment == other.comment
@@ -993,6 +1014,7 @@ class VariableDecl(Declaration):
             value = as_lexpr(value)
         self.value = value
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         return (
@@ -1039,6 +1061,7 @@ class ArrayDecl(Declaration):
         self.const = const
         self.dtype = symbol.dtype
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         attributes = ("dtype", "symbol", "sizes", "values")
@@ -1104,6 +1127,7 @@ class ForRange(Statement):
         """Convert to a tuple."""
         return (self.index, self.begin, self.end, self.body)
 
+    @override
     def __eq__(self, other):
         """Check equality."""
         attributes = ("index", "begin", "end", "body")
