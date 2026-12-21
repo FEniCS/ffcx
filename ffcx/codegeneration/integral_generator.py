@@ -69,10 +69,17 @@ class _Stage:
         self.array, self.offset, self.scale = array, offset, scale
 
     def __getitem__(self, index: L.LExpr | int) -> L.LExpr:
-        if not (isinstance(self.offset, int) and self.offset == 0):
-            index = self.offset + index
-        value = self.array[index]
+        value = self.array[self._add(index)]
         return value if self.scale is None else L.Mul(self.scale, value)
+
+    def shifted(self, delta: L.LExpr) -> "_Stage":
+        """Return the stage read from further along its array."""
+        return _Stage(self.array, self._add(delta), self.scale)
+
+    def _add(self, index: L.LExpr | int) -> L.LExpr | int:
+        if isinstance(self.offset, int) and self.offset == 0:
+            return index
+        return self.offset + index
 
 
 class _RowUpdate(typing.NamedTuple):
@@ -82,6 +89,11 @@ class _RowUpdate(typing.NamedTuple):
     transposed: list[ContractionTerm]  # A term of each block updated with the row's transpose
     halved: set[int]  # Ids of the contributions counted half
     symmetric: bool  # The row sums half its value, and adds it and its transpose
+
+
+def _table_names(term: ContractionTerm) -> tuple[str, ...]:
+    """Return the names of a contraction term's argument tables."""
+    return tuple(td.name for td in term.tables)
 
 
 class _RowClass(typing.NamedTuple):
@@ -2046,10 +2058,10 @@ class IntegralGenerator:
                 if factor in self._stacked_caches:
                     cache, row, num_rows = self._stacked_caches[factor]
                     # The rows lie side by side before the points of the last direction
-                    earlier = L.MultiIndex(
-                        [iq.local_index(d) for d in range(iq.dim - 1)], padded[:-1]
+                    points = [iq.local_index(d) for d in range(iq.dim)]
+                    index = L.MultiIndex(
+                        [*points[:-1], row, points[-1]], [*padded[:-1], num_rows, padded[-1]]
                     ).global_index
-                    index = (earlier * num_rows + row) * padded[-1] + iq.local_index(iq.dim - 1)
                 else:
                     cache = L.Symbol(f"fq{len(caches)}_{rule_id}", dtype=L.DataType.SCALAR)
                     caches[factor] = cache
@@ -2553,7 +2565,7 @@ class IntegralGenerator:
                                 start = start * n + index
                             start = start * stride
                         array = L.Symbol(
-                            f"{base(term).array.name}_{group_id}_g{s + 1}_{len(stages)}",
+                            f"{stage.array.name}_{group_id}_g{s + 1}_{len(stages)}",
                             dtype=L.DataType.SCALAR,
                         )
                         declarations.append(
@@ -2678,13 +2690,7 @@ class IntegralGenerator:
                 if cls is None:
                     return stage
                 # A class's stages hold its rows before the last direction's points
-                row = cls.counter * self._sum_factorisation_sizes[-1]
-                offset = (
-                    row
-                    if isinstance(stage.offset, int) and stage.offset == 0
-                    else stage.offset + row
-                )
-                return _Stage(stage.array, offset, stage.scale)
+                return stage.shifted(cls.counter * self._sum_factorisation_sizes[-1])
 
             # pre_rows runs inside the dof loops of directions < last, before
             # the last direction's; row_code inside those of the other arguments
@@ -2891,10 +2897,9 @@ class IntegralGenerator:
             declarations += class_declarations
             body += [
                 L.Comment(
-                    f"--- Blocks of {len(cls.rows)} rows with the same tables: their integrand "
-                    "factors and stages hold the rows before the points of the last direction, "
-                    f"which is contracted for each row {cls.counter.name}, with the blocks' "
-                    "offsets in A tabulated ---"
+                    f"--- {len(cls.rows)} rows with the same tables, side by side in their "
+                    f"caches and stages; {cls.counter.name} runs over them in the last "
+                    "direction ---"
                 ),
                 *class_body,
             ]
@@ -2939,9 +2944,6 @@ class IntegralGenerator:
         kernels slow down.
         """
 
-        def names(term: ContractionTerm) -> tuple[str, ...]:
-            return tuple(td.name for td in term.tables)
-
         def layout(term: ContractionTerm) -> tuple:
             return tuple(
                 (
@@ -2961,23 +2963,29 @@ class IntegralGenerator:
             and len(group.terms[0].tables) == 2
             and not unrolls_matrix_contraction(group, iq.sizes)
         ]
+        # A factor read by more than one contracted row, or by a group
+        # without classes, keeps its rows out of classes
         readers: collections.Counter = collections.Counter()
+        unclassed: set[int] = set()
         for group in batch:
             if any(group is g for g in general):
                 for r in self._contraction_rows(group, iq, factor_exprs):
                     readers.update(t.factor for t in r.row.contributions)
             else:
-                readers.update(t.factor for t in group.terms for _ in range(2))
+                unclassed.update(t.factor for t in group.terms)
+        shared = unclassed | {factor for factor, count in readers.items() if count > 1}
         for group in general:
             rows = self._contraction_rows(group, iq, factor_exprs)
             by_signature: dict[tuple, list[int]] = collections.defaultdict(list)
             for k, (row, transposed, halved, symmetric) in enumerate(rows):
-                if any(readers[t.factor] != 1 for t in row.contributions):
+                if any(t.factor in shared for t in row.contributions):
                     continue
                 signature = (
                     symmetric,
-                    tuple((names(t), id(t) in halved) for t in row.single),
-                    tuple(tuple((names(m), id(m) in halved) for m in ms) for ms in row.combined),
+                    tuple((_table_names(t), id(t) in halved) for t in row.single),
+                    tuple(
+                        tuple((_table_names(m), id(m) in halved) for m in ms) for ms in row.combined
+                    ),
                     tuple(layout(t) for t in row.targets),
                     tuple(layout(t) for t in transposed),
                 )
@@ -3014,18 +3022,15 @@ class IntegralGenerator:
         key = id(group)
         if key not in self._contraction_row_plans:
 
-            def names(term: ContractionTerm) -> tuple[str, ...]:
-                return tuple(td.name for td in term.tables)
-
             def last_key(members: list[ContractionTerm]) -> tuple:
                 return tuple(members[0].stage_keys[-1][-1][:-1])
 
             self._contraction_row_plans[key] = [
                 r._replace(
                     row=r.row._replace(
-                        single=sorted(r.row.single, key=names),
+                        single=sorted(r.row.single, key=_table_names),
                         combined=sorted(
-                            (sorted(m, key=names) for m in r.row.combined), key=last_key
+                            (sorted(m, key=_table_names) for m in r.row.combined), key=last_key
                         ),
                     )
                 )
@@ -3140,10 +3145,9 @@ class IntegralGenerator:
                 dof = np.ravel_multi_index([s.value for s in index.symbols], index.sizes)
                 if permutation is not None:
                     dof = permutation[dof]
-                if isinstance(offset, int):
-                    A_indices.append(L.LiteralInt(int(scale * dof + offset)))
-                else:
-                    A_indices.append(L.LiteralInt(int(scale * dof)) + offset)
+                # Class offsets apply to loop indices only
+                assert isinstance(offset, int)
+                A_indices.append(L.LiteralInt(int(scale * dof + offset)))
                 continue
             dof_index: L.LExpr = index.global_index
             if permutation is not None:
