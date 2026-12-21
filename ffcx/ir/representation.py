@@ -254,12 +254,17 @@ def _group_integrands_by_quadrature_rule(
             rules[cell_type] = (points, weights, None)
         else:
             degree = md["quadrature_degree"]
+            # Coefficients count too: a macro element among them needs a macro rule
+            coefficient_elements = tuple(
+                c.ufl_function_space().ufl_element()
+                for c in ufl.algorithms.extract_coefficients(integral.integrand())
+            )
             points, weights, tensor_factors = create_quadrature_points_and_weights(
                 integral_type,
                 ufl_cell,
                 degree,
                 scheme,
-                argument_elements,
+                argument_elements + coefficient_elements,
                 use_sum_factorization,
             )
             rules = {

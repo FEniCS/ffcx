@@ -3408,3 +3408,96 @@ def test_rules_do_not_share_values_at_their_points(
         [forms[0] + forms[1], *forms], backend, compile_args, tmp_path
     )
     np.testing.assert_allclose(combined, sum(separate), rtol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float32",
+        "float64",
+        pytest.param(
+            "complex64",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+def test_macro_element_quadrature(dtype, compile_args):
+    """Integrals of a P1-iso-P2 function use a macro rule that is exact for it.
+
+    The gradient of a degree 1 iso function is constant on each sub-triangle.
+    Both the rule for its default degree 0 and the rule for a form whose only
+    iso function is a coefficient must integrate it exactly.
+    """
+    iso = basix.ufl.element("iso", "triangle", 1)
+    p1 = basix.ufl.element("Lagrange", "triangle", 1)
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V_iso, V_p1 = ufl.FunctionSpace(domain, iso), ufl.FunctionSpace(domain, p1)
+    u, v, f = ufl.TrialFunction(V_iso), ufl.TestFunction(V_iso), ufl.Coefficient(V_iso)
+    q = ufl.TestFunction(V_p1)
+    forms = [
+        ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx,
+        ufl.inner(ufl.grad(f), ufl.grad(q)) * ufl.dx,
+        ufl.inner(ufl.grad(f), ufl.grad(f)) * ufl.dx,
+        ufl.inner(ufl.grad(f), ufl.grad(f)) * ufl.dx(degree=14),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=xdtype)
+    f_values = np.random.default_rng(0).random(iso.dim).astype(dtype)
+    no_coefficients = np.zeros(0, dtype=dtype)
+    constants = np.zeros(0, dtype=dtype)
+    ctype, xctype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+
+    def tabulate(form, shape, w):
+        A = np.zeros(shape, dtype=dtype)
+        getattr(form.form_integrals[0], f"tabulate_tensor_{dtype}")(
+            module.ffi.cast(f"{ctype} *", A.ctypes.data),
+            module.ffi.cast(f"{ctype} *", w.ctypes.data),
+            module.ffi.cast(f"{ctype} *", constants.ctypes.data),
+            module.ffi.cast(f"{xctype} *", coords.ctypes.data),
+            module.ffi.NULL,
+            module.ffi.NULL,
+            module.ffi.NULL,
+        )
+        return A
+
+    # Exact values: the gradients are constant on each sub-triangle of the
+    # edge-midpoint split, so take them at its centroid. A corner sub-triangle
+    # has a vertex and the midpoints of the two edges through it as vertices.
+    cell = basix.CellType.triangle
+    vertices = basix.cell.geometry(cell)
+    edges = basix.cell.topology(cell)[1]
+    midpoints = np.array([vertices[e].mean(axis=0) for e in edges])
+    centroids = [
+        (vertices[v] + sum(m for m, e in zip(midpoints, edges, strict=True) if v in e)) / 3
+        for v in range(len(vertices))
+    ]
+    centroids = np.array([*centroids, midpoints.mean(axis=0)])
+    iso_gradients = iso.tabulate(1, centroids)[1:3]  # (2, sub-triangle, dof)
+    p1_gradients = p1.tabulate(1, centroids)[1:3]
+    area = basix.cell.volume(cell) / 4
+    stiffness = area * np.einsum("dki,dkj->ij", iso_gradients, iso_gradients)
+    mixed_stiffness = area * np.einsum("dki,dkj->ij", p1_gradients, iso_gradients)
+
+    tol = 50 * np.finfo(xdtype).eps
+    A = tabulate(compiled[0], (iso.dim, iso.dim), no_coefficients)
+    np.testing.assert_allclose(A, stiffness, atol=tol)
+    b = tabulate(compiled[1], (p1.dim,), f_values)
+    np.testing.assert_allclose(b, mixed_stiffness @ f_values, atol=tol)
+    for form in compiled[2:]:
+        J = tabulate(form, (1,), f_values)
+        np.testing.assert_allclose(J, f_values @ stiffness @ f_values, rtol=tol)
