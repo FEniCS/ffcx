@@ -250,7 +250,7 @@ def get_ffcx_table_values(
     for entity in range(num_entities):
         res[:, entity, :, :] = component_tables[entity]
 
-    return {"array": res, "offset": offset, "stride": stride}
+    return {"array": res, "offset": int(offset), "stride": int(stride)}
 
 
 def generate_psi_table_name(

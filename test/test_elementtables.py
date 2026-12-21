@@ -44,3 +44,17 @@ def test_averaged_element_table(cell_name, average, entity_type):
     expected = [vertex_x[vertices].mean() for vertices in basix.topology(cell_type)[entity_dim]]
     coefficients = element.basix_element.points[:, 0]
     np.testing.assert_allclose(table[0, :, 0, :] @ coefficients, expected, atol=1e-12)
+
+
+def test_mixed_element_table_offset():
+    """Mixed element tables use Python integers for component offsets."""
+    cell = ufl.Cell("triangle")
+    rt = basix.ufl.element("RT", "triangle", 1)
+    p = basix.ufl.element("DP", "triangle", 0)
+    element = basix.ufl.mixed_element([rt, p])
+
+    table = get_ffcx_table_values(
+        np.array([[1 / 3, 1 / 3]]), cell, "cell", element, None, "cell", (0, 0), 2, 0
+    )
+    assert isinstance(table["offset"], int)
+    assert table["offset"] == rt.dim
