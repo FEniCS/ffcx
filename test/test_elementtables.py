@@ -3,6 +3,8 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Tests for element tables."""
 
+from unittest import mock
+
 import basix
 import basix.ufl
 import numpy as np
@@ -65,19 +67,11 @@ def test_mixed_element_table_offset():
 
 def test_table_tolerance_options(monkeypatch):
     """Every table comparison uses the table_rtol and table_atol options."""
-    tolerances = []
-
-    def record(function):
-        def wrapped(*args, **kwargs):
-            tolerances.append((function.__name__, kwargs.get("rtol"), kwargs.get("atol")))
-            return function(*args, **kwargs)
-
-        return wrapped
-
-    for name in ("analyse_table_type", "is_permuted_table", "equal_tables"):
-        monkeypatch.setattr(
-            ffcx.ir.elementtables, name, record(getattr(ffcx.ir.elementtables, name))
-        )
+    names = ("analyse_table_type", "is_permuted_table", "equal_tables")
+    spies = {}
+    for name in names:
+        spies[name] = mock.Mock(wraps=getattr(ffcx.ir.elementtables, name))
+        monkeypatch.setattr(ffcx.ir.elementtables, name, spies[name])
 
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "quadrilateral", 1, shape=(2,)))
     V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "quadrilateral", 2))
@@ -90,9 +84,7 @@ def test_table_tolerance_options(monkeypatch):
     )
     compile_ufl_objects([form], options=options)
 
-    assert {name for name, _, _ in tolerances} == {
-        "analyse_table_type",
-        "is_permuted_table",
-        "equal_tables",
-    }
-    assert all((rtol, atol) == (1e-3, 1e-4) for _, rtol, atol in tolerances)
+    for name in names:
+        assert spies[name].call_args_list, name
+        for call in spies[name].call_args_list:
+            assert (call.kwargs["rtol"], call.kwargs["atol"]) == (1e-3, 1e-4), name

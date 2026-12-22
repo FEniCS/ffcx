@@ -28,10 +28,6 @@ from ffcx.ir.representationutils import (
 
 logger = logging.getLogger("ffcx")
 
-# Defaults of the table_rtol and table_atol options
-default_rtol = 1e-6
-default_atol = 1e-9
-
 table_types = typing.Literal[
     "piecewise",
     "fixed",
@@ -112,9 +108,7 @@ class UniqueTableReferenceT(typing.NamedTuple):
         return self.ttype in uniform_ttypes
 
 
-def equal_tables(
-    a: npt.ArrayLike, b: npt.ArrayLike, rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def equal_tables(a: npt.ArrayLike, b: npt.ArrayLike, *, rtol: float, atol: float) -> bool:
     """Check if two tables are equal."""
     a = np.asarray(a)
     b = np.asarray(b)
@@ -129,8 +123,9 @@ _Scalar = typing.TypeVar("_Scalar", bound=np.generic)
 
 def clamp_table_small_numbers(
     table: npt.NDArray[_Scalar],
-    rtol: float = default_rtol,
-    atol: float = default_atol,
+    *,
+    rtol: float,
+    atol: float,
     numbers: Iterable[float] = (-1.0, 0.0, 1.0),
 ) -> npt.NDArray[_Scalar]:
     """Clamp almost 0,1,-1 values to integers. Returns new table."""
@@ -482,8 +477,9 @@ def build_optimized_tables(
     existing_tables: dict[str, npt.NDArray[np.float64]],
     use_sum_factorization: bool,
     is_mixed_dim: bool,
-    rtol: float = default_rtol,
-    atol: float = default_atol,
+    *,
+    rtol: float,
+    atol: float,
 ) -> dict[str | ModifiedTerminal, UniqueTableReferenceT]:
     """Build the element tables needed for a list of modified terminals.
 
@@ -496,8 +492,10 @@ def build_optimized_tables(
         existing_tables: Register of tables that already exist and reused.
         use_sum_factorization: Use sum factorization for tensor product elements.
         is_mixed_dim: Mixed dimensionality of the domain.
-        rtol: Relative tolerance for clamping tables to -1,0 or 1
-        atol: Absolute tolerance for clamping tables to -1,0 or 1
+        rtol: Relative tolerance for comparing table values, and for
+            clamping them to -1, 0 or 1.
+        atol: Absolute tolerance for comparing table values, and for
+            clamping them to -1, 0 or 1.
 
     Returns:
         Dictionary mapping each modified terminal to the a unique table reference.
@@ -891,25 +889,19 @@ def build_optimized_tables(
     return mt_tables
 
 
-def is_zeros_table(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def is_zeros_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
     """Check if table values are all zero."""
     return bool(
         np.prod(table.shape) == 0 or np.allclose(table, np.zeros(table.shape), rtol=rtol, atol=atol)
     )
 
 
-def is_ones_table(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def is_ones_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
     """Check if table values are all one."""
     return np.allclose(table, np.ones(table.shape), rtol=rtol, atol=atol)
 
 
-def is_quadrature_table(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def is_quadrature_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
     """Check if table is a quadrature table."""
     _, num_entities, num_points, num_dofs = table.shape
     Id = np.eye(num_points)
@@ -918,9 +910,7 @@ def is_quadrature_table(
     )
 
 
-def is_permuted_table(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def is_permuted_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
     """Check if table is permuted."""
     return not all(
         np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
@@ -928,9 +918,7 @@ def is_permuted_table(
     )
 
 
-def is_piecewise_table(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def is_piecewise_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
     """Check if table is piecewise."""
     return all(
         np.allclose(table[0, :, 0, :], table[0, :, i, :], rtol=rtol, atol=atol)
@@ -938,9 +926,7 @@ def is_piecewise_table(
     )
 
 
-def is_uniform_table(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool:
+def is_uniform_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
     """Check if table is uniform."""
     return all(
         np.allclose(table[0, 0, :, :], table[0, i, :, :], rtol=rtol, atol=atol)
@@ -948,9 +934,7 @@ def is_uniform_table(
     )
 
 
-def analyse_table_type(
-    table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> table_types:
+def analyse_table_type(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> table_types:
     """Analyse table type."""
     if is_zeros_table(table, rtol=rtol, atol=atol):
         # Table is empty or all values are 0.0
