@@ -865,6 +865,7 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         """
         super().__init__()
         self._processing = processing
+        self._conjugator = _RuntimeTableConjugator()
 
     @singledispatchmethod
     def process(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
@@ -891,6 +892,54 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         # reference elements, by the same pull back.
         return typing.cast(
             ufl.core.expr.Expr, o._ufl_expr_reconstruct_(ufl.classes.ReferenceValue(argument))
+        )
+
+    @process.register(ufl.classes.Conj)
+    def _(self, o: ufl.classes.Conj) -> ufl.core.expr.Expr:
+        """Handle a complex conjugate.
+
+        FFCx takes the table of an argument to be real, and conjugates only the
+        coefficients multiplying it. A table built for each cell holds the
+        coefficients of its expression, so that expression is conjugated
+        instead: interpolation commutes with conjugation.
+        """
+        o = typing.cast(ufl.classes.Conj, self.reuse_if_untouched(o))
+        (operand,) = o.ufl_operands
+        conjugated = self._conjugator(operand)
+        if conjugated is operand:
+            return o
+        return ufl.classes.Conj(typing.cast(ufl.core.expr.Expr, conjugated))
+
+    @process.register(ufl.core.expr.Expr)
+    def _(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Handle anything else."""
+        return self.reuse_if_untouched(o)
+
+
+class _RuntimeTableConjugator(DAGTraverser):
+    """Conjugate the expressions of the tables built for each cell in an expression.
+
+    The expressions of interpolations nested in them are left: they are
+    evaluated in the sub-kernels of those tables.
+    """
+
+    @singledispatchmethod
+    def process(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Conjugate the tables built for each cell in an expression.
+
+        Args:
+            o: The expression.
+        """
+        return typing.cast(ufl.core.expr.Expr, super().process(o))
+
+    @process.register(ufl.Interpolate)
+    def _(self, o: ufl.Interpolate) -> ufl.core.expr.Expr:
+        """Handle an interpolation."""
+        if not interpolation_arguments(o) or not interpolation_has_runtime_table(o):
+            return o
+        return typing.cast(
+            ufl.core.expr.Expr,
+            o._ufl_expr_reconstruct_(ufl.classes.Conj(interpolated_expression(o))),
         )
 
     @process.register(ufl.core.expr.Expr)

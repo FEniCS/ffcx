@@ -705,6 +705,86 @@ def test_interpolate_derivative_runtime_table(compile_args, dtype, ngrads, block
     np.testing.assert_allclose(A, interpolated.T @ A_ref, atol=tol, rtol=100 * tol)
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
+    """A table built for each cell is conjugated with the coefficients it holds.
+
+    With ``u = sum_j w_j phi_j``, the forms ``a = inner(I(f du), I(f v))`` and
+    ``L = inner(g, I(f v))``, whose tables are built for each cell, must give
+    ``conj(w) . A w = inner(I(f u), I(f u))`` and ``conj(w) . b = inner(g, I(f u))``,
+    in which ``I(f u)`` is a proxy coefficient. Likewise for ``inner(g, I(f I(f v)))``,
+    whose inner table is built in the sub-kernel of the outer one.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    F = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=shape))
+    T = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1, shape=shape))
+    # Created in the order of the coefficients of the compiled forms
+    f, u = ufl.Coefficient(F), ufl.Coefficient(V)
+    du, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    x = ufl.SpatialCoordinate(domain)
+    g = 1 + x[0] if shape == () else ufl.as_vector([1 + x[0], 2 - x[1]])
+
+    def interpolate(w):
+        return ufl.Interpolate(f * w, T)
+
+    forms = [
+        ufl.inner(interpolate(du), interpolate(v)) * ufl.dx,
+        ufl.inner(g, interpolate(v)) * ufl.dx,
+        ufl.inner(interpolate(u), interpolate(u)) * ufl.dx,
+        ufl.inner(g, interpolate(u)) * ufl.dx,
+        ufl.inner(g, interpolate(interpolate(v))) * ufl.dx,
+        ufl.inner(g, interpolate(interpolate(u))) * ufl.dx,
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
+    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+    ffi = module.ffi
+
+    def tabulate(form, size, coefficients):
+        A = np.zeros(size, dtype=dtype)
+        getattr(_integral(module, form), f"tabulate_tensor_{dtype}")(
+            ffi.cast(f"{c_type} *", A.ctypes.data),
+            ffi.cast(f"{c_type} *", coefficients.ctypes.data),
+            ffi.NULL,
+            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        return A
+
+    rng = np.random.default_rng(0)
+
+    def values(n):
+        """Random values, complex in complex mode."""
+        real = rng.uniform(0.5, 1.5, n)
+        if np.issubdtype(dtype, np.complexfloating):
+            return (real + 1j * rng.uniform(-1, 1, n)).astype(dtype)
+        return real.astype(dtype)
+
+    n = V.ufl_element().dim
+    w_f, w = values(F.ufl_element().dim), values(n)
+    A = tabulate(compiled[0], n * n, w_f).reshape(n, n)
+    b = tabulate(compiled[1], n, w_f)
+    w_fu = np.concatenate([w_f, w])
+    quadratic, linear = tabulate(compiled[2], 1, w_fu)[0], tabulate(compiled[3], 1, w_fu)[0]
+    b_nested = tabulate(compiled[4], n, w_f)
+    nested = tabulate(compiled[5], 1, w_fu)[0]
+
+    tol = 100 * np.finfo(dtype).eps
+    assert min(abs(quadratic), abs(linear), abs(nested)) > 0.1
+    np.testing.assert_allclose(np.conj(w) @ A @ w, quadratic, rtol=tol)
+    np.testing.assert_allclose(np.conj(w) @ b, linear, rtol=tol)
+    np.testing.assert_allclose(np.conj(w) @ b_nested, nested, rtol=tol)
+
+
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 @pytest.mark.parametrize("flat_component", [0, 1, 2])
 def test_interpolate_derivative_mixed_shapes(compile_args, dtype, flat_component):
