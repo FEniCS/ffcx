@@ -6,7 +6,6 @@
 
 import math
 import re
-import sys
 
 import basix.ufl
 import numpy as np
@@ -599,9 +598,6 @@ def test_sum_factorised_contraction_entity_ordered(name, P, cell_type, compiled_
     assert contracted == (name != "non_tensor_product_argument")
 
 
-@pytest.mark.xfail(
-    sys.platform.startswith("win32"), raises=NotImplementedError, reason="missing _Complex"
-)
 @pytest.mark.parametrize("name", COMPLEX_FORMS)
 @pytest.mark.parametrize("cell_type,P", cell_degrees([1, 2]))
 def test_sum_factorised_contraction_complex(name, cell_type, P, compiled_forms):
@@ -613,14 +609,7 @@ def test_sum_factorised_contraction_complex(name, cell_type, P, compiled_forms):
     "dtype",
     [
         "float32",
-        pytest.param(
-            "complex64",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex64",
     ],
 )
 @pytest.mark.parametrize(

@@ -4,7 +4,6 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-import sys
 
 import basix.ufl
 import cffi
@@ -14,7 +13,6 @@ import ufl
 
 import ffcx.codegeneration.jit
 import ffcx.codegeneration.utils as utils
-from ffcx.codegeneration.numba.utils import ufcx_kernel_signature
 
 
 def generate_kernel(forms, scalar_type, options):
@@ -43,29 +41,13 @@ def generate_kernel(forms, scalar_type, options):
     [
         "float32",
         "float64",
-        pytest.param(
-            "complex64",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex64",
+        "complex128",
     ],
 )
 def test_numba_kernel_signature(dtype):
-    try:
-        import numba
-    except ImportError:
-        pytest.skip("Numba not installed")
+    numba = pytest.importorskip("numba")
+    from ffcx.codegeneration.numba.utils import ufcx_kernel_signature
 
     # Create a simple form
     mesh = ufl.Mesh(basix.ufl.element("P", "triangle", 2, shape=(2,)))

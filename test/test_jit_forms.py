@@ -7,9 +7,7 @@
 import ctypes
 import importlib.util
 import math
-import os
 import re
-import sys
 import typing
 
 import basix.ufl
@@ -32,7 +30,7 @@ from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
             "float64",
             np.array([[1.0, -0.5, -0.5], [-0.5, 0.5, 0.0], [-0.5, 0.0, 0.5]], dtype=np.float64),
         ),
-        pytest.param(
+        (
             "complex128",
             np.array(
                 [
@@ -41,11 +39,6 @@ from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
                     [-0.5 + 0j, 0.0 + 0j, 0.5 + 0j],
                 ],
                 dtype=np.complex128,
-            ),
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
             ),
         ),
     ],
@@ -133,7 +126,7 @@ def test_laplace_bilinear_form_2d(dtype, expected_result, compile_args):
                 dtype=np.float64,
             ),
         ),
-        pytest.param(
+        (
             np.complex128,
             np.array(
                 [
@@ -143,13 +136,8 @@ def test_laplace_bilinear_form_2d(dtype, expected_result, compile_args):
                 ],
                 dtype=np.complex128,
             ),
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
         ),
-        pytest.param(
+        (
             np.complex64,
             np.array(
                 [
@@ -158,11 +146,6 @@ def test_laplace_bilinear_form_2d(dtype, expected_result, compile_args):
                     [1.0 / 24.0, 1.0 / 24.0, 1.0 / 12.0],
                 ],
                 dtype=np.complex64,
-            ),
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
             ),
         ),
     ],
@@ -188,15 +171,10 @@ def test_mass_bilinear_form_2d(dtype, expected_result, compile_args):
             np.array([[1.0, -0.5, -0.5], [-0.5, 0.5, 0.0], [-0.5, 0.0, 0.5]], dtype=np.float64)
             - (1.0 / 24.0) * np.array([[2, 1, 1], [1, 2, 1], [1, 1, 2]], dtype=np.float64),
         ),
-        pytest.param(
+        (
             "complex128",
             np.array([[1.0, -0.5, -0.5], [-0.5, 0.5, 0.0], [-0.5, 0.0, 0.5]], dtype=np.complex128)
             - (1.0j / 24.0) * np.array([[2, 1, 1], [1, 2, 1], [1, 1, 2]], dtype=np.complex128),
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
         ),
     ],
 )
@@ -263,7 +241,7 @@ def test_helmholtz_form_2d(dtype, expected_result, compile_args):
                 dtype=np.float64,
             ),
         ),
-        pytest.param(
+        (
             "complex128",
             np.array(
                 [
@@ -273,11 +251,6 @@ def test_helmholtz_form_2d(dtype, expected_result, compile_args):
                     [-1 / 6 + 0j, 0.0 + 0j, 0.0 + 0j, 1 / 6 + 0j],
                 ],
                 dtype=np.complex128,
-            ),
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
             ),
         ),
     ],
@@ -407,14 +380,7 @@ def test_subdomains(compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_interior_facet_integral(dtype, compile_args):
@@ -472,14 +438,7 @@ def test_interior_facet_integral(dtype, compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_conditional(dtype, compile_args):
@@ -876,9 +835,6 @@ def test_prism(compile_args):
     assert np.isclose(sum(b), 0.5)
 
 
-@pytest.mark.xfail(
-    sys.platform.startswith("win32"), raises=NotImplementedError, reason="missing _Complex"
-)
 def test_complex_operations(compile_args):
     dtype = "complex128"
     cell = "triangle"
@@ -1571,18 +1527,8 @@ def test_ds_prism(compile_args, dtype):
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("element_type", ["Lagrange", "Discontinuous Lagrange"])
@@ -1657,14 +1603,7 @@ def test_vertex_integral(compile_args, geometry, rank, dtype, element_type):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_vertex_mesh(compile_args, dtype):
@@ -1990,14 +1929,7 @@ def test_ridge_integral(compile_args, dtype, permutation):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_diagonal_form(dtype, compile_args):
@@ -2065,14 +1997,7 @@ def test_diagonal_form(dtype, compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_diagonal_mixed_form(dtype, compile_args):
@@ -2146,14 +2071,7 @@ def test_diagonal_mixed_form(dtype, compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_diagonal_mixed_block(dtype, compile_args, shape):
@@ -2222,14 +2140,7 @@ def test_diagonal_mixed_block(dtype, compile_args, shape):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_multiple_integrands_same_quadrature(compile_args, dtype):
@@ -2306,42 +2217,10 @@ def test_multiple_integrands_same_quadrature(compile_args, dtype):
     [
         ("float64", ufl.real),
         ("float32", ufl.real),
-        pytest.param(
-            "complex128",
-            ufl.real,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            "complex128",
-            ufl.imag,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            "complex64",
-            ufl.real,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            "complex64",
-            ufl.imag,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        ("complex128", ufl.real),
+        ("complex128", ufl.imag),
+        ("complex64", ufl.real),
+        ("complex64", ufl.imag),
     ],
 )
 def test_ufl_complex_extraction(
@@ -2393,14 +2272,7 @@ def test_ufl_complex_extraction(
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_mixed_constants(compile_args, dtype):
@@ -2450,14 +2322,7 @@ def test_mixed_constants(compile_args, dtype):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 @pytest.mark.parametrize("gdim", [1, 2, 3])
@@ -2569,8 +2434,6 @@ def test_blocked_contraction(dtype, cell, symmetric, varying, degree, compile_ar
     and a cellwise factor contracts preintegrated reference tensors. Large
     symmetric point-varying blocks are contracted on and above the diagonal.
     """
-    if sys.platform.startswith("win32") and "complex" in dtype:
-        pytest.skip("C99 complex kernels are unavailable on Windows")
     dim = 2 if cell == "triangle" else 3
     coordinate_element = basix.ufl.element("Lagrange", cell, 1, shape=(dim,))
     domain = ufl.Mesh(coordinate_element)
@@ -2695,14 +2558,7 @@ def test_elasticity_tangent_and_residual(degree, compile_args):
 
 _REAL_AND_COMPLEX = [
     "float64",
-    pytest.param(
-        "complex128",
-        marks=pytest.mark.xfail(
-            sys.platform.startswith("win32"),
-            raises=NotImplementedError,
-            reason="missing _Complex",
-        ),
-    ),
+    "complex128",
 ]
 
 
@@ -2981,8 +2837,6 @@ def test_nonaffine_cell_operators(dtype, cell, family, coefficient_degree, compi
 @pytest.mark.parametrize("rectangular", [False, True])
 def test_preintegrated_gradient_tensor(dtype, cell, blocked, rectangular, compile_args):
     """Check merged gradient contractions, rectangular spaces and component maps."""
-    if sys.platform.startswith("win32") and "complex" in dtype:
-        pytest.skip("C99 complex kernels are unavailable on Windows")
     dim = 2 if cell == "triangle" else 3
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
     trial_scalar = basix.ufl.element("Lagrange", cell, 2)

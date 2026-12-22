@@ -17,11 +17,12 @@ import ufl
 
 import ffcx.main
 import ffcx.options
-from ffcx.codegeneration.numba.utils import ufcx_kernel_signature
 from ffcx.codegeneration.utils import dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
 
 numba = pytest.importorskip("numba")
+
+from ffcx.codegeneration.numba.utils import ufcx_kernel_signature  # noqa: E402
 
 
 def wrap_kernel(scalar_type, real_type):

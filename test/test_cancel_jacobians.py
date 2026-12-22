@@ -1,5 +1,3 @@
-import sys
-
 import basix.ufl
 import numpy as np
 import pytest
@@ -124,22 +122,8 @@ def test_cancel_jacobians(dtype, compile_args, degree, cell_type, gdim):
 @pytest.mark.parametrize(
     "dtype",
     [
-        pytest.param(
-            "complex64",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex64",
+        "complex128",
     ],
 )
 def test_cancel_jacobians_complex(dtype, compile_args):
@@ -160,14 +144,7 @@ def test_cancel_jacobians_complex(dtype, compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_cancel_both_jacobian_product_orders(dtype, compile_args):
