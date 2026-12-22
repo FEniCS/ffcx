@@ -299,24 +299,9 @@ def _interpolate(
     declarations.append(L.ArrayDecl(M, values=matrix, const=True))
 
     k = L.Symbol("ak", dtype=L.DataType.INT)
-    if point_offset == 0 and component_offset == 0 and stride == value_size * block_size:
-        # The values of the element are contiguous, [point][component][block component]
-        if block_size == 1:
-            dof, entry = dofs[offset + j], values[k]
-        else:
-            dof, entry = dofs[offset + j * block_size + b], values[k * block_size + b]
-        body: list[L.LNode] = [
-            L.Assign(dof, 0.0),
-            L.ForRange(k, 0, matrix.shape[1], [L.AssignAdd(dof, M[j][k] * entry)]),
-        ]
-        if block_size > 1:
-            body = [L.ForRange(b, 0, block_size, body)]
-        return [L.ForRange(j, 0, num_dofs, body)]
-
-    # A sub-element of a mixed element, whose values are a block of the values of
-    # the mixed element, see the docstring
+    k = L.Symbol("ak", dtype=L.DataType.INT)
     if value_size == 1:
-        term: L.LNode = L.AssignAdd(dof, M[j][k] * value(k, b if block_size > 1 else None))
+        term: L.LNode = L.AssignAdd(dof, M[j][k] * value(k, block_component))
     else:
         # Basix only blocks scalar elements
         assert block_size == 1
