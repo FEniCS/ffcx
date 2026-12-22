@@ -5,7 +5,10 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Algorithms for value numbering within computational graphs."""
 
+from __future__ import annotations
+
 import logging
+from typing import TYPE_CHECKING
 
 import ufl
 from ufl.pullback import SymmetricPullback
@@ -15,6 +18,9 @@ from ffcx.ir.analysis.indexing import (
     map_indexed_arg_components,
 )
 from ffcx.ir.analysis.modified_terminals import analyse_modified_terminal
+
+if TYPE_CHECKING:
+    from ffcx.ir.analysis.graph import ExpressionGraph
 
 logger = logging.getLogger("ffcx")
 
@@ -27,7 +33,7 @@ class ValueNumberer:
     of their operands.
     """
 
-    def __init__(self, G) -> None:
+    def __init__(self, G: ExpressionGraph) -> None:
         """Initialise."""
         self.symbol_count: int = 0
         self.G = G
@@ -61,7 +67,7 @@ class ValueNumberer:
         self.symbol_count += 1
         return begin
 
-    def get_node_symbols(self, expr) -> list[int]:
+    def get_node_symbols(self, expr: ufl.core.expr.Expr) -> list[int]:
         """Get node symbols."""
         idx: int = [i for i, v in self.G.nodes.items() if v["expression"] == expr][0]
         return self.V_symbols[idx]
@@ -90,12 +96,12 @@ class ValueNumberer:
 
         return self.V_symbols
 
-    def expr(self, v) -> list[int]:
+    def expr(self, v: ufl.core.expr.Expr) -> list[int]:
         """Create new symbols for expressions that represent new values."""
         n = ufl.product(v.ufl_shape + v.ufl_index_dimensions)
         return self.new_symbols(n)
 
-    def form_argument(self, v) -> list[int]:
+    def form_argument(self, v: ufl.classes.Argument | ufl.classes.Coefficient) -> list[int]:
         """Create new symbols for expressions that represent new values."""
         e = v.ufl_function_space().ufl_element()
 
@@ -122,7 +128,7 @@ class ValueNumberer:
     # Handle modified terminals with second derivative symmetries!
     # terminals are implemented separately, or maybe they don't need to be?
 
-    def _modified_terminal(self, v) -> list[int]:
+    def _modified_terminal(self, v: ufl.core.expr.Expr) -> list[int]:
         """Handle modified terminal.
 
         Modifiers:
@@ -192,7 +198,7 @@ class ValueNumberer:
             raise RuntimeError("Internal error in value numbering.")
         return symbols
 
-    def indexed(self, Aii) -> list[int]:
+    def indexed(self, Aii: ufl.classes.Indexed) -> list[int]:
         """Return indexed value.
 
         This is implemented as a fall-through operation.
@@ -208,7 +214,7 @@ class ValueNumberer:
         symbols = [A_symbols[k] for k in d]
         return symbols
 
-    def component_tensor(self, A) -> list[int]:
+    def component_tensor(self, A: ufl.classes.ComponentTensor) -> list[int]:
         """Component tensor."""
         # Reuse symbols of arg Aii for A
         Aii = A.ufl_operands[0]
@@ -221,13 +227,13 @@ class ValueNumberer:
         symbols = [Aii_symbols[k] for k in d]
         return symbols
 
-    def list_tensor(self, v) -> list[int]:
+    def list_tensor(self, v: ufl.classes.ListTensor) -> list[int]:
         """List tensor."""
         symbols = []
         for row in v.ufl_operands:
             symbols.extend(self.get_node_symbols(row))
         return symbols
 
-    def variable(self, v) -> list[int]:
+    def variable(self, v: ufl.classes.Variable) -> list[int]:
         """Direct reuse of all symbols."""
         return self.get_node_symbols(v.ufl_operands[0])

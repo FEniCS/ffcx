@@ -6,10 +6,11 @@
 """Algorithms for factorizing argument dependent monomials."""
 
 import logging
+from collections.abc import Sequence
 from functools import singledispatch
 
 from ufl import as_ufl, conditional
-from ufl.classes import Conditional, Conj, Division, Product, Sum, Zero
+from ufl.classes import Conditional, Conj, Division, Expr, Product, Sum, Zero
 
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.analysis.modified_terminals import (
@@ -22,7 +23,7 @@ from ffcx.ir.analysis.modified_terminals import (
 logger = logging.getLogger("ffcx")
 
 
-def build_argument_indices(S) -> list[int]:
+def build_argument_indices(S: ExpressionGraph) -> list[int]:
     """Build ordered list of indices to modified arguments."""
     arg_indices = []
     for i, v in S.nodes.items():
@@ -43,7 +44,7 @@ def build_argument_indices(S) -> list[int]:
     return ordered_arg_indices
 
 
-def graph_insert(F: ExpressionGraph, expr) -> int:
+def graph_insert(F: ExpressionGraph, expr: Expr) -> int:
     """Add new expression expr to factorisation graph or return existing index."""
     fi = F.e2i.get(expr)
     if fi is None:
@@ -60,7 +61,12 @@ noargs: _ArgumentFactors = {}
 
 
 @singledispatch
-def handler(v, fac, sf, F) -> _ArgumentFactors:
+def handler(
+    v: Expr,
+    fac: Sequence[_ArgumentFactors],
+    sf: Sequence[Expr | None],
+    F: ExpressionGraph,
+) -> _ArgumentFactors:
     """Handler."""
     # Error checking
     if any(fac):
@@ -73,7 +79,12 @@ def handler(v, fac, sf, F) -> _ArgumentFactors:
 
 
 @handler.register(Sum)
-def handle_sum(v, fac, sf, F) -> _ArgumentFactors:
+def handle_sum(
+    v: Sum,
+    fac: Sequence[_ArgumentFactors],
+    sf: Sequence[Expr | None],
+    F: ExpressionGraph,
+) -> _ArgumentFactors:
     """Handle a sum."""
     if len(fac) != 2:
         raise RuntimeError("Assuming binary sum here. This can be fixed if needed.")
@@ -93,6 +104,7 @@ def handle_sum(v, fac, sf, F) -> _ArgumentFactors:
             fi0 = fac0.get(argkey)
             fi1 = fac1.get(argkey)
             if fi0 is None:
+                assert fi1 is not None
                 fisum = fi1
             elif fi1 is None:
                 fisum = fi0
@@ -109,7 +121,12 @@ def handle_sum(v, fac, sf, F) -> _ArgumentFactors:
 
 
 @handler.register(Product)
-def handle_product(v, fac, sf, F) -> _ArgumentFactors:
+def handle_product(
+    v: Product,
+    fac: Sequence[_ArgumentFactors],
+    sf: Sequence[Expr | None],
+    F: ExpressionGraph,
+) -> _ArgumentFactors:
     """Handle a product."""
     if len(fac) != 2:
         raise RuntimeError("Assuming binary product here. This can be fixed if needed.")
@@ -149,13 +166,18 @@ def handle_product(v, fac, sf, F) -> _ArgumentFactors:
 
 
 @handler.register(Conj)
-def handle_conj(v, fac, sf, F) -> _ArgumentFactors:
+def handle_conj(
+    v: Conj,
+    fac: Sequence[_ArgumentFactors],
+    sf: Sequence[Expr | None],
+    F: ExpressionGraph,
+) -> _ArgumentFactors:
     """Handle a conjugation."""
-    fac = fac[0]
-    if fac:
+    operand_factors = fac[0]
+    if operand_factors:
         factors = {}
-        for k in fac:
-            f0 = F.nodes[fac[k]]["expression"]
+        for k in operand_factors:
+            f0 = F.nodes[operand_factors[k]]["expression"]
             factors[k] = graph_insert(F, Conj(f0))
     else:
         raise RuntimeError("No arguments")
@@ -164,7 +186,12 @@ def handle_conj(v, fac, sf, F) -> _ArgumentFactors:
 
 
 @handler.register(Division)
-def handle_division(v, fac, sf, F) -> _ArgumentFactors:
+def handle_division(
+    v: Division,
+    fac: Sequence[_ArgumentFactors],
+    sf: Sequence[Expr | None],
+    F: ExpressionGraph,
+) -> _ArgumentFactors:
     """Handle a division."""
     fac0 = fac[0]
     fac1 = fac[1]
@@ -185,7 +212,12 @@ def handle_division(v, fac, sf, F) -> _ArgumentFactors:
 
 
 @handler.register(Conditional)
-def handle_conditional(v, fac, sf, F) -> _ArgumentFactors:
+def handle_conditional(
+    v: Conditional,
+    fac: Sequence[_ArgumentFactors],
+    sf: Sequence[Expr | None],
+    F: ExpressionGraph,
+) -> _ArgumentFactors:
     """Handle a conditional."""
     fac0 = fac[0]
     fac1 = fac[1]
@@ -222,7 +254,7 @@ def handle_conditional(v, fac, sf, F) -> _ArgumentFactors:
     return factors
 
 
-def compute_argument_factorization(S, rank) -> ExpressionGraph:
+def compute_argument_factorization(S: ExpressionGraph, rank: int) -> ExpressionGraph:
     """Factorize a scalar expression graph by its scalar argument components.
 
     The returned graph starts with the argument nodes and then contains the

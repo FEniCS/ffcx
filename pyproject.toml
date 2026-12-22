@@ -92,17 +92,7 @@ implicit-import = "error"
 unnecessary-type-conversion = "error"
 
 [[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/analysis/indexing.py"
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = true
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/analysis/modified_terminals.py"
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = true
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/analysis/visualise.py"
+matches = "ffcx/ir/analysis/**"
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = true
 

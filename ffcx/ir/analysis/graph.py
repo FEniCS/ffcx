@@ -6,6 +6,7 @@
 """Linearized data structure for the computational graph."""
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -38,13 +39,13 @@ class ExpressionGraph:
         """Get number of nodes."""
         return len(self.nodes)
 
-    def add_node(self, key, **kwargs) -> None:
+    def add_node(self, key: int, **kwargs: Any) -> None:
         """Add a node with optional properties."""
         self.nodes[key] = kwargs
         self.out_edges[key] = []
         self.in_edges[key] = []
 
-    def add_edge(self, node1, node2) -> None:
+    def add_edge(self, node1: int, node2: int) -> None:
         """Add a directed edge from node1 to node2."""
         if node1 not in self.nodes or node2 not in self.nodes:
             raise KeyError("Adding edge to unknown node")
@@ -53,7 +54,10 @@ class ExpressionGraph:
         self.in_edges[node2] += [node1]
 
 
-def build_graph_vertices(expressions, skip_terminal_modifiers=False) -> ExpressionGraph:
+def build_graph_vertices(
+    expressions: Sequence[ufl.core.expr.Expr] | npt.NDArray[np.object_],
+    skip_terminal_modifiers: bool = False,
+) -> ExpressionGraph:
     """Build graph vertices."""
     # Count unique expression nodes
     G = ExpressionGraph()
@@ -76,7 +80,7 @@ def build_graph_vertices(expressions, skip_terminal_modifiers=False) -> Expressi
     return G
 
 
-def build_scalar_graph(expression) -> ExpressionGraph:
+def build_scalar_graph(expression: ufl.core.expr.Expr) -> ExpressionGraph:
     """Build list representation of expression graph covering the given expressions."""
     # Populate with vertices
     G = build_graph_vertices([expression], skip_terminal_modifiers=False)
@@ -106,7 +110,7 @@ def build_scalar_graph(expression) -> ExpressionGraph:
     return G
 
 
-def rebuild_with_scalar_subexpressions(G) -> npt.NDArray[np.object_]:
+def rebuild_with_scalar_subexpressions(G: ExpressionGraph) -> npt.NDArray[np.object_]:
     """Rebuild the graph's output expression as an array of scalar UFL expressions."""
     # Compute symbols over graph and rebuild scalar expression
     #
@@ -156,7 +160,7 @@ def rebuild_with_scalar_subexpressions(G) -> npt.NDArray[np.object_]:
             # then loop over non-(modified terminal)s to reconstruct expression.
         else:
             # Find symbols of operands
-            sops = []
+            sops: list[Sequence[int]] = []
             for j, vop in enumerate(expr.ufl_operands):
                 if isinstance(vop, ufl.classes.MultiIndex):
                     # TODO: Store MultiIndex in G.V and allocate a symbol to it for this to work
@@ -197,14 +201,15 @@ def rebuild_with_scalar_subexpressions(G) -> npt.NDArray[np.object_]:
 
 
 def _count_nodes_with_unique_post_traversal(
-    expressions, skip_terminal_modifiers=False
+    expressions: Sequence[ufl.core.expr.Expr] | npt.NDArray[np.object_],
+    skip_terminal_modifiers: bool = False,
 ) -> dict[ufl.core.expr.Expr, int]:
     """Yield o for each node o in expr, child before parent.
 
     Never visits a node twice.
     """
 
-    def getops(e) -> list[ufl.core.expr.Expr | None]:
+    def getops(e: ufl.core.expr.Expr) -> list[ufl.core.expr.Expr | None]:
         """Get a modifiable list of operands of e.
 
         Optionally treating modified terminals as a unit.
