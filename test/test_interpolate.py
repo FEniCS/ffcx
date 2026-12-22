@@ -1338,11 +1338,15 @@ def _integral(module, form, subdomain_id=-1):
     raise KeyError(subdomain_id)
 
 
+# The affine triangle that `_tabulate_scalar` integrates over
+_TRIANGLE = np.array([[0.1, 0.2], [2.0, 0.3], [0.4, 1.7]])
+
+
 def _tabulate_scalar(module, integral, coefficients=None, constants=None, dtype="float64"):
-    """Tabulate a functional on an affine triangle."""
+    """Tabulate a functional on `_TRIANGLE`."""
     ffi = module.ffi
     xdtype = dtype_to_scalar_dtype(dtype)
-    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
+    coords = np.hstack([_TRIANGLE, np.zeros((3, 1))]).astype(xdtype).flatten()
     A = np.zeros(1, dtype=dtype)
 
     def pointer(array, c_type):
@@ -1687,7 +1691,9 @@ def test_interpolation_on_cell_entities(compile_args, measure):
     ],
 )
 @pytest.mark.parametrize(
-    "target", [("Lagrange", 1), ("DG", 0), ("N1curl", 1)], ids=["P1", "DG0", "N1curl1"]
+    "target",
+    [("Lagrange", 1), ("DG", 0), ("N1curl", 1), "mixed"],
+    ids=["P1", "DG0", "N1curl1", "P1xN1curl1"],
 )
 def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     """A proxy coefficient on the '-' side of an interior facet, and on both sides.
@@ -1696,18 +1702,29 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     interpolation, built by hand on each cell. The two cells differ in shape,
     so a Piola mapped target shows if the '-' dofs are built on the wrong
     cell, and their coefficients differ, so it shows if they are read from the
-    wrong side.
+    wrong side. A mixed target shows if the dofs of a sub-element are written
+    at the wrong offset on the '-' side.
     """
-    family, degree = target
-    vector = family == "N1curl"
+    N1curl = basix.ufl.element("N1curl", "triangle", 1)
+    if target == "mixed":
+        sub_elements = [basix.ufl.element("Lagrange", "triangle", 1), N1curl]
+        element_t = basix.ufl.mixed_element(sub_elements)
+    else:
+        element_t = basix.ufl.element(*target[:1], "triangle", target[1])
+        sub_elements = [element_t]
+    vector = target != ("Lagrange", 1) and target != ("DG", 0)
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
     element_f = basix.ufl.element("Lagrange", "triangle", 2, shape=(2,) if vector else None)
-    element_t = basix.ufl.element(family, "triangle", degree)
     V = ufl.FunctionSpace(domain, element_f)
     W = ufl.FunctionSpace(domain, element_t)
-    f, g, v = ufl.Coefficient(V), ufl.Coefficient(W), ufl.TestFunction(V)
-    expression = ufl.as_vector([f[0] * f[1], f[0] ** 2]) if vector else f**2
+    f, g = ufl.Coefficient(V), ufl.Coefficient(W)
+    if target == "mixed":
+        expression = ufl.as_vector([f[1] ** 2, f[0] * f[1], f[0] ** 2])
+    else:
+        expression = ufl.as_vector([f[0] * f[1], f[0] ** 2]) if vector else f**2
     interpolation = ufl.Interpolate(expression, W)
+    element_v = basix.ufl.element("Lagrange", "triangle", 2, shape=interpolation.ufl_shape or None)
+    v = ufl.TestFunction(ufl.FunctionSpace(domain, element_v))
 
     def forms(q):
         return [
@@ -1733,16 +1750,24 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
         f_dofs = [w + 1j * rng.uniform(-0.3, 0.3, w.size) for w in f_dofs]
 
     def interpolate_by_hand(cell, w):
-        """The dofs of the interpolation on a cell, from the reference element."""
-        points = element_t.basix_element.points
-        phi = element_f.basix_element.tabulate(0, points)[0][:, :, 0]
-        if not vector:
-            return element_t.basix_element.interpolation_matrix @ (phi @ w) ** 2
-        f0, f1 = phi @ w[0::2], phi @ w[1::2]
-        values = np.stack([f0 * f1, f0**2], axis=1)
-        # The covariant Piola pull back of an affine cell, J^T v
-        J = (cell[1:] - cell[0]).T
-        return element_t.basix_element.interpolation_matrix @ (values @ J).T.flatten()
+        """The dofs of the interpolation on a cell, from the reference elements."""
+        dofs = []
+        for element in sub_elements:
+            points = element.basix_element.points
+            phi = element_f.basix_element.tabulate(0, points)[0][:, :, 0]
+            matrix = element.basix_element.interpolation_matrix
+            if not vector:
+                dofs.append(matrix @ (phi @ w) ** 2)
+                continue
+            f0, f1 = phi @ w[0::2], phi @ w[1::2]
+            if element != N1curl:
+                dofs.append(matrix @ f1**2)
+                continue
+            values = np.stack([f0 * f1, f0**2], axis=1)
+            # The covariant Piola pull back of an affine cell, J^T v
+            J = (cell[1:] - cell[0]).T
+            dofs.append(matrix @ (values @ J).T.flatten())
+        return np.concatenate(dofs)
 
     g_dofs = [interpolate_by_hand(cell, w) for cell, w in zip(cells, f_dofs)]
     coords = np.hstack([np.pad(c, ((0, 0), (0, 1))).flatten() for c in cells])
@@ -1754,7 +1779,7 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     def tabulate(form, w):
         offsets = form.form_integral_offsets
         integral = form.form_integrals[offsets[module.lib.interior_facet]]
-        A = np.zeros(2 * element_f.dim, dtype=dtype)
+        A = np.zeros(2 * element_v.dim, dtype=dtype)
         w = np.concatenate(w).astype(dtype)
         getattr(integral, f"tabulate_tensor_{dtype}")(
             ffi.cast(f"{c_type} *", A.ctypes.data),
@@ -1913,37 +1938,90 @@ def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
         np.testing.assert_allclose(value, value_ref, rtol=500 * np.finfo(dtype).eps)
 
 
-@pytest.mark.parametrize("kind", ["quadrature", "real"])
-def test_interpolate_into_quadrature_or_real_space(compile_args, kind):
-    """Interpolating an expression into a vector quadrature or real space.
-
-    The degrees of freedom of a quadrature space are the values at its points,
-    so the integral is that of the expression with the same rule. A real space
-    is DG0 on a cell: the interpolation is the value at the midpoint of the
-    cell, cell by cell, not a value for the whole domain.
-    """
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+def _integrate_interpolation(target, compile_args, *reference_forms):
+    """Integrate ``c . I(g)`` on `_TRIANGLE`, with ``g = (x y, x y^2)``, and some forms."""
+    domain = target.ufl_domain()
     x = ufl.SpatialCoordinate(domain)
     g, c = ufl.as_vector((x[0] * x[1], x[0] * x[1] ** 2)), ufl.as_vector((1.0, 2.0))
-    if kind == "quadrature":
-        Q = basix.ufl.quadrature_element("triangle", value_shape=(2,), degree=2)
-        target = ufl.FunctionSpace(domain, Q)
-        forms = [ufl.dot(c, g) * ufl.dx(degree=2)]
-    else:
-        target = ufl.FunctionSpace(domain, basix.ufl.real_element("triangle", (2,)))
-        forms = []
-    forms.insert(0, ufl.dot(c, ufl.Interpolate(g, target)) * ufl.dx)
+    forms = [ufl.dot(c, ufl.Interpolate(g, target)) * ufl.dx]
+    forms += [form(c, g) for form in reference_forms]
     compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
         forms, cffi_extra_compile_args=compile_args
     )
-    A = [_tabulate_scalar(module, _integral(module, form)) for form in compiled]
-    if kind == "quadrature":
-        A_ref = A[1]
-    else:
-        # The cell of `_tabulate_scalar`
-        vertices = np.array([[0.1, 0.2], [2.0, 0.3], [0.4, 1.7]])
-        x0, x1 = vertices.mean(axis=0)
-        area = abs(np.linalg.det(vertices[1:] - vertices[0])) / 2
-        A_ref = (x0 * x1 + 2 * x0 * x1**2) * area
+    return [_tabulate_scalar(module, _integral(module, form)) for form in compiled]
+
+
+def test_interpolate_into_quadrature_space(compile_args):
+    """Interpolating an expression into a vector quadrature space.
+
+    The degrees of freedom of a quadrature space are the values at its points,
+    so the integral is that of the expression with the same rule.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    Q = basix.ufl.quadrature_element("triangle", value_shape=(2,), degree=2)
+    A, A_ref = _integrate_interpolation(
+        ufl.FunctionSpace(domain, Q), compile_args, lambda c, g: ufl.dot(c, g) * ufl.dx(degree=2)
+    )
     assert abs(A_ref) > 1e-3
-    np.testing.assert_allclose(A[0], A_ref, rtol=1e-13)
+    np.testing.assert_allclose(A, A_ref, rtol=1e-13)
+
+
+def test_interpolate_into_real_space(compile_args):
+    """Interpolating an expression into a vector real space.
+
+    A real space is DG0 on a cell: the interpolation is the value at the
+    midpoint of the cell, cell by cell, not a value for the whole domain.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    R = basix.ufl.real_element("triangle", (2,))
+    (A,) = _integrate_interpolation(ufl.FunctionSpace(domain, R), compile_args)
+    x0, x1 = _TRIANGLE.mean(axis=0)
+    area = abs(np.linalg.det(_TRIANGLE[1:] - _TRIANGLE[0])) / 2
+    np.testing.assert_allclose(A, (x0 * x1 + 2 * x0 * x1**2) * area, rtol=1e-13)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_argument_into_quadrature_space(compile_args, dtype, shape):
+    """Interpolating an argument into a quadrature space.
+
+    The degrees of freedom are the values of the argument at the quadrature
+    points, which is where the integral holding the interpolation evaluates it,
+    so the form is that of the argument with the same rule.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=shape))
+    Q = basix.ufl.quadrature_element("triangle", value_shape=shape, degree=4)
+    points, weights = Q.custom_quadrature()
+    rule = {"quadrature_rule": "custom", "quadrature_points": points, "quadrature_weights": weights}
+    x = ufl.SpatialCoordinate(domain)
+    g = 1 + x[0] * x[1]
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    forms = [
+        g * ufl.inner(ufl.Interpolate(u, ufl.FunctionSpace(domain, Q)), v) * ufl.dx,
+        g * ufl.inner(u, v) * ufl.dx(metadata=rule),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    ffi = module.ffi
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.hstack([_TRIANGLE, np.zeros((3, 1))]).astype(xdtype).flatten()
+
+    def tabulate(form):
+        A = np.zeros((V.ufl_element().dim, V.ufl_element().dim), dtype=dtype)
+        getattr(_integral(module, form), f"tabulate_tensor_{dtype}")(
+            ffi.cast(f"{dtype_to_c_type(dtype)} *", A.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast(f"{dtype_to_c_type(xdtype)} *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        return A
+
+    A, A_ref = (tabulate(form) for form in compiled)
+    assert np.abs(A_ref).max() > 1e-3
+    tol = 50 * np.finfo(dtype).eps * np.abs(A_ref).max()
+    np.testing.assert_allclose(A, A_ref, rtol=0, atol=tol)

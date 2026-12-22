@@ -11,7 +11,6 @@ import textwrap
 
 import basix
 import numpy as np
-from numpy import typing as npt
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import integral_template as ufcx_integrals
@@ -19,13 +18,12 @@ from ffcx.codegeneration.C.formatter import Formatter
 from ffcx.codegeneration.integral_generator import IntegralGenerator
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.ir.representation import IntegralIR
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(
-    ir: IntegralIR, domain: basix.CellType, options: dict[str, int | float | npt.DTypeLike]
-) -> tuple[str, str]:
+def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple[str, str]:
     """Generate C code for an integral.
 
     Args:
@@ -49,7 +47,7 @@ def generator(
         kernel_name = ir.kernel_name
     else:
         kernel_name = f"tabulate_tensor_{ir.kernel_name}_{domain.name}"
-    np_scalar_type = np.dtype(options["scalar_type"]).name  # type: ignore
+    np_scalar_type = np.dtype(options["scalar_type"]).name
 
     # Format declaration
     kernel_declaration = (
@@ -71,7 +69,7 @@ def generator(
     parts = ig.generate(domain)
 
     # Format code as string
-    format = Formatter(options["scalar_type"])  # type: ignore
+    format = Formatter(options["scalar_type"])
     body = textwrap.indent(format(parts), "  ")
 
     # Generate generic FFCx code snippets and add specific parts
@@ -105,8 +103,8 @@ def generator(
     if kernel_name == hashed_kernel_name:
         kernel_alias = ""
     else:
-        scalar_type = dtype_to_c_type(options["scalar_type"])  # type: ignore
-        geom_type = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))  # type: ignore
+        scalar_type = dtype_to_c_type(options["scalar_type"])
+        geom_type = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
         kernel_alias = f"""void {hashed_kernel_name}({scalar_type}* restrict A,
                                     const {scalar_type}* restrict w,
                                     const {scalar_type}* restrict c,
@@ -126,8 +124,8 @@ def generator(
         enabled_coefficients_init=code["enabled_coefficients_init"],
         tabulate_tensor=code["tabulate_tensor"],
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
-        scalar_type=dtype_to_c_type(options["scalar_type"]),  # type: ignore
-        geom_type=dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"])),  # type: ignore
+        scalar_type=dtype_to_c_type(options["scalar_type"]),
+        geom_type=dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"])),
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
         tabulate_tensor_float32=code["tabulate_tensor_float32"],
         tabulate_tensor_float64=code["tabulate_tensor_float64"],

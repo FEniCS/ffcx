@@ -23,6 +23,7 @@ dependencies = [
     "setuptools>=77.0.3",        # cffi with compilation support requires setuptools
     "fenics-basix>=0.13.0.dev0",
     "fenics-ufl>=2027.1.0.dev0",
+    "typing-extensions>=4.4; python_version < '3.12'",
 ]
 
 [project.urls]
@@ -44,8 +45,7 @@ ci = [
     "pytest-cov",
     "pytest-xdist",
     "types-cffi",
-    "types-setuptools",
-    "mypy",
+    "pyrefly>=1.4",
     "fenics-ffcx[docs]",
     "fenics-ffcx[lint]",
     "fenics-ffcx[test]",
@@ -70,25 +70,26 @@ log_cli = true
 # Registered for runs without pytest-xdist, which defines it
 markers = ["xdist_group: tests sharing compiled forms, run on one worker with --dist loadgroup"]
 
-[tool.mypy]
-# Suggested at https://blog.wolt.com/engineering/2021/09/30/professional-grade-mypy-configuration/
-# Goal would be to make all of the below True long-term
-disallow_untyped_defs = true
-disallow_any_unimported = true
-no_implicit_optional = true
-check_untyped_defs = true
-warn_return_any = true
-warn_unused_ignores = true
-show_error_codes = true
+[tool.pyrefly]
+project-includes = ["ffcx"]
 
-[[tool.mypy.overrides]]
-module = ['pygraphviz']
-ignore_missing_imports = true
+# Enable the strict preset, with the exceptions listed below.
+preset = "strict"
 
-[[tool.mypy.overrides]]
-module = ["ffcx.ir.*", "ffcx.codegeneration.*"]
-check_untyped_defs = false
-disallow_untyped_defs = false
+# Pygraphviz is optional and untyped. UFL annotations still need
+# follow-up before enabling Pyrefly checks on its imports.
+replace-imports-with-any = ["pygraphviz", "ufl", "ufl.*"]
+
+check-unannotated-defs = true
+enabled-ignores = ["pyrefly", "type"]
+
+[tool.pyrefly.errors]
+unused-type-ignore = "error"
+unannotated-return = true
+no-any-return = true
+implicit-reexport = true
+implicit-import = "error"
+unnecessary-type-conversion = "error"
 
 [tool.ruff]
 line-length = 100
