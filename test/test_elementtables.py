@@ -3,12 +3,17 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Tests for element tables."""
 
+from unittest import mock
+
 import basix
 import basix.ufl
 import numpy as np
 import pytest
 import ufl
 
+import ffcx.ir.elementtables
+import ffcx.options
+from ffcx.compiler import compile_ufl_objects
 from ffcx.ir.elementtables import get_ffcx_table_values
 
 
@@ -58,3 +63,28 @@ def test_mixed_element_table_offset():
     )
     assert isinstance(table["offset"], int)
     assert table["offset"] == rt.dim
+
+
+def test_table_tolerance_options(monkeypatch):
+    """Every table comparison uses the table_rtol and table_atol options."""
+    names = ("analyse_table_type", "is_permuted_table", "equal_tables")
+    spies = {}
+    for name in names:
+        spies[name] = mock.Mock(wraps=getattr(ffcx.ir.elementtables, name))
+        monkeypatch.setattr(ffcx.ir.elementtables, name, spies[name])
+
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "quadrilateral", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "quadrilateral", 2))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    # A sum factorised cell integral compares 1D factors; an interior facet
+    # integral checks for permuted tables.
+    form = u * v * ufl.dx + ufl.jump(u) * ufl.jump(v) * ufl.dS
+    options = ffcx.options.get_options(
+        {"sum_factorization": "always", "table_rtol": 1e-3, "table_atol": 1e-4}
+    )
+    compile_ufl_objects([form], options=options)
+
+    for name in names:
+        assert spies[name].call_args_list, name
+        for call in spies[name].call_args_list:
+            assert (call.kwargs["rtol"], call.kwargs["atol"]) == (1e-3, 1e-4), name
