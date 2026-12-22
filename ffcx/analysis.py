@@ -617,7 +617,7 @@ def _analyze_expression(
             from a processed form or expression, and whose interpolations have
             been classified with it.
     """
-    complex_mode = bool(np.issubdtype(scalar_type, np.complexfloating))
+    complex_mode = np.issubdtype(scalar_type, np.complexfloating)
     expression = _process_expression(expression, complex_mode, do_apply_function_pullbacks)
     processing = None
     if do_apply_function_pullbacks:
@@ -709,7 +709,7 @@ def _analyze_form(
         assert isinstance(_integral.ufl_domain().ufl_coordinate_element(), basix.ufl._ElementBase)
 
     # Check for complex mode
-    complex_mode = bool(np.issubdtype(scalar_type, np.complexfloating))
+    complex_mode = np.issubdtype(scalar_type, np.complexfloating)
 
     # Interpolations of an expression are left in the form for UFL to process,
     # so that it accounts for the coefficients they read, and replaced by proxy
@@ -826,15 +826,18 @@ def _analyze_form(
     return form_data
 
 
-def _has_custom_integrals(
-    o: ufl.integral.Integral | ufl.classes.Form | list | tuple,
-) -> bool:
+_IntegralInput: typing.TypeAlias = (
+    ufl.integral.Integral | ufl.classes.Form | list["_IntegralInput"] | tuple["_IntegralInput", ...]
+)
+
+
+def _has_custom_integrals(o: _IntegralInput) -> bool:
     """Check for custom integrals."""
     if isinstance(o, ufl.integral.Integral):
         return o.integral_type() in ufl.custom_integral_types
     elif isinstance(o, ufl.classes.Form):
         return any(_has_custom_integrals(itg) for itg in o.integrals())
-    elif isinstance(o, list | tuple):
+    elif isinstance(o, (list, tuple)):
         return any(_has_custom_integrals(itg) for itg in o)
     else:
         raise NotImplementedError

@@ -159,7 +159,7 @@ def _num_coordinate_dofs(kernel: SubKernelIR, backend: FFCXBackend) -> int:
         assert isinstance(domain, ufl.Mesh)
         element = domain.ufl_coordinate_element()
     assert isinstance(element, basix.ufl._ElementBase)
-    return 3 * int(element.basix_element.dim)
+    return 3 * element.basix_element.dim
 
 
 def _proxy_coefficients(kernels: list[SubKernelIR], backend: FFCXBackend) -> list[L.LNode]:
