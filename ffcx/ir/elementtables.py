@@ -231,6 +231,17 @@ def get_ffcx_table_values(
     # Extract arrays for the right scalar component
     component_tables = []
     component_element, offset, stride = element.get_component_element(flat_component)
+    if component_element.has_custom_quadrature:
+        own_points = component_element.custom_quadrature()[0]
+        # Reference coordinates are O(1): allow rounding in the coarser precision
+        eps = max(np.finfo(np.promote_types(p.dtype, np.float32)).eps for p in (points, own_points))
+        if points.shape != own_points.shape or not np.allclose(
+            points, own_points, rtol=0, atol=10 * eps
+        ):
+            raise ValueError(
+                "A function in a quadrature space has values at its own points only, "
+                "so it cannot be evaluated at other points."
+            )
     for entity in range(num_entities):
         rule_points, rule_weights = points, weights
         if average_points is not None and average_weights is not None:
@@ -470,6 +481,11 @@ def _interpolation_operator(
     (dof_element,) = interpolated_elements(interpolation)
     source, _, _ = dof_element.get_component_element(flat_component)
     target, _, _ = target_element.get_component_element(flat_component)
+    if target.has_custom_quadrature:
+        # The dofs of a quadrature element are the values at its points, and
+        # the source has its identity pull back
+        table = source.tabulate(0, target.custom_quadrature()[0])[0]
+        return np.asarray(table, dtype=np.float64)
     return basix.compute_interpolation_operator(source.basix_element, target.basix_element)
 
 

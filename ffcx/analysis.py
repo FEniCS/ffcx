@@ -30,8 +30,10 @@ from ufl.algorithms.apply_derivatives import apply_derivatives
 from ufl.algorithms.apply_geometry_lowering import apply_geometry_lowering
 from ufl.algorithms.renumbering import renumber_indices
 from ufl.corealg.dag_traverser import DAGTraverser
-from ufl.corealg.traversal import unique_pre_traversal
+from ufl.corealg.traversal import cutoff_unique_post_traversal, unique_pre_traversal
 from ufl.utils.sorting import sorted_by_count
+
+from ffcx.ir.representationutils import integral_type_to_entity_dim
 
 logger = logging.getLogger("ffcx")
 
@@ -810,9 +812,18 @@ def _analyze_form(
                     raise TypeError("Vertex integrals not supported for discontinuous elements.")
 
             # If form contains a quadrature element, use the custom
-            # quadrature scheme
+            # quadrature scheme. That includes the target of an interpolation
+            # of an argument, whose table is tabulated at the points of the rule,
+            # but not those nested in it, which its sub-kernel evaluates.
+            cutoff = [False] * len(ufl.core.expr.Expr._ufl_all_classes_)
+            cutoff[ufl.Interpolate._ufl_typecode_] = True
+            targets = [
+                node.ufl_element()
+                for node in cutoff_unique_post_traversal(integrand, cutoff)
+                if isinstance(node, ufl.Interpolate)
+            ]
             custom_q = None
-            for e in elements:
+            for e in [*elements, *targets]:
                 if e.has_custom_quadrature:
                     if custom_q is None:
                         custom_q = e.custom_quadrature()
@@ -820,6 +831,15 @@ def _analyze_form(
                         p, w = e.custom_quadrature()
                         assert np.allclose(p, custom_q[0])
                         assert np.allclose(w, custom_q[1])
+            if custom_q is not None:
+                tdim = integral.ufl_domain().topological_dimension
+                entity_dim = integral_type_to_entity_dim(integral.integral_type(), tdim)
+                if custom_q[0].shape[1] != entity_dim:
+                    raise ValueError(
+                        f"A function in a quadrature space has values at its own points only, "
+                        f"so it cannot be integrated over entities of dimension {entity_dim} "
+                        f"in a {integral.integral_type()} integral."
+                    )
 
             if custom_q is None:
                 # Extract quadrature degree

@@ -606,6 +606,34 @@ def test_unsupported_interpolations():
             ffcx.codegeneration.jit.compile_forms([(q if q.ufl_shape == () else q[0]) * ufl.dx])
 
 
+def test_quadrature_function_at_other_points():
+    """A function in a quadrature space has values at its own points only.
+
+    It may be evaluated there, but evaluating it at as many other points, or
+    integrating it over facets, is reported rather than taking its values for
+    those at the other points.
+    """
+    mesh = domain()
+    element = basix.ufl.quadrature_element(CELL, degree=2)
+    Q, V = ufl.FunctionSpace(mesh, element), space(mesh, "Lagrange", 1)
+    x = ufl.SpatialCoordinate(mesh)
+    own = element.custom_quadrature()[0]
+    other = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    assert other.shape == own.shape
+
+    for q in [ufl.Coefficient(Q), ufl.Interpolate(x[0] ** 2, Q)]:
+        ffcx.codegeneration.jit.compile_expressions([(q, own)])
+        # Rounding the points to a coarser precision keeps them the same points
+        ffcx.codegeneration.jit.compile_expressions([(q, own.astype(np.float32))])
+        for points in [other, own + 1e-5]:
+            with pytest.raises(ValueError, match="cannot be evaluated at other points"):
+                ffcx.codegeneration.jit.compile_expressions([(q, points)])
+        with pytest.raises(ValueError, match="cannot be evaluated at other points"):
+            ffcx.codegeneration.jit.compile_forms([ufl.Interpolate(q * x[1], V) * ufl.dx])
+        with pytest.raises(ValueError, match="cannot be integrated over entities of dimension 1"):
+            ffcx.codegeneration.jit.compile_forms([q * ufl.ds])
+
+
 def test_sub_kernel_targets():
     """What needs a sub-kernel of its own, and what it reads."""
     mesh = domain()

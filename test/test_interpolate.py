@@ -1865,3 +1865,50 @@ def test_interpolate_into_real_space(compile_args):
     x0, x1 = _TRIANGLE.mean(axis=0)
     area = abs(np.linalg.det(_TRIANGLE[1:] - _TRIANGLE[0])) / 2
     np.testing.assert_allclose(A, (x0 * x1 + 2 * x0 * x1**2) * area, rtol=1e-13)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_argument_into_quadrature_space(compile_args, dtype, shape):
+    """Interpolating an argument into a quadrature space.
+
+    The degrees of freedom are the values of the argument at the quadrature
+    points, which is where the integral holding the interpolation evaluates it,
+    so the form is that of the argument with the same rule.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=shape))
+    Q = basix.ufl.quadrature_element("triangle", value_shape=shape, degree=4)
+    points, weights = Q.custom_quadrature()
+    rule = {"quadrature_rule": "custom", "quadrature_points": points, "quadrature_weights": weights}
+    x = ufl.SpatialCoordinate(domain)
+    g = 1 + x[0] * x[1]
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    forms = [
+        g * ufl.inner(ufl.Interpolate(u, ufl.FunctionSpace(domain, Q)), v) * ufl.dx,
+        g * ufl.inner(u, v) * ufl.dx(metadata=rule),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    ffi = module.ffi
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.hstack([_TRIANGLE, np.zeros((3, 1))]).astype(xdtype).flatten()
+
+    def tabulate(form):
+        A = np.zeros((V.ufl_element().dim, V.ufl_element().dim), dtype=dtype)
+        getattr(_integral(module, form), f"tabulate_tensor_{dtype}")(
+            ffi.cast(f"{dtype_to_c_type(dtype)} *", A.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast(f"{dtype_to_c_type(xdtype)} *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        return A
+
+    A, A_ref = (tabulate(form) for form in compiled)
+    assert np.abs(A_ref).max() > 1e-3
+    tol = 50 * np.finfo(dtype).eps * np.abs(A_ref).max()
+    np.testing.assert_allclose(A, A_ref, rtol=0, atol=tol)
