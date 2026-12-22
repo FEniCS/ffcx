@@ -264,12 +264,12 @@ def _interpolate(
     b = L.Symbol("ab", dtype=L.DataType.INT)
     # The dof of node j, and its block component b if there are several
     dof = dofs[offset + j * block_size + b] if block_size > 1 else dofs[offset + j]
+    block_component = b if block_size > 1 else None
 
     def value(point: L.LExpr, component: L.LExpr | None) -> L.LExpr:
         """The value at a point of the element, and a component of it if not the first."""
-        index = (point + point_offset if point_offset else point) * stride
-        if component_offset:
-            index = index + component_offset
+        # LNodes fold the zero offsets and unit strides away
+        index = (point + point_offset) * stride + component_offset
         if component is not None:
             index = index + component
         return typing.cast(L.LExpr, values[index])
