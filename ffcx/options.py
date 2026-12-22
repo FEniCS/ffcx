@@ -220,6 +220,15 @@ def get_options(
         )
         options["sum_factorization"] = replacement
 
+    # Values from JSON files and callers are unchecked: convert numeric
+    # options to their declared type, as Options states
+    for name, (kind, *_) in FFCX_DEFAULT_OPTIONS.items():
+        if kind is int or kind is float:
+            value = options[name]
+            if not isinstance(value, int | float | str):
+                raise TypeError(f"FFCx option {name} must be a number, not {value!r}.")
+            options[name] = kind(value)
+
     # Every key is now a known option, set from the defaults if not elsewhere
     merged = typing.cast(Options, options)
     logger.setLevel(merged["verbosity"])
