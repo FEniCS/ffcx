@@ -92,14 +92,6 @@ implicit-import = "error"
 unnecessary-type-conversion = "error"
 
 [[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/access.py"
-check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
-implicit-any-type-argument = false
-
-[[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/integral_generator.py"
 check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
@@ -108,28 +100,12 @@ unannotated-return = false
 implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/jit.py"
-check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
-implicit-any-type-argument = true
-
-[[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/lnodes.py"
 check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false
 implicit-any-type-argument = true
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/optimizer.py"
-check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
-implicit-any-type-argument = false
 
 [tool.ruff]
 line-length = 100

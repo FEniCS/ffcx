@@ -3,7 +3,7 @@
 import math
 import typing
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.ir.representationutils import QuadratureRule
@@ -75,12 +75,12 @@ def reciprocal_cse_statements(
     """
     # Keyed by the divisor's structural identity (`expr_key`), not the LExpr
     # itself: a literal divisor is a `LiteralFloat`, which has no `__hash__`.
-    divisor_counts: dict[tuple, int] = defaultdict(int)
+    divisor_counts: dict[_FactorKey, int] = defaultdict(int)
     for stmt in statements:
         if isinstance(stmt, L.VariableDecl) and isinstance(stmt.value, L.Div):
             divisor_counts[expr_key(stmt.value.rhs)] += 1
 
-    recip_symbols: dict[tuple, L.Symbol] = {}
+    recip_symbols: dict[_FactorKey, L.Symbol] = {}
     counter = 0
     new_statements: list[L.LNode] = []
     for stmt in statements:
@@ -111,7 +111,7 @@ def reciprocal_cse(section: L.Section) -> L.Section:
     return section
 
 
-def children(node) -> list:
+def children(node: object) -> list[L.LNode]:
     """Return the direct sub-nodes of a statement or expression."""
     if isinstance(node, list):
         return node
@@ -241,7 +241,7 @@ def power_of_two_cse_statements(
     return new_statements
 
 
-def _collect_referenced_names(node, out: set[str]) -> None:
+def _collect_referenced_names(node: object, out: set[str]) -> None:
     """Recursively collect every symbol name read anywhere in a code tree."""
     if isinstance(node, L.Symbol):
         out.add(node.name)
@@ -257,7 +257,7 @@ def _drop_unreferenced(node: list[L.LNode], dead: set[str]) -> list[L.LNode]: ..
 def _drop_unreferenced(node: L.LNode, dead: set[str]) -> L.LNode: ...
 
 
-def _drop_unreferenced(node, dead: set[str]):
+def _drop_unreferenced(node: L.LNode | list[L.LNode], dead: set[str]) -> L.LNode | list[L.LNode]:
     """Recursively rebuild a code tree, dropping VariableDecls named in `dead`."""
     if isinstance(node, list):
         return [
@@ -294,7 +294,7 @@ def scalar_declaration_names(code: list[L.LNode]) -> set[str]:
     """
     names: set[str] = set()
 
-    def visit(node) -> None:
+    def visit(node: object) -> None:
         if isinstance(node, list):
             for child in node:
                 visit(child)
@@ -483,7 +483,7 @@ def check_dependency(statement: L.Statement, index: L.Symbol) -> bool:
 _FactorKey: typing.TypeAlias = tuple[object, ...]
 
 
-def expr_key(expr) -> _FactorKey:
+def expr_key(expr: object) -> _FactorKey:
     """Hashable identity of an expression, used to recognise equal factors.
 
     LNodes expressions are not generally hashable, so build a structural key
@@ -557,12 +557,12 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
     # Structural key of an already-hoisted expression -> its temp symbol, so
     # identical hoisted expressions (e.g. vector Poisson's diagonal blocks)
     # are computed once instead of once per block entry.
-    seen_hoisted: dict[tuple, L.Symbol] = {}
+    seen_hoisted: dict[_FactorKey, L.Symbol] = {}
     for lhs, rhs in expressions.items():
         # Group terms by the factors that stay in the inner loop: terms
         # sharing them differ only in what's hoisted, so one temporary can
         # hold their sum and the entry needs a single update.
-        groups: dict[tuple, tuple[list, list]] = {}
+        groups: dict[tuple[_FactorKey, ...], tuple[list[L.LExpr], list[L.LExpr]]] = {}
         terms: list[L.LExpr] = []
         for r in rhs:
             hoist_candidates = []
@@ -640,7 +640,7 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     max_factors = 8
     uses: Counter[str] = Counter()
 
-    def count(expr):
+    def count(expr: object) -> None:
         if isinstance(expr, L.Symbol):
             uses[expr.name] += 1
         for child in children(expr):
@@ -749,13 +749,25 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     return output
 
 
-def map_expressions(node, fn: Callable[[L.LNode], L.LNode | None]):
+@typing.overload
+def map_expressions(node: L.LNode, fn: Callable[[L.LNode], L.LNode | None]) -> L.LNode: ...
+
+
+@typing.overload
+def map_expressions(
+    node: Sequence[L.LNode], fn: Callable[[L.LNode], L.LNode | None]
+) -> list[L.LNode]: ...
+
+
+def map_expressions(
+    node: L.LNode | Sequence[L.LNode], fn: Callable[[L.LNode], L.LNode | None]
+) -> L.LNode | list[L.LNode]:
     """Rebuild a statement or expression tree, replacing nodes with ``fn``.
 
     ``fn`` returns a replacement for a node or ``None`` to keep it and
     rebuild its operands.
     """
-    if isinstance(node, list):
+    if isinstance(node, Sequence):
         return [map_expressions(n, fn) for n in node]
     replacement = fn(node)
     if replacement is not None:
@@ -764,7 +776,7 @@ def map_expressions(node, fn: Callable[[L.LNode], L.LNode | None]):
         return L.Section(
             node.name,
             map_expressions(list(node.statements), fn),
-            map_expressions(list(node.declarations), fn),
+            typing.cast(list[L.Declaration], map_expressions(node.declarations, fn)),
             node.input,
             node.output,
             node.annotations,
@@ -810,7 +822,17 @@ def map_expressions(node, fn: Callable[[L.LNode], L.LNode | None]):
     return node
 
 
-def substitute(node, symbol: L.Symbol, value: L.LExpr):
+@typing.overload
+def substitute(node: L.LNode, symbol: L.Symbol, value: L.LExpr) -> L.LNode: ...
+
+
+@typing.overload
+def substitute(node: Sequence[L.LNode], symbol: L.Symbol, value: L.LExpr) -> list[L.LNode]: ...
+
+
+def substitute(
+    node: L.LNode | Sequence[L.LNode], symbol: L.Symbol, value: L.LExpr
+) -> L.LNode | list[L.LNode]:
     """Replace every occurrence of ``symbol`` in a statement or expression tree."""
     return map_expressions(
         node, lambda n: value if isinstance(n, L.Symbol) and n == symbol else None
