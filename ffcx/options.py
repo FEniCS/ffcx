@@ -83,13 +83,19 @@ FFCX_DEFAULT_OPTIONS = {
     "table_rtol": (
         float,
         1e-6,
-        "Relative precision to use when comparing finite element table values for reuse.",
+        "Relative tolerance for finite element table values. Values within it of -1, 0 or 1 "
+        "are clamped to them, and tables, or a table's values across points, entities or facet "
+        "permutations, that agree within it are treated as equal. Loosening it shares and "
+        "reduces tables more, at the cost of accuracy.",
         None,
     ),
     "table_atol": (
         float,
         1e-9,
-        "Absolute precision to use when comparing finite element table values reuse.",
+        "Absolute tolerance for finite element table values. Values within it of -1, 0 or 1 "
+        "are clamped to them, and tables, or a table's values across points, entities or facet "
+        "permutations, that agree within it are treated as equal. Loosening it shares and "
+        "reduces tables more, at the cost of accuracy.",
         None,
     ),
     "verbosity": (
