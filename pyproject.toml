@@ -91,24 +91,8 @@ implicit-reexport = true
 implicit-import = "error"
 unnecessary-type-conversion = "error"
 
-# Apply strict checks in the backends before matching the broader codegeneration exception.
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/*/*.py"
-check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = true
-unannotated-return = true
-
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/access.py"
-check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
-implicit-any-type-argument = false
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/common.py"
 check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
@@ -148,14 +132,6 @@ unannotated-return = false
 implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/interpolation.py"
-check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
-implicit-any-type-argument = false
-
-[[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/jit.py"
 check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]
@@ -182,14 +158,6 @@ implicit-any-type-argument = false
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/symbols.py"
 check-unannotated-defs = true
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-unannotated-return = false
-implicit-any-type-argument = false
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/codegeneration/**"
-check-unannotated-defs = false
 [tool.pyrefly.sub-config.errors]
 implicit-any-parameter = false
 unannotated-return = false
