@@ -163,6 +163,14 @@ unannotated-return = false
 implicit-any-type-argument = false
 
 [[tool.pyrefly.sub-config]]
+matches = "ffcx/codegeneration/integral_generator.py"
+check-unannotated-defs = true
+[tool.pyrefly.sub-config.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any-type-argument = false
+
+[[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/interpolation.py"
 check-unannotated-defs = true
 [tool.pyrefly.sub-config.errors]

@@ -738,7 +738,8 @@ class IntegralGenerator:
         for cell, rule in self.ir.expression.integrand.keys():
             if domain == cell:
                 # Generate code to compute piecewise constant scalar factors
-                all_preparts += self.generate_piecewise_partition(rule, cell)
+                for partition in self.generate_piecewise_partition(rule, cell):
+                    all_preparts.extend(partition)
 
                 # Generate code to integrate reusable blocks of final
                 # element tensor
@@ -1053,6 +1054,7 @@ class IntegralGenerator:
                 domain,
                 F.nodes[block.factor_indices_comp_indices[0][0]]["expression"],
             )
+            assert factor is not None
             sizes = tuple(t.values.shape[-1] for t in data)
             output = tuple(t.block_size * index + t.offset for t, index in zip(data, indices))
             values = tables[tuple(t.name for t in data)]
@@ -1811,13 +1813,13 @@ class IntegralGenerator:
                 return polynomials[node.name]
             if isinstance(node, (L.Add, L.Sub, L.Sum)):
                 args = node.args if isinstance(node, L.Sum) else [node.lhs, node.rhs]
-                out: dict | None = {}
+                total: dict[tuple[int, ...], Any] = {}
                 for k, arg in enumerate(args):
                     term = expand(arg)
-                    if term is None or out is None:
+                    if term is None:
                         return None
-                    out = add(out, term, -1 if isinstance(node, L.Sub) and k else 1)
-                return out if len(out) <= max_terms else None
+                    total = add(total, term, -1 if isinstance(node, L.Sub) and k else 1)
+                return total if len(total) <= max_terms else None
             if isinstance(node, L.Neg):
                 term = expand(node.arg)
                 return None if term is None else {k: -v for k, v in term.items()}
@@ -1938,13 +1940,15 @@ class IntegralGenerator:
             except (KeyError, TypeError, ValueError):
                 return None
 
-        maps = [entries(lhs) for lhs, _ in groups]
-        if any(m is None for m in maps):
-            return equivalent, set()
+        maps: list[tuple[tuple[int, int], ...]] = []
+        for lhs, _ in groups:
+            entry_map = entries(lhs)
+            if entry_map is None:
+                return equivalent, set()
+            maps.append(entry_map)
         # Entries of a block's transpose, in the same (test, trial) dof order
-        transposed: dict[tuple, int] = {}
+        transposed: dict[tuple[tuple[int, int], ...], int] = {}
         for g, m in enumerate(maps):
-            assert m is not None
             t = tuple((m[j * n + i][1], m[j * n + i][0]) for i in range(n) for j in range(n))
             transposed.setdefault(t, g)
         symmetric: set[int] = set()
@@ -2049,7 +2053,9 @@ class IntegralGenerator:
                 for term in group.terms:
                     if term.factor not in caches and term.factor not in factor_exprs:
                         node = F.nodes[term.factor]["expression"]
-                        factor_exprs[term.factor] = self.get_var(quadrature_rule, domain, node)
+                        factor_expr = self.get_var(quadrature_rule, domain, node)
+                        assert factor_expr is not None
+                        factor_exprs[term.factor] = factor_expr
                         new.append(term.factor)
             self._plan_row_classes(batch, iq, rule_id, factor_exprs)
             stores: list[tuple[L.Symbol, L.LNode]] = []
@@ -3603,10 +3609,12 @@ class IntegralGenerator:
         arraysymbol = L.Symbol(f"sv_{quadrature_rule.id()}", dtype=L.DataType.SCALAR)
         return self.generate_partition(arraysymbol, F, "varying", quadrature_rule, domain)
 
-    def generate_partition(self, symbol, F, mode, quadrature_rule, domain):
+    def generate_partition(
+        self, symbol, F, mode, quadrature_rule, domain
+    ) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate a partition."""
-        definitions = []
-        intermediates = []
+        definitions: list[L.LNode] = []
+        intermediates: list[L.LNode] = []
 
         for i, attr in F.nodes.items():
             if attr["status"] != mode:
@@ -3735,14 +3743,13 @@ class IntegralGenerator:
 
     def get_arg_factors(self, blockdata, block_rank, quadrature_rule, domain, iq, indices):
         """Get arg factors."""
-        arg_factors = []
-        tables = []
+        arg_factors: list[L.LExpr] = []
+        tables: list[L.Symbol] = []
         for i in range(block_rank):
             mad = blockdata.ma_data[i]
             td = mad.tabledata
             scope = self.ir.expression.integrand[(domain, quadrature_rule)]["modified_arguments"]
             mt = scope[mad.ma_index]
-            arg_tables = []
 
             # Translate modified terminal to code
             # TODO: Move element table access out of backend?
@@ -3773,7 +3780,7 @@ class IntegralGenerator:
                     td, self.ir.expression.entity_type, mt.restriction, iq, indices[i]
                 )
 
-            tables += arg_tables
+                tables.extend(arg_tables)
             arg_factors.append(arg_factor)
 
         return arg_factors, tables
