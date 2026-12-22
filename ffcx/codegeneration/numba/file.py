@@ -13,12 +13,11 @@ import logging
 import pprint
 import textwrap
 
-from numpy import typing as npt
-
 from ffcx import __version__ as FFCX_VERSION
 from ffcx.codegeneration import __version__ as UFC_VERSION
 from ffcx.codegeneration.common import template_keys
 from ffcx.codegeneration.numba import file_template
+from ffcx.options import Options
 
 suffixes = ("_numba.py",)
 
@@ -26,7 +25,7 @@ logger = logging.getLogger("ffcx")
 
 
 def generator(
-    options: dict[str, int | float | npt.DTypeLike],
+    options: Options,
 ) -> tuple[tuple[str], tuple[str]]:
     """Generate UFCx code for file output.
 
