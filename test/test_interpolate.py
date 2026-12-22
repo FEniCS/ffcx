@@ -705,7 +705,23 @@ def test_interpolate_derivative_runtime_table(compile_args, dtype, ngrads, block
     np.testing.assert_allclose(A, interpolated.T @ A_ref, atol=tol, rtol=100 * tol)
 
 
-@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float32",
+        "float64",
+        *(
+            pytest.param(
+                dtype,
+                marks=pytest.mark.skipif(
+                    sys.platform.startswith("win32"),
+                    reason="win32 platform does not support C99 _Complex numbers",
+                ),
+            )
+            for dtype in ["complex64", "complex128"]
+        ),
+    ],
+)
 @pytest.mark.parametrize("shape", [(), (2,)])
 def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
     """A table built for each cell is conjugated with the coefficients it holds.
