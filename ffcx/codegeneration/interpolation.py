@@ -280,12 +280,9 @@ def _interpolate(
     # The dofs of a quadrature element are its values at its points, and so
     # are those of a scalar element interpolating by point evaluation
     if element.has_custom_quadrature or (
-        element.basix_element.interpolation_is_identity
-        and int(np.prod(element.basix_element.value_shape, dtype=int)) == 1
+        element.basix_element.interpolation_is_identity and element.basix_element.value_size == 1
     ):
-        if point_offset == 0 and component_offset == 0 and stride == block_size:
-            return [L.ForRange(j, 0, element.dim, [L.Assign(dofs[offset + j], values[j])])]
-        copy = L.Assign(dof, value(j, b if block_size > 1 else None))
+        copy = L.Assign(dof, value(j, block_component))
         return [L.ForRange(j, 0, element.dim // block_size, over_blocks([copy]))]
 
     # For a blocked element, this is the scalar sub-element that each block
