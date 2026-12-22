@@ -5,9 +5,11 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Tools for precomputed tables of terminal values."""
 
+import functools
 import logging
+import math
 import typing
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import basix
 import basix.ufl
@@ -77,7 +79,7 @@ class UniqueTableReferenceT(typing.NamedTuple):
     """Unique table reference."""
 
     name: str
-    values: npt.NDArray[np.float64]
+    values: "npt.NDArray[np.float64] | TensorProductTablePlaceholder"
     is_permuted: (
         bool  # If table is permuted (integral over interior facets) or mixed dimensional integrals.
     )
@@ -91,6 +93,12 @@ class UniqueTableReferenceT(typing.NamedTuple):
     tensor_permutation: np.typing.NDArray[np.int32] | None = None
     #: Set when the table has to be built for each cell rather than tabulated.
     interpolation: InterpolatedTableT | None = None
+
+    @property
+    def array(self) -> npt.NDArray[np.float64]:
+        """Return the values of a table that has been formed."""
+        assert isinstance(self.values, np.ndarray)
+        return self.values
 
     @property
     def has_tensor_factorisation(self) -> bool:
@@ -130,7 +138,7 @@ def clamp_table_small_numbers(
 ) -> npt.NDArray[_Scalar]:
     """Clamp almost 0,1,-1 values to integers. Returns new table."""
     # Get shape of table and number of columns, defined as the last axis
-    table = np.asarray(table)
+    table = np.array(table)
     for n in numbers:
         table[np.where(np.isclose(table, n, rtol=rtol, atol=atol))] = n
     return table
@@ -468,6 +476,22 @@ def _interpolation_operator(
     return basix.compute_interpolation_operator(source.basix_element, target.basix_element)
 
 
+def _tabulate_tensor_product_table(
+    points: npt.NDArray[np.float64],
+    cell: ufl.Cell,
+    element: basix.ufl._ElementBase,
+    local_derivatives: tuple[int, ...],
+    flat_component: int,
+    rtol: float,
+    atol: float,
+) -> npt.NDArray[np.float64]:
+    """Build a deferred cell table in the element's own dof order."""
+    table = get_ffcx_table_values(
+        points, cell, "cell", element, None, "cell", local_derivatives, flat_component, 0
+    )
+    return clamp_table_small_numbers(table["array"], rtol=rtol, atol=atol)
+
+
 def build_optimized_tables(
     quadrature_rule: QuadratureRule,
     cell: ufl.Cell | None,
@@ -533,6 +557,7 @@ def build_optimized_tables(
     _existing_tables = existing_tables.copy()
 
     all_tensor_factors: list[UniqueTableReferenceT] = []
+    deferred_tables: dict[tuple[tuple[str, ...], bytes | None], UniqueTableReferenceT] = {}
     quadrature_factors = quadrature_rule.tensor_factors
     tensor_n = 0
 
@@ -545,6 +570,13 @@ def build_optimized_tables(
         dof_elements = () if interpolation is None else interpolated_elements(interpolation)
         dof_element = element if interpolation is None else dof_elements[0]
         interpolated_from = None if interpolation is None else interpolation_numbers[interpolation]
+        # Offset of the dofs restricted to "-". For an interpolation these are
+        # the dofs of the argument it interpolates.
+        cell_offset = 0
+        if mt.restriction == "-" and isinstance(
+            mt.terminal, ufl.classes.FormArgument | ufl.Interpolate
+        ):
+            cell_offset = dof_element.dim
 
         # Build name for this particular table
         element_number = element_numbers[element]
@@ -577,6 +609,100 @@ def build_optimized_tables(
                 )
         elif codim > 2:
             raise RuntimeError("Codimension > 2 isn't supported.")
+
+        tensor_factors: list[UniqueTableReferenceT] | None = None
+        unclamped_factors: list[npt.NDArray[np.float64]] = []
+        tensor_perm = None
+        if (
+            use_sum_factorization
+            and quadrature_factors is not None
+            # The table of an interpolation is contracted with the
+            # interpolation operator, which the 1D tables of its target
+            # element leave out, so it is accessed whole.
+            and interpolation is None
+            and (factorisation := tensor_product_factorisation(element)) is not None
+        ):
+            factors, tensor_perm = factorisation
+            factors_for_mt: list[UniqueTableReferenceT] = []
+            for i, factor in enumerate(factors):
+                pts = quadrature_factors[i][0]
+                d = local_derivatives[i]
+                # Basix converts the points to the element's dtype.
+                sub_tbl = factor.tabulate(d, pts)[d]  # pyrefly: ignore [bad-argument-type]
+                sub_tbl = sub_tbl.reshape(1, 1, sub_tbl.shape[0], sub_tbl.shape[1])
+                unclamped_factors.append(sub_tbl)
+                # Apply the full table's tolerances to its factors too, so
+                # tabulation round-off does not hide exact zeros and units.
+                sub_tbl = clamp_table_small_numbers(sub_tbl, rtol=rtol, atol=atol)
+                for tensor_factor in all_tensor_factors:
+                    if equal_tables(tensor_factor.values, sub_tbl, rtol=rtol, atol=atol):
+                        factors_for_mt.append(tensor_factor)
+                        break
+                else:
+                    ut = UniqueTableReferenceT(
+                        name=f"FE_TF{tensor_n}_Q{quadrature_rule.id()}",
+                        values=sub_tbl,
+                        ttype="tensor_factor",
+                        is_permuted=False,
+                    )
+                    all_tensor_factors.append(ut)
+                    factors_for_mt.append(ut)
+                    mt_tables[ut.name] = ut
+                    tensor_n += 1
+            tensor_factors = factors_for_mt
+
+        if (
+            tensor_factors is not None
+            and integral_type == "cell"
+            and codim == 0
+            and not avg
+            and not is_mixed_dim
+        ):
+            # Derive the type and shape from the 1D factors. Tabulate the full
+            # table only if a kernel ends up accessing it without its factors.
+            _, offset, stride = element.get_component_element(flat_component)
+            offset += cell_offset
+            # Share identical deferred tables across components just as for
+            # ordinary tables. Include the dof order for whole-table accesses.
+            permutation = None if tensor_perm is None else tensor_perm.tobytes()
+            signature = (tuple(f.name for f in tensor_factors), permutation)
+            if (reference := deferred_tables.get(signature)) is not None:
+                mt_tables[mt] = reference._replace(offset=offset, block_size=stride)
+                continue
+            # Clamping the factors isn't clamping their product, so derive the
+            # type from the unclamped factors.
+            tabletype = analyse_tensor_product_table_type(
+                unclamped_factors,
+                tensor_perm is not None,
+                rtol=rtol,
+                atol=atol,
+            )
+            points = quadrature_rule.points
+            if tabletype in piecewise_ttypes:
+                points = points[:1]
+            shape = (1, 1, points.shape[0], math.prod(f.values.shape[-1] for f in tensor_factors))
+            tabulate = functools.partial(
+                _tabulate_tensor_product_table,
+                points,
+                cell,
+                element,
+                local_derivatives,
+                flat_component,
+                rtol,
+                atol,
+            )
+            mt_tables[mt] = UniqueTableReferenceT(
+                name=name,
+                values=TensorProductTablePlaceholder(shape, tabulate),
+                offset=offset,
+                block_size=stride,
+                ttype=tabletype,
+                is_permuted=False,
+                tensor_factors=tensor_factors,
+                tensor_permutation=tensor_perm,
+            )
+            deferred_tables[signature] = mt_tables[mt]
+            continue
 
         t: TableValues
         # Only permute quadrature rules for interior facets integrals and for
@@ -824,55 +950,6 @@ def build_optimized_tables(
         if is_new_table:
             _existing_tables[name] = tbl
 
-        cell_offset = 0
-
-        tensor_factors: list[UniqueTableReferenceT] | None = None
-        tensor_perm = None
-        factorisation = tensor_product_factorisation(element)
-        if (
-            use_sum_factorization
-            and factorisation is not None
-            and quadrature_factors is not None
-            # The table of an interpolation is contracted with the
-            # interpolation operator, which the 1D tables of its target
-            # element leave out, so it is accessed whole.
-            and interpolation is None
-        ):
-            factors, tensor_perm = factorisation
-            factors_for_mt: list[UniqueTableReferenceT] = []
-            for i, factor in enumerate(factors):
-                pts = quadrature_factors[i][0]
-                d = local_derivatives[i]
-                # Basix converts the points to the element's dtype.
-                sub_tbl = factor.tabulate(d, pts)[d]  # pyrefly: ignore [bad-argument-type]
-                # Apply the full table's tolerances to its factors too, so
-                # tabulation round-off does not hide exact zeros and units.
-                sub_tbl = clamp_table_small_numbers(sub_tbl, rtol=rtol, atol=atol)
-                sub_tbl = sub_tbl.reshape(1, 1, sub_tbl.shape[0], sub_tbl.shape[1])
-                for tensor_factor in all_tensor_factors:
-                    if equal_tables(tensor_factor.values, sub_tbl, rtol=rtol, atol=atol):
-                        factors_for_mt.append(tensor_factor)
-                        break
-                else:
-                    ut = UniqueTableReferenceT(
-                        name=f"FE_TF{tensor_n}_Q{quadrature_rule.id()}",
-                        values=sub_tbl,
-                        ttype="tensor_factor",
-                        is_permuted=False,
-                    )
-                    all_tensor_factors.append(ut)
-                    factors_for_mt.append(ut)
-                    mt_tables[ut.name] = ut
-                    tensor_n += 1
-            tensor_factors = factors_for_mt
-
-        if mt.restriction == "-" and isinstance(
-            mt.terminal, ufl.classes.FormArgument | ufl.Interpolate
-        ):
-            # offset = 0 or number of element dofs, if restricted to "-". For an
-            # interpolation these are the dofs of the argument it interpolates.
-            cell_offset = dof_element.dim
-
         offset = cell_offset + t["offset"]
         block_size = t["stride"]
         # tables is just np.arrays, mt_tables hold metadata too
@@ -932,6 +1009,85 @@ def is_uniform_table(table: npt.NDArray[np.floating], *, rtol: float, atol: floa
         np.allclose(table[0, 0, :, :], table[0, i, :, :], rtol=rtol, atol=atol)
         for i in range(1, table.shape[1])
     )
+
+
+def analyse_tensor_product_table_type(
+    factors: Sequence[npt.NDArray[np.float64]],
+    permuted_dofs: bool = False,
+    *,
+    rtol: float,
+    atol: float,
+) -> table_types:
+    """Analyse the type of a cell table from the 1D tables it's the tensor product of.
+
+    Gives the type `analyse_table_type` would find for the full table,
+    which has a single entity and permutation, after clamping, without
+    forming it. The factors must not be clamped: a product of entries can
+    exceed the tolerance even when one of them is below it. A factor counts
+    as constant, or as the identity, only within a tolerance tight enough
+    for the full table, so in borderline cases the result may be "uniform"
+    where the full table would be piecewise. If the full table's dofs are
+    permuted from the factors' order, it is not a quadrature table.
+    """
+    maxima = [float(np.max(np.abs(factor), initial=0.0)) for factor in factors]
+    # Every product clamps to zero if the largest one does
+    if math.prod(maxima) <= atol:
+        return "zeros"
+    # A change in one factor changes the product by at most that change times
+    # the other factors' maxima. Bound each factor's change so the product's
+    # total change, over all factors, is within atol.
+    tolerances = [
+        atol / (len(factors) * math.prod(maxima[:i] + maxima[i + 1 :])) for i in range(len(factors))
+    ]
+    if all(
+        is_piecewise_table(factor, rtol=0.0, atol=tol)
+        for factor, tol in zip(factors, tolerances, strict=True)
+    ):
+        # The full table is constant over the points, with this row
+        row = np.ones(1)
+        for factor in factors:
+            row = np.kron(row, factor[0, 0, 0, :])
+        return analyse_table_type(row.reshape(1, 1, 1, -1), rtol=rtol, atol=atol)
+    if not permuted_dofs and all(
+        is_quadrature_table(factor, rtol=0.0, atol=tol)
+        for factor, tol in zip(factors, tolerances, strict=True)
+    ):
+        return "quadrature"
+    return "uniform"
+
+
+class TensorProductTablePlaceholder:
+    """Stand-in for a tensor product table that isn't formed.
+
+    It has the shape of the table, but reading its values raises: code
+    generation reads the values of the 1D tensor factors instead.
+    """
+
+    def __init__(
+        self, shape: tuple[int, ...], tabulate: typing.Callable[[], npt.NDArray[np.float64]]
+    ):
+        """Initialise."""
+        self.shape = shape
+        self._tabulate = tabulate
+
+    def materialize(self) -> npt.NDArray[np.float64]:
+        """Tabulate the full table when the kernel needs it."""
+        table = self._tabulate()
+        assert table.shape == self.shape
+        return table
+
+    def _values_not_formed(self) -> typing.NoReturn:
+        raise RuntimeError(
+            "The values of a tensor product table aren't formed; use its tensor factors."
+        )
+
+    def __array__(self, *args: object, **kwargs: object) -> typing.NoReturn:
+        """Raise: the values aren't formed."""
+        self._values_not_formed()
+
+    def __getitem__(self, key: object) -> typing.NoReturn:
+        """Raise: the values aren't formed."""
+        self._values_not_formed()
 
 
 def analyse_table_type(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> table_types:
