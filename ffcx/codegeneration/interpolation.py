@@ -309,7 +309,10 @@ def _interpolate(
         term = L.ForRange(
             c, 0, value_size, [L.AssignAdd(dof, M[j][k * value_size + c] * value(k, c))]
         )
-    body = [L.Assign(dof, 0.0), L.ForRange(k, 0, matrix.shape[1] // value_size, [term])]
+    body: list[L.LNode] = [
+        L.Assign(dof, 0.0),
+        L.ForRange(k, 0, matrix.shape[1] // value_size, [term]),
+    ]
     return [L.ForRange(j, 0, num_dofs, over_blocks(body))]
 
 
