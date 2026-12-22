@@ -69,12 +69,11 @@ import logging
 import typing
 from time import time
 
-import numpy.typing as npt
-
 from ffcx.analysis import analyze_ufl_objects
 from ffcx.codegeneration.codegeneration import generate_code
 from ffcx.formatting import format_code
 from ffcx.ir.representation import compute_ir
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -99,7 +98,7 @@ def _visualise_format(visualise: bool | str | None) -> str | None:
 
 def compile_ufl_objects(
     ufl_objects: list[typing.Any],
-    options: dict[str, int | float | npt.DTypeLike],
+    options: Options,
     object_names: dict[int, str] | None = None,
     namespace: str | None = None,
     visualise: bool | str | None = None,
@@ -126,9 +125,7 @@ def compile_ufl_objects(
     cpu_time = time()
     analysis = analyze_ufl_objects(
         ufl_objects,
-        # pyrefly: ignore[bad-argument-type]
         options["scalar_type"],
-        # pyrefly: ignore[bad-argument-type]
         do_cancel_jacobian_products=options["do_cancel_jacobian_products"],
     )
     _print_timing(1, time() - cpu_time)

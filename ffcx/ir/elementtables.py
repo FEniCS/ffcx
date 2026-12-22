@@ -86,10 +86,10 @@ class UniqueTableReferenceT(typing.NamedTuple):
         bool  # If table is permuted (integral over interior facets) or mixed dimensional integrals.
     )
     ttype: table_types
-    # Optional table references, should not be none if table doesn't
-    # have tensor factors
-    offset: int | None = None
-    block_size: int | None = None
+    # Position and stride of the dofs in the element's dof layout, left at
+    # their defaults for 1D tensor-factor tables
+    offset: int = 0
+    block_size: int = 1
     tensor_factors: list["UniqueTableReferenceT"] | None = None
     # Element dof of each flat tensor product index, if not the index itself
     tensor_permutation: np.typing.NDArray[np.int32] | None = None
@@ -896,10 +896,10 @@ def build_optimized_tables(
 
 def is_zeros_table(
     table: npt.NDArray[np.floating], rtol: float = default_rtol, atol: float = default_atol
-) -> bool | np.bool_:
+) -> bool:
     """Check if table values are all zero."""
-    return np.prod(table.shape) == 0 or np.allclose(
-        table, np.zeros(table.shape), rtol=rtol, atol=atol
+    return bool(
+        np.prod(table.shape) == 0 or np.allclose(table, np.zeros(table.shape), rtol=rtol, atol=atol)
     )
 
 

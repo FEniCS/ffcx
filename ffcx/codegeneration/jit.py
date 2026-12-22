@@ -21,7 +21,6 @@ from collections.abc import Sequence
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import ModuleType
-from typing import cast
 
 import cffi
 import numpy as np
@@ -32,7 +31,7 @@ import ffcx
 import ffcx.naming
 from ffcx.codegeneration import get_include_path
 from ffcx.codegeneration.C.file_template import libraries as _libraries
-from ffcx.options import _OptionValue
+from ffcx.options import Options, _OptionValue
 
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
@@ -84,7 +83,7 @@ UFC_EXPRESSION_DECL = "\n".join(
 )
 
 
-def _compute_option_signature(options: dict[str, _OptionValue]) -> str:
+def _compute_option_signature(options: Options) -> str:
     """Return options signature (some options should not affect signature)."""
     return str(sorted(options.items()))
 
@@ -260,7 +259,6 @@ def compile_forms(
 
     try:
         decl = (
-            # pyrefly: ignore[no-matching-overload]
             UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
             + UFC_INTEGRAL_DECL
             + UFC_FORM_DECL
@@ -344,7 +342,6 @@ def compile_expressions(
 
     try:
         decl = (
-            # pyrefly: ignore[no-matching-overload]
             UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
             + UFC_INTEGRAL_DECL
             + UFC_FORM_DECL
@@ -386,7 +383,7 @@ def _compile_objects(
     ufl_objects: list[ufl.Form] | list[_Expression],
     object_names: list[str],
     module_name: str,
-    options: dict[str, _OptionValue],
+    options: Options,
     cache_dir: Path,
     cffi_extra_compile_args: list[str],
     cffi_verbose: bool,
@@ -409,7 +406,7 @@ def _compile_objects(
     # _Complex. Doing this here allows FFCx to be used for complex codegen on
     # Windows.
     if sys.platform.startswith("win32"):
-        if np.issubdtype(cast(npt.DTypeLike, options["scalar_type"]), np.complexfloating):
+        if np.issubdtype(options["scalar_type"], np.complexfloating):
             raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
         elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
             raise NotImplementedError("win32 platform does not support C99 _Complex numbers")

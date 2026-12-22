@@ -23,7 +23,7 @@ from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
 from ffcx.ir.representationutils import QuadratureRule
 from ffcx.ir.sumfactorisation import evaluation_order
-from ffcx.options import _OptionValue
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -186,7 +186,7 @@ class FFCXBackendDefinitions:
         entity_type: entity_types,
         integral_type: str,
         access: FFCXBackendAccess,
-        options: dict[str, _OptionValue],
+        options: Options,
     ):
         """Initialise."""
         # Store ir and options
@@ -275,7 +275,6 @@ class FFCXBackendDefinitions:
         bs = tabledata.block_size
         begin = tabledata.offset
         assert bs is not None
-        assert begin is not None
         end = begin + bs * (num_dofs - 1) + 1
 
         if ttype == "zeros":
@@ -387,7 +386,6 @@ class FFCXBackendDefinitions:
 
         num_dofs = tabledata.values.shape[3]
         begin = tabledata.offset
-        assert begin is not None
 
         assert num_scalar_dofs == num_dofs
 

@@ -25,11 +25,10 @@ Not supported:
 
 from __future__ import annotations
 
-import numbers
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
-from typing import SupportsFloat, SupportsInt, TypeAlias, cast
+from typing import TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -418,6 +417,11 @@ class MultiIndex(LExpr):
         index = self.local_index(idx)
         assert isinstance(index, Symbol)
         return index
+
+    def literal_values(self) -> list[int] | None:
+        """Get the index values, or None unless every index is a literal."""
+        values = [s.value for s in self.symbols if isinstance(s, LiteralInt)]
+        return values if len(values) == len(self.symbols) else None
 
     def intersection(self, other: MultiIndex) -> MultiIndex:
         """Get the intersection."""
@@ -836,10 +840,10 @@ def as_lexpr(node: object) -> LExpr:
     """
     if isinstance(node, LExpr):
         return node
-    elif isinstance(node, numbers.Integral):
-        return LiteralInt(int(cast(SupportsInt, node)))
-    elif isinstance(node, numbers.Real):
-        return LiteralFloat(float(cast(SupportsFloat, node)))
+    elif isinstance(node, int | np.integer):
+        return LiteralInt(node)
+    elif isinstance(node, float | np.floating):
+        return LiteralFloat(float(node))
     else:
         raise RuntimeError(f"Unexpected LExpr type {type(node)}:\n{node}")
 

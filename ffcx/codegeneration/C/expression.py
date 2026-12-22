@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import logging
 import textwrap
-from typing import cast
 
 import numpy as np
-import numpy.typing as npt
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import expression_template
@@ -21,12 +19,12 @@ from ffcx.codegeneration.common import template_keys
 from ffcx.codegeneration.expression_generator import ExpressionGenerator
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.ir.representation import ExpressionIR
-from ffcx.options import _OptionValue
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: ExpressionIR, options: dict[str, _OptionValue]) -> tuple[str, str]:
+def generator(ir: ExpressionIR, options: Options) -> tuple[str, str]:
     """Generate UFCx code for an expression."""
     logger.info("Generating code for expression:")
     assert len(ir.expression.integrand) == 1, "Expressions only support single quadrature rule"
@@ -48,7 +46,7 @@ def generator(ir: ExpressionIR, options: dict[str, _OptionValue]) -> tuple[str, 
     d["factory_name"] = factory_name
     parts = eg.generate()
 
-    scalar_type = cast(npt.DTypeLike, options["scalar_type"])
+    scalar_type = options["scalar_type"]
     format = Formatter(scalar_type)
     d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
     d["scalar_type"] = dtype_to_c_type(scalar_type)

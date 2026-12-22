@@ -13,6 +13,7 @@ import logging
 import os
 import os.path
 import pprint
+import typing
 import warnings
 from collections.abc import Collection
 from pathlib import Path
@@ -22,6 +23,25 @@ import numpy.typing as npt
 logger = logging.getLogger("ffcx")
 
 _OptionValue = int | float | npt.DTypeLike
+
+
+class Options(typing.TypedDict):
+    """Merged option values, as returned by `get_options`.
+
+    One key for each entry of `FFCX_DEFAULT_OPTIONS`.
+    """
+
+    language: str
+    scalar_type: npt.DTypeLike
+    sum_factorization: str
+    sum_factorization_stack_limit: int
+    sum_factorization_min_speedup: float
+    table_rtol: float
+    table_atol: float
+    verbosity: int
+    part: str
+    do_cancel_jacobian_products: bool
+
 
 FFCX_DEFAULT_OPTIONS = {
     "language": (str, "C", "Language to output kernel in", None),
@@ -134,7 +154,7 @@ def _load_options() -> tuple[dict[str, _OptionValue], dict[str, _OptionValue]]:
 
 def get_options(
     priority_options: dict[str, _OptionValue] | None = None,
-) -> dict[str, _OptionValue]:
+) -> Options:
     """Return (a copy of) the merged option values for FFCX.
 
     Args:
@@ -200,20 +220,21 @@ def get_options(
         )
         options["sum_factorization"] = replacement
 
-    # pyrefly: ignore[bad-argument-type]
-    logger.setLevel(int(options["verbosity"]))
+    # Every key is now a known option, set from the defaults if not elsewhere
+    merged = typing.cast(Options, options)
+    logger.setLevel(merged["verbosity"])
     # pformat dominates this function and runs on every JIT cache hit.
     if logger.isEnabledFor(logging.INFO):
         logger.info("Final option values")
-        logger.info(pprint.pformat(options))
+        logger.info(pprint.pformat(merged))
 
-    return options
+    return merged
 
 
-def get_language(options: dict[str, _OptionValue]) -> str:
+def get_language(options: Options) -> str:
     """Retrieve the language option from the options database.
 
     Applies for internal languages the alias conversion.
     """
-    lang = str(options.get("language", FFCX_DEFAULT_OPTIONS["language"][1]))
+    lang = options.get("language", FFCX_DEFAULT_OPTIONS["language"][1])
     return {"C": "ffcx.codegeneration.C", "numba": "ffcx.codegeneration.numba"}.get(lang, lang)

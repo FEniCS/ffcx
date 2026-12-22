@@ -6,7 +6,6 @@
 """FFCx/UFCx specific variable access."""
 
 import logging
-from typing import cast
 
 import basix.ufl
 import numpy as np
@@ -18,7 +17,7 @@ from ffcx.definitions import entity_types
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
 from ffcx.ir.representationutils import QuadratureRule
-from ffcx.options import _OptionValue
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -33,7 +32,7 @@ class FFCXBackendAccess:
         entity_type: entity_types,
         integral_type: str,
         symbols: FFCXBackendSymbols,
-        options: dict[str, _OptionValue],
+        options: Options,
         integration_domain_coordinate_element: basix.ufl._ElementBase | None = None,
     ):
         """Initialise."""
@@ -104,8 +103,6 @@ class FFCXBackendAccess:
 
         num_dofs = tabledata.values.shape[3]
         begin = tabledata.offset
-        assert begin is not None
-        assert tabledata.block_size is not None
         end = begin + tabledata.block_size * (num_dofs - 1) + 1
 
         if ttype == "ones" and (end - begin) == 1:
@@ -460,10 +457,9 @@ class FFCXBackendAccess:
             and tabledata.is_uniform
             and not tabledata.is_permuted
             and not tabledata.has_tensor_factorisation
-            and all(isinstance(i, L.LiteralInt) for i in dof_index.symbols)
+            and (values := dof_index.literal_values()) is not None
         ):
-            symbols = cast(list[L.LiteralInt], dof_index.symbols)
-            dof = np.ravel_multi_index([i.value for i in symbols], dof_index.sizes)
+            dof = np.ravel_multi_index(values, dof_index.sizes)
             return L.LiteralFloat(float(tabledata.values[0, 0, 0, dof])), []
 
         entity = self.symbols.entity(entity_type, restriction)

@@ -696,15 +696,12 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     def literal(value: complex | float | int) -> L.LExpr:
         return L.LiteralFloat(value) if isinstance(value, complex) else L.as_lexpr(value)
 
-    def product(args: list[L.LExpr]) -> L.LExpr:
-        return L.float_product(args)
-
     def build(terms: _Polynomial) -> L.LExpr:
         if not terms:
             return L.LiteralFloat(0.0)
         if len(terms) == 1:
             ((key, value),) = terms.items()
-            return product([literal(value), *[atoms[arg] for arg in key]])
+            return L.float_product([literal(value), *[atoms[arg] for arg in key]])
         counts = Counter(arg for key in terms for arg in sorted(set(key), key=repr))
 
         def priority(key: _FactorKey) -> tuple[int, int]:
@@ -723,11 +720,11 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
                     group[tuple(factors)] = value
                 else:
                     rest[key] = value
-            term = product([atoms[best], build(group)])
+            term = L.float_product([atoms[best], build(group)])
             return L.Sum([term, build(rest)]) if rest else term
         return L.Sum(
             [
-                product([literal(value), *[atoms[arg] for arg in key]])
+                L.float_product([literal(value), *[atoms[arg] for arg in key]])
                 for key, value in terms.items()
             ]
         )
@@ -784,7 +781,7 @@ def map_expressions(
     if isinstance(node, L.Section):
         return L.Section(
             node.name,
-            map_expressions(list(node.statements), fn),
+            map_expressions(node.statements, fn),
             typing.cast(list[L.Declaration], map_expressions(node.declarations, fn)),
             node.input,
             node.output,
@@ -792,13 +789,13 @@ def map_expressions(
             node.description,
         )
     if isinstance(node, L.StatementList):
-        return type(node)(map_expressions(list(node.statements), fn))
+        return type(node)(map_expressions(node.statements, fn))
     if isinstance(node, L.ForRange):
         return L.ForRange(
             node.index,
             node.begin,
             node.end,
-            map_expressions(list(node.body.statements), fn),
+            map_expressions(node.body.statements, fn),
             keep_rolled=node.keep_rolled,
             no_vectorize=node.no_vectorize,
             vectorize_across=node.vectorize_across,

@@ -17,6 +17,7 @@ from numpy import typing as npt
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.ir.representation import ExpressionIR, FormIR, IntegralIR
+from ffcx.options import Options
 
 
 class Formatter(Protocol):
@@ -36,25 +37,21 @@ class Formatter(Protocol):
 Note:
     Needs to be callable as file.generator.
 """
-file_generator = Callable[
-    [dict[str, int | float | npt.DTypeLike]], tuple[tuple[str, ...], tuple[str, ...]]
-]
+file_generator = Callable[[Options], tuple[tuple[str, ...], tuple[str, ...]]]
 
 """Form to source string.
 
 Note:
     Needs to be callable as form.generator.
 """
-form_generator = Callable[[FormIR, dict[str, int | float | npt.DTypeLike]], tuple[str, ...]]
+form_generator = Callable[[FormIR, Options], tuple[str, ...]]
 
 """Integral to source string.
 
 Note:
     Needs to be callable as integral.generator.
 """
-integral_generator = Callable[
-    [IntegralIR, basix.CellType, dict[str, int | float | npt.DTypeLike]], tuple[str, ...]
-]
+integral_generator = Callable[[IntegralIR, basix.CellType, Options], tuple[str, ...]]
 
 
 """Expression to source string.
@@ -62,6 +59,4 @@ integral_generator = Callable[
 Note:
     Needs to be callable as expression.generator.
 """
-expression_generator = Callable[
-    [ExpressionIR, dict[str, int | float | npt.DTypeLike]], tuple[str, ...]
-]
+expression_generator = Callable[[ExpressionIR, Options], tuple[str, ...]]

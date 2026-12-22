@@ -10,7 +10,6 @@ import logging
 import textwrap
 
 import basix
-from numpy import typing as npt
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.common import template_keys, tensor_sizes
@@ -18,13 +17,12 @@ from ffcx.codegeneration.integral_generator import IntegralGenerator
 from ffcx.codegeneration.numba import integral_template as ufcx_integrals
 from ffcx.codegeneration.numba.formatter import Formatter
 from ffcx.ir.representation import IntegralIR
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(
-    ir: IntegralIR, domain: basix.CellType, options: dict[str, int | float | npt.DTypeLike]
-) -> tuple[str]:
+def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple[str]:
     """Generate numba code for an integral.
 
     Args:
@@ -55,7 +53,6 @@ def generator(
     parts = ig.generate(domain)
 
     # Format code as string
-    # pyrefly: ignore[bad-argument-type]
     format = Formatter(options["scalar_type"])
     body = format(parts)
 

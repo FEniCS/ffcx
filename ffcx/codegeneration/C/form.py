@@ -17,12 +17,12 @@ import logging
 from ffcx.codegeneration.C import form_template
 from ffcx.codegeneration.common import integral_data, template_keys
 from ffcx.ir.representation import FormIR
-from ffcx.options import _OptionValue
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: FormIR, options: dict[str, _OptionValue]) -> tuple[str, str]:
+def generator(ir: FormIR, options: Options) -> tuple[str, str]:
     """Generate UFCx code for a form."""
     logger.info("Generating code for form:")
     logger.info(f"--- rank: {ir.rank}")

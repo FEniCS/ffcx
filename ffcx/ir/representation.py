@@ -56,7 +56,7 @@ from ffcx.ir.representationutils import (
     QuadratureRule,
     create_quadrature_points_and_weights,
 )
-from ffcx.options import _OptionValue
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -289,7 +289,7 @@ def compute_ir(
     analysis: UFLData,
     object_names: dict[int, str],
     prefix: str,
-    options: dict[str, _OptionValue],
+    options: Options,
     visualise: str | None,
 ) -> DataIR:
     """Compute intermediate representation."""
@@ -360,7 +360,7 @@ def compute_ir(
     integral_domains = {
         i.expression.name: set(j[0] for j in i.expression.integrand.keys()) for a in irs for i in a
     }
-    diagonalise = TensorPart.from_str(str(options["part"]))
+    diagonalise = TensorPart.from_str(options["part"])
     ir_forms = [
         _compute_form_ir(
             fd,
@@ -410,7 +410,7 @@ def _compute_integral_ir(
     kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
     object_names: dict[int, str],
     prefix: str,
-    options: dict[str, _OptionValue],
+    options: Options,
     visualise: str | None,
 ) -> list[IntegralIR]:
     """Compute intermediate representation for form integrals.
@@ -473,7 +473,7 @@ def _compute_integral_ir(
         ir = {
             "rank": form_data.rank,
             "enabled_coefficients": itg_data.enabled_coefficients,
-            "part": TensorPart.from_str(typing.cast(str, options["part"])),
+            "part": TensorPart.from_str(options["part"]),
         }
 
         # Use an explicit metadata name when supplied. Otherwise, derive a
@@ -780,7 +780,7 @@ def _compute_expression_ir(
     is_sub_kernel: bool,
     prefix: str,
     analysis: UFLData,
-    options: dict[str, _OptionValue],
+    options: Options,
     visualise: str | None,
     object_names: dict[int, str],
     kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],

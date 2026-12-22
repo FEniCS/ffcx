@@ -9,7 +9,6 @@ import logging
 import textwrap
 
 import numpy as np
-import numpy.typing as npt
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.common import template_keys, tensor_sizes
@@ -17,11 +16,12 @@ from ffcx.codegeneration.expression_generator import ExpressionGenerator
 from ffcx.codegeneration.numba import expression_template
 from ffcx.codegeneration.numba.formatter import Formatter
 from ffcx.ir.representation import ExpressionIR
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: ExpressionIR, options: dict[str, int | float | npt.DTypeLike]) -> tuple[str]:
+def generator(ir: ExpressionIR, options: Options) -> tuple[str]:
     """Generate UFCx code for an expression."""
     logger.info("Generating code for expression:")
     assert len(ir.expression.integrand) == 1, "Expressions only support single quadrature rule"
@@ -38,7 +38,6 @@ def generator(ir: ExpressionIR, options: dict[str, int | float | npt.DTypeLike])
     d["factory_name"] = factory_name
     parts = eg.generate()
 
-    # pyrefly: ignore[bad-argument-type]
     format = Formatter(options["scalar_type"])
     body = format(parts)
     d["tabulate_expression"] = textwrap.indent(body, "    ")

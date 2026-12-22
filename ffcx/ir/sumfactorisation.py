@@ -140,6 +140,13 @@ def _stage_keys(factor: int, tables: list[UniqueTableReferenceT]) -> list[_Stage
     return keys
 
 
+def outer_tables(key: _StageKey) -> tuple[str, ...]:
+    """Return the last direction's tables in a stage key, less the last argument's."""
+    last_tables = key[-1]
+    assert isinstance(last_tables, tuple)
+    return last_tables[:-1]
+
+
 class ContractionTerm(typing.NamedTuple):
     """An element tensor block and the integrand factor contracted into it."""
 
@@ -214,9 +221,7 @@ def _plan_group(terms: list[ContractionTerm]) -> ContractionGroup:
             list
         )
         for key in keys:
-            last_tables = key[-1]
-            assert isinstance(last_tables, tuple)
-            by_outer_tables[last_tables[:-1]].append(contributions[key])
+            by_outer_tables[outer_tables(key)].append(contributions[key])
         combined: list[list[ContractionTerm]] = []
         single: list[ContractionTerm] = []
         for members in by_outer_tables.values():

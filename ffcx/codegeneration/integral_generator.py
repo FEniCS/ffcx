@@ -57,6 +57,7 @@ from ffcx.ir.sumfactorisation import (
     SumFactorisationPlan,
     constant_arguments,
     contraction_stage_size,
+    outer_tables,
     unrolls_matrix_contraction,
 )
 
@@ -889,7 +890,7 @@ class IntegralGenerator:
         With precomputed element basis function values in quadrature points.
         """
         parts: list[L.LNode] = []
-        tables = cast(dict[str, np.ndarray], self.ir.expression.unique_tables[domain])
+        tables = self.ir.expression.unique_tables[domain]
         # Tables built for each cell are declared and filled by
         # `generate_sub_kernels` instead.
         interpolated = self.ir.expression.interpolated_tables.get(domain, {})
@@ -955,7 +956,7 @@ class IntegralGenerator:
         Padded points repeat the last point, so every value stays finite.
         """
         transposed: list[L.LNode] = []
-        unique_tables = cast(dict[str, np.ndarray], self.ir.expression.unique_tables[domain])
+        unique_tables = self.ir.expression.unique_tables[domain]
         for name, points in sorted(self._transposed_tables.items()):
             values = np.swapaxes(np.asarray(unique_tables[name]), -1, -2)
             pad = [(0, 0)] * (values.ndim - 1) + [(0, points - values.shape[-1])]
@@ -1065,17 +1066,14 @@ class IntegralGenerator:
             )
             assert factor is not None
             sizes = tuple(t.values.shape[-1] for t in data)
-            layout = []
-            for table in data:
-                assert table.block_size is not None and table.offset is not None
-                layout.append((table.block_size, table.offset))
+            layout = tuple((t.block_size, t.offset) for t in data)
             output = tuple(bs * index + offset for (bs, offset), index in zip(layout, indices))
             values = tables[tuple(t.name for t in data)]
             # A shared cellwise factor can multiply the sum of reference tables.
             # Merge only contributions with the same output map and dimensions.
             entries = groups[sizes, output]
             term_counts[sizes, output] += 1
-            layouts[sizes, output] = tuple(layout)
+            layouts[sizes, output] = layout
             key = expr_key(factor)
             # Preserve the unrolling of small constant-argument updates when
             # they are followed by a remaining quadrature contraction.
@@ -1496,9 +1494,7 @@ class IntegralGenerator:
         """
         A = self.backend.symbols.element_tensor
         arguments = [self.backend.symbols.argument_loop_index(k) for k in range(2)]
-        scalar_bytes = np.dtype(
-            cast(npt.DTypeLike, self.backend.access.options["scalar_type"])
-        ).itemsize
+        scalar_bytes = np.dtype(self.backend.access.options["scalar_type"]).itemsize
         width = self._simd_width
 
         out: list[L.Section] = []
@@ -1718,7 +1714,7 @@ class IntegralGenerator:
     @property
     def _simd_width(self) -> int:
         """Real scalars in one aligned SIMD vector."""
-        scalar_type = np.dtype(cast(npt.DTypeLike, self.backend.access.options["scalar_type"]))
+        scalar_type = np.dtype(self.backend.access.options["scalar_type"])
         real_bytes = scalar_type.itemsize
         if np.issubdtype(scalar_type, np.complexfloating):
             real_bytes //= 2
@@ -3056,9 +3052,7 @@ class IntegralGenerator:
         if key not in self._contraction_row_plans:
 
             def last_key(members: list[ContractionTerm]) -> tuple[str, ...]:
-                last_tables = members[0].stage_keys[-1][-1]
-                assert isinstance(last_tables, tuple)
-                return last_tables[:-1]
+                return outer_tables(members[0].stage_keys[-1])
 
             self._contraction_row_plans[key] = [
                 r._replace(
@@ -3174,14 +3168,12 @@ class IntegralGenerator:
         A_indices: list[L.LExpr] = []
         for i, index in enumerate(B_indices):
             tabledata = blockdata.ma_data[i].tabledata
-            offset: L.LExpr | int = (tabledata.offset or 0) if offsets is None else offsets[i]
+            offset: L.LExpr | int = tabledata.offset if offsets is None else offsets[i]
             scale = 1 if len(blockmap[i]) == 1 else tabledata.block_size
-            assert scale is not None
             permutation = tabledata.tensor_permutation
-            if all(isinstance(s, L.LiteralInt) for s in index.symbols):
-                dof = np.ravel_multi_index(
-                    [s.value for s in cast(list[L.LiteralInt], index.symbols)], index.sizes
-                )
+            values = index.literal_values()
+            if values is not None:
+                dof = np.ravel_multi_index(values, index.sizes)
                 if permutation is not None:
                     dof = permutation[dof]
                 # Class offsets apply to loop indices only
@@ -3207,7 +3199,7 @@ class IntegralGenerator:
         """
         offsets: list[L.LExpr | int] = []
         for slot in range(len(targets[0].blockdata.ma_data)):
-            values = [t.blockdata.ma_data[slot].tabledata.offset or 0 for t in targets]
+            values = [t.blockdata.ma_data[slot].tabledata.offset for t in targets]
             if len(set(values)) == 1:
                 offsets.append(values[0])
             else:
@@ -3747,9 +3739,6 @@ class IntegralGenerator:
             for i, b in enumerate(blockmap):
                 bs = blockdata.ma_data[i].tabledata.block_size
                 offset = blockdata.ma_data[i].tabledata.offset
-                # Only sum-factorisation tensor factors lack these, and they
-                # are never the table of a block's modified argument
-                assert bs is not None and offset is not None
                 b = tuple([(idx - offset) // bs for idx in b])
                 scalar_blockmap.append(b)
             block_groups[tuple(scalar_blockmap)].append(blockdata)
