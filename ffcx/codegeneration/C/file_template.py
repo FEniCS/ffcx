@@ -50,6 +50,57 @@ implementation_pre = """
 #include <ufcx.h>
 {extra_c_includes}
 
+// MSVC's CRT spells the integer-order Bessel functions with a leading
+// underscore and deprecates the POSIX names, so calling jn/yn directly
+// is a diagnostic there. Redirect them to the CRT names, after the
+// system headers so that their own declarations are not affected. No
+// other C library provides the underscored names, so the mapping is
+// guarded on MSVC alone.
+#if defined(_MSC_VER)
+#define jn(n, x) _jn((n), (x))
+#define yn(n, x) _yn((n), (x))
+#endif
+
+// Keep a short loop rolled. GCC and Clang otherwise unroll small constant
+// loops completely before loop vectorisation, which can leave contractions
+// over a few quadrature points as scalar code; kept as a loop, each runs as
+// whole SIMD vectors. Other compilers ignore the hint.
+#ifndef FFCX_KEEP_ROLLED
+#if defined(__clang__)
+#define FFCX_KEEP_ROLLED _Pragma("clang loop unroll(disable)")
+#elif defined(__GNUC__) && __GNUC__ >= 8
+#define FFCX_KEEP_ROLLED _Pragma("GCC unroll 1")
+#else
+#define FFCX_KEEP_ROLLED
+#endif
+#endif
+
+// Keep an outer loop scalar. Clang may vectorise a loop across its inner
+// loops, e.g. over quadrature points or test functions, turning contiguous
+// inner accesses into gathers and scatters; the inner loops vectorise
+// instead. GCC does not do this, and other compilers ignore the hint.
+#ifndef FFCX_NO_VECTORIZE
+#if defined(__clang__)
+#define FFCX_NO_VECTORIZE _Pragma("clang loop vectorize(disable)")
+#else
+#define FFCX_NO_VECTORIZE
+#endif
+#endif
+
+// Mark a point that no memory access is moved across. GCC's value
+// numbering walks back from each load over earlier stores, which in long
+// sum-factorised kernels costs more compile time than the rest of the
+// optimisation; a barrier ends the walk. Each contraction stage reads
+// only arrays the stages before it have finished writing, so nothing
+// across the barrier is lost. Other compilers need no barrier.
+#ifndef FFCX_COMPILER_BARRIER
+#if defined(__GNUC__)
+#define FFCX_COMPILER_BARRIER __asm__ volatile("" ::: "memory")
+#else
+#define FFCX_COMPILER_BARRIER
+#endif
+#endif
+
 """
 
 

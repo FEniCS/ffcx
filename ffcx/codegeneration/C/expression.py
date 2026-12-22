@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import textwrap
 
 import numpy as np
 
@@ -45,7 +46,15 @@ def generator(ir: ExpressionIR, options):
     parts = eg.generate()
 
     format = Formatter(options["scalar_type"])
-    d["tabulate_expression"] = format(parts)
+    d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
+    d["scalar_type"] = dtype_to_c_type(options["scalar_type"])
+    d["geom_type"] = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
+
+    if ir.is_sub_kernel:
+        # Called by name from the kernels that hold the proxy coefficient,
+        # which are generated after it in the same file, so nothing is declared.
+        d = {key: d[key] for key in template_keys(expression_template.sub_kernel)}
+        return "", expression_template.sub_kernel.format_map(d)
 
     if len(ir.original_coefficient_positions) > 0:
         d["original_coefficient_positions"] = f"original_coefficient_positions_{factory_name}"
@@ -58,10 +67,16 @@ def generator(ir: ExpressionIR, options):
         d["original_coefficient_positions"] = "NULL"
         d["original_coefficient_positions_init"] = ""
 
-    values = ", ".join(str(p) for p in points.flatten())
-    sizes = points.size
-    d["points_init"] = f"static double points_{factory_name}[{sizes}] = {{{values}}};"
-    d["points"] = f"points_{factory_name}"
+    if points.size > 0:
+        values = ", ".join(str(p) for p in points.flatten())
+        sizes = points.size
+        d["points_init"] = f"static double points_{factory_name}[{sizes}] = {{{values}}};"
+        d["points"] = f"points_{factory_name}"
+    else:
+        # An entity with topological dimension 0 (vertex) has a reference point with
+        # 0 components. A zero-length array is not VALID C, and MSVC rejects it.
+        d["points_init"] = ""
+        d["points"] = "NULL"
 
     if len(ir.expression.shape) > 0:
         values = ", ".join(str(i) for i in ir.expression.shape)
@@ -76,8 +91,6 @@ def generator(ir: ExpressionIR, options):
     d["num_constants"] = len(ir.constant_names)
     d["num_points"] = points.shape[0]
     d["entity_dimension"] = points.shape[1]
-    d["scalar_type"] = dtype_to_c_type(options["scalar_type"])
-    d["geom_type"] = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
     d["np_scalar_type"] = np.dtype(options["scalar_type"]).name
 
     d["rank"] = len(ir.expression.tensor_shape)
