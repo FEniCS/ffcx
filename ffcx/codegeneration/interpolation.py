@@ -293,12 +293,11 @@ def _interpolate(
     # [point][component][block component].
     matrix = basix_element.interpolation_matrix
     num_dofs = matrix.shape[0]
-    value_size = int(np.prod(basix_element.value_shape, dtype=int))
+    value_size = basix_element.value_size
     matrix = matrix.reshape(num_dofs, value_size, -1).transpose(0, 2, 1).reshape(num_dofs, -1)
     M = L.Symbol(f"{label}_M", dtype=L.DataType.REAL)
     declarations.append(L.ArrayDecl(M, values=matrix, const=True))
 
-    k = L.Symbol("ak", dtype=L.DataType.INT)
     k = L.Symbol("ak", dtype=L.DataType.INT)
     if value_size == 1:
         term: L.LNode = L.AssignAdd(dof, M[j][k] * value(k, block_component))
