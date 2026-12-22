@@ -675,6 +675,37 @@ def test_interpolate_derivative_piola_runtime_table(compile_args, source, target
     )
 
 
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_derivative_enriched_runtime_table(compile_args, shape):
+    """Derivatives of interpolations into an enriched space, with tables built per cell.
+
+    The space is DG1 enriched with the cubic bubble, or the blocked vector of
+    it. The Legendre variant of DG1 has integral moments as its degrees of
+    freedom, so the interpolation matrix is not the identity.
+    ``J(u) = |I(u)|^2 + c . I(|u|^2 u)`` interpolates ``u`` itself, with a table
+    known at compile time, and an expression non-linear in ``u``, whose
+    derivatives have tables built for each cell.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    enriched = basix.ufl.enriched_element(
+        [
+            basix.ufl.element("DG", cell, 1, lagrange_variant=basix.LagrangeVariant.legendre),
+            basix.ufl.element("Bubble", cell, 3),
+        ]
+    )
+    if shape:
+        enriched = basix.ufl.blocked_element(enriched, shape=shape)
+    W = ufl.FunctionSpace(domain, enriched)
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=shape))
+    u = ufl.Coefficient(V)
+    Iu, Inonlinear = ufl.Interpolate(u, W), ufl.Interpolate(ufl.inner(u, u) * u, W)
+    c = ufl.as_vector((1.0, -2.0)) if shape else -2.0
+    _assert_derivatives_exact(
+        (ufl.inner(Iu, Iu) + ufl.inner(c, Inonlinear)) * ufl.dx(degree=6), u, compile_args
+    )
+
+
 @_parametrize_symmetric
 def test_interpolate_derivative_mixed_runtime_table(compile_args, symmetric):
     """Derivatives of interpolations into a mixed space, with tables built per cell.
