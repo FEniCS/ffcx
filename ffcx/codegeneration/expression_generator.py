@@ -8,7 +8,7 @@
 import collections
 import logging
 from itertools import pairwise, product
-from typing import Any, cast
+from typing import Any
 
 import ufl
 
@@ -316,7 +316,7 @@ class ExpressionGenerator:
     def get_var(self, v: ufl.core.expr.Expr) -> L.LExpr | int:
         """Get a variable."""
         if v._ufl_is_literal_:
-            return cast(L.LExpr, L.ufl_to_lnodes(v))
+            return L.ufl_to_lnodes(v)
         return self.scope[v]
 
     def generate_partition(self, symbol: L.Symbol, F: ExpressionGraph, mode: str) -> list[L.LNode]:

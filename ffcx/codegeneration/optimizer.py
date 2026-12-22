@@ -447,12 +447,12 @@ def get_statements(statement: L.Statement | L.StatementList) -> list[L.LNode]:
         List of statements.
     """
     if isinstance(statement, L.StatementList):
-        return [statement.expr for statement in statement.statements]
+        return [typing.cast(L.Statement, child).expr for child in statement.statements]
     else:
         return [statement.expr]
 
 
-def check_dependency(statement: L.Statement, index: L.Symbol) -> bool:
+def check_dependency(statement: L.LExpr, index: L.LExpr) -> bool:
     """Check if a statement depends on a given index.
 
     Args:
@@ -534,11 +534,14 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
 
     # Get statements in the inner loop
     outer_loop = section.statements[0]
+    assert isinstance(outer_loop, L.ForRange)
     inner_loop = outer_loop.body.statements[0]
+    assert isinstance(inner_loop, L.ForRange)
 
     # Collect all expressions in the inner loop by corresponding RHS
     expressions = defaultdict(list)
     for body in inner_loop.body.statements:
+        assert isinstance(body, (L.Statement, L.StatementList))
         statements = get_statements(body)
         assert isinstance(statements, list)
         for statement in statements:
@@ -549,6 +552,7 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
 
     pre_loop: list[L.LNode] = []
     inner_body: list[L.LNode] = []
+    assert isinstance(outer_loop.begin, L.LiteralInt) and isinstance(outer_loop.end, L.LiteralInt)
     size = outer_loop.end.value - outer_loop.begin.value
     # Every hoisted temp's assignment is collected here and emitted as one
     # shared loop below, rather than one ForRange per temp -- many small
@@ -693,7 +697,7 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
         return L.LiteralFloat(value) if isinstance(value, complex) else L.as_lexpr(value)
 
     def product(args: list[L.LExpr]) -> L.LExpr:
-        return typing.cast(L.LExpr, L.as_lexpr(L.float_product(args)))
+        return L.float_product(args)
 
     def build(terms: _Polynomial) -> L.LExpr:
         if not terms:
@@ -750,6 +754,10 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
 
 
 @typing.overload
+def map_expressions(node: L.LExpr, fn: Callable[[L.LNode], L.LNode | None]) -> L.LExpr: ...
+
+
+@typing.overload
 def map_expressions(node: L.LNode, fn: Callable[[L.LNode], L.LNode | None]) -> L.LNode: ...
 
 
@@ -771,6 +779,7 @@ def map_expressions(
         return [map_expressions(n, fn) for n in node]
     replacement = fn(node)
     if replacement is not None:
+        assert not isinstance(node, L.LExpr) or isinstance(replacement, L.LExpr)
         return replacement
     if isinstance(node, L.Section):
         return L.Section(
@@ -820,6 +829,10 @@ def map_expressions(
             map_expressions(node.false, fn),
         )
     return node
+
+
+@typing.overload
+def substitute(node: L.LExpr, symbol: L.Symbol, value: L.LExpr) -> L.LExpr: ...
 
 
 @typing.overload

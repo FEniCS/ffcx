@@ -23,12 +23,16 @@ Not supported:
  Strings
 """
 
+from __future__ import annotations
+
 import numbers
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
+from typing import SupportsFloat, SupportsInt, TypeAlias, cast
 
 import numpy as np
+import numpy.typing as npt
 import ufl
 
 if sys.version_info >= (3, 12):
@@ -67,28 +71,28 @@ class PRECEDENCE:
     LOWEST = 15
 
 
-def is_zero_lexpr(lexpr):
+def is_zero_lexpr(lexpr: object) -> bool:
     """Check if an expression is zero."""
     return (isinstance(lexpr, LiteralFloat) and lexpr.value == 0.0) or (
         isinstance(lexpr, LiteralInt) and lexpr.value == 0
     )
 
 
-def is_one_lexpr(lexpr):
+def is_one_lexpr(lexpr: object) -> bool:
     """Check if an expression is one."""
     return (isinstance(lexpr, LiteralFloat) and lexpr.value == 1.0) or (
         isinstance(lexpr, LiteralInt) and lexpr.value == 1
     )
 
 
-def is_negative_one_lexpr(lexpr):
+def is_negative_one_lexpr(lexpr: object) -> bool:
     """Check if an expression is negative one."""
     return (isinstance(lexpr, LiteralFloat) and lexpr.value == -1.0) or (
         isinstance(lexpr, LiteralInt) and lexpr.value == -1
     )
 
 
-def float_product(factors):
+def float_product(factors: Iterable[_Operand]) -> LExpr:
     """Build product of float factors.
 
     Simplify ones and returning 1.0 if empty sequence.
@@ -97,7 +101,7 @@ def float_product(factors):
     if len(factors) == 0:
         return LiteralFloat(1.0)
     elif len(factors) == 1:
-        return factors[0]
+        return as_lexpr(factors[0])
     else:
         return Product(factors)
 
@@ -116,7 +120,7 @@ class DataType(Enum):
     NONE = 4
 
 
-def merge_dtypes(dtypes: list[DataType]):
+def merge_dtypes(dtypes: list[DataType]) -> DataType:
     """Promote dtype to SCALAR or REAL if either argument matches."""
     if DataType.NONE in dtypes:
         raise ValueError(f"Invalid DataType in LNodes {dtypes}")
@@ -135,11 +139,11 @@ def merge_dtypes(dtypes: list[DataType]):
 class LNode:
     """Base class for all AST nodes."""
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check for equality."""
         return NotImplemented
 
-    def __ne__(self, other):
+    def __ne__(self, other: object) -> bool:
         """Check for inequality."""
         return NotImplemented
 
@@ -151,12 +155,13 @@ class LExpr(LNode):
     """
 
     dtype = DataType.NONE
+    precedence: int
 
-    def __getitem__(self, indices) -> "ArrayAccess":
+    def __getitem__(self, indices: _Indices) -> ArrayAccess:
         """Get an item."""
         return ArrayAccess(self, indices)
 
-    def __neg__(self):
+    def __neg__(self) -> LExpr:
         """Negate."""
         if isinstance(self, LiteralFloat):
             return LiteralFloat(-self.value)
@@ -164,7 +169,7 @@ class LExpr(LNode):
             return LiteralInt(-self.value)
         return Neg(self)
 
-    def __add__(self, other):
+    def __add__(self, other: _Operand) -> LExpr:
         """Add."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -175,7 +180,7 @@ class LExpr(LNode):
             return Sub(self, other.arg)
         return Add(self, other)
 
-    def __radd__(self, other):
+    def __radd__(self, other: _Operand) -> LExpr:
         """Add."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -186,7 +191,7 @@ class LExpr(LNode):
             return Sub(other, self.arg)
         return Add(other, self)
 
-    def __sub__(self, other):
+    def __sub__(self, other: _Operand) -> LExpr:
         """Subtract."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -199,7 +204,7 @@ class LExpr(LNode):
             return LiteralInt(self.value - other.value)
         return Sub(self, other)
 
-    def __rsub__(self, other):
+    def __rsub__(self, other: _Operand) -> LExpr:
         """Subtract."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -210,7 +215,7 @@ class LExpr(LNode):
             return Add(other, self.arg)
         return Sub(other, self)
 
-    def __mul__(self, other):
+    def __mul__(self, other: _Operand) -> LExpr:
         """Multiply."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -229,7 +234,7 @@ class LExpr(LNode):
             return LiteralInt(self.value * other.value)
         return Mul(self, other)
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: _Operand) -> LExpr:
         """Multiply."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -246,7 +251,7 @@ class LExpr(LNode):
             return Neg(other)
         return Mul(other, self)
 
-    def __div__(self, other):
+    def __div__(self, other: _Operand) -> LExpr:
         """Divide."""
         other = as_lexpr(other)
         if is_zero_lexpr(other):
@@ -255,7 +260,7 @@ class LExpr(LNode):
             return self
         return Div(self, other)
 
-    def __rdiv__(self, other):
+    def __rdiv__(self, other: _Operand) -> LExpr:
         """Divide."""
         other = as_lexpr(other)
         if is_zero_lexpr(self):
@@ -269,6 +274,10 @@ class LExpr(LNode):
     __rtruediv__ = __rdiv__
     __floordiv__ = __div__
     __rfloordiv__ = __rdiv__
+
+
+_Operand: TypeAlias = LExpr | int | float | np.integer | np.floating
+_Indices: TypeAlias = _Operand | Sequence[_Operand]
 
 
 class LExprOperator(LExpr):
@@ -294,7 +303,7 @@ class LiteralFloat(LExprTerminal):
 
     precedence = PRECEDENCE.LITERAL
 
-    def __init__(self, value):
+    def __init__(self, value: float | complex):
         """Initialise."""
         assert isinstance(value, float | complex)
         self.value = value
@@ -304,15 +313,17 @@ class LiteralFloat(LExprTerminal):
             self.dtype = DataType.REAL
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, LiteralFloat) and self.value == other.value
 
-    def __float__(self):
+    def __float__(self) -> float:
         """Convert to float."""
-        return float(self.value)
+        if isinstance(self.value, complex):
+            raise TypeError("Cannot convert a complex literal to float.")
+        return self.value
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Representation."""
         return str(self.value)
 
@@ -322,22 +333,22 @@ class LiteralInt(LExprTerminal):
 
     precedence = PRECEDENCE.LITERAL
 
-    def __init__(self, value):
+    def __init__(self, value: int | np.integer):
         """Initialise."""
         assert isinstance(value, int | np.number)
-        self.value = value
+        self.value = int(value)
         self.dtype = DataType.INT
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, LiteralInt) and self.value == other.value
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(self.value)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Representation."""
         return str(self.value)
 
@@ -347,7 +358,7 @@ class Symbol(LExprTerminal):
 
     precedence = PRECEDENCE.SYMBOL
 
-    def __init__(self, name: str, dtype):
+    def __init__(self, name: str, dtype: DataType):
         """Initialise."""
         assert isinstance(name, str)
         assert name.replace("_", "").isalnum()
@@ -355,15 +366,15 @@ class Symbol(LExprTerminal):
         self.dtype = dtype
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, Symbol) and self.name == other.name
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(self.name)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Representation."""
         return self.name
 
@@ -389,20 +400,26 @@ class MultiIndex(LExpr):
             self.global_index = Sum(n * sym for n, sym in zip(stride[1:], symbols))
 
     @property
-    def dim(self):
+    def dim(self) -> int:
         """Dimension of the multi-index."""
         return len(self.sizes)
 
-    def size(self):
+    def size(self) -> np.integer:
         """Size of the multi-index."""
         return np.prod(self.sizes)
 
-    def local_index(self, idx):
+    def local_index(self, idx: int) -> LExpr:
         """Get the local index."""
         assert idx < len(self.symbols)
         return self.symbols[idx]
 
-    def intersection(self, other):
+    def loop_index(self, idx: int) -> Symbol:
+        """Get the symbol of a local loop index."""
+        index = self.local_index(idx)
+        assert isinstance(index, Symbol)
+        return index
+
+    def intersection(self, other: MultiIndex) -> MultiIndex:
         """Get the intersection."""
         symbols = []
         sizes = []
@@ -414,7 +431,7 @@ class MultiIndex(LExpr):
                 sizes.append(size)
         return MultiIndex(symbols, sizes)
 
-    def union(self, other):
+    def union(self, other: MultiIndex) -> MultiIndex:
         """Get the union.
 
         Note:
@@ -431,7 +448,7 @@ class MultiIndex(LExpr):
                 sizes.append(size)
         return MultiIndex(symbols, sizes)
 
-    def difference(self, other):
+    def difference(self, other: MultiIndex) -> MultiIndex:
         """Get the difference."""
         symbols = []
         sizes = []
@@ -441,7 +458,7 @@ class MultiIndex(LExpr):
                 sizes.append(size)
         return MultiIndex(symbols, sizes)
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(self.global_index.__repr__)
 
@@ -449,12 +466,12 @@ class MultiIndex(LExpr):
 class PrefixUnaryOp(LExprOperator):
     """Base class for unary operators."""
 
-    def __init__(self, arg):
+    def __init__(self, arg: _Operand):
         """Initialise."""
         self.arg = as_lexpr(arg)
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, type(self)) and self.arg == other.arg
 
@@ -464,21 +481,21 @@ class BinOp(LExprOperator):
 
     op: str
 
-    def __init__(self, lhs, rhs):
+    def __init__(self, lhs: _Operand, rhs: _Operand):
         """Initialise."""
         self.lhs = as_lexpr(lhs)
         self.rhs = as_lexpr(rhs)
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, type(self)) and self.lhs == other.lhs and self.rhs == other.rhs
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(self.lhs) + hash(self.rhs)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Representation."""
         return f"({self.lhs} {self.op} {self.rhs})"
 
@@ -486,7 +503,7 @@ class BinOp(LExprOperator):
 class ArithmeticBinOp(BinOp):
     """An artithmetic binary operator."""
 
-    def __init__(self, lhs, rhs):
+    def __init__(self, lhs: _Operand, rhs: _Operand):
         """Initialise."""
         self.lhs = as_lexpr(lhs)
         self.rhs = as_lexpr(rhs)
@@ -502,7 +519,7 @@ class CallOp(LExprOperator):
 
     op = ""
 
-    def __init__(self, function: str, args):
+    def __init__(self, function: str, args: Iterable[_Operand]):
         """Initialise.
 
         Args:
@@ -518,7 +535,7 @@ class NaryOp(LExprOperator):
 
     op = ""
 
-    def __init__(self, args):
+    def __init__(self, args: Iterable[_Operand]):
         """Initialise."""
         self.args = [as_lexpr(arg) for arg in args]
         self.dtype = self.args[0].dtype
@@ -526,7 +543,7 @@ class NaryOp(LExprOperator):
             self.dtype = merge_dtypes([self.dtype, arg.dtype])
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return (
             isinstance(other, type(self))
@@ -538,7 +555,7 @@ class NaryOp(LExprOperator):
         """Representation."""
         return f"{self.op} ".join(f"{i} " for i in self.args)
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(tuple(self.args))
 
@@ -549,7 +566,7 @@ class Neg(PrefixUnaryOp):
     precedence = PRECEDENCE.NEG
     op = "-"
 
-    def __init__(self, arg):
+    def __init__(self, arg: _Operand):
         """Initialise."""
         self.arg = as_lexpr(arg)
         self.dtype = self.arg.dtype
@@ -665,14 +682,14 @@ class MathFunction(LExprOperator):
 
     precedence = PRECEDENCE.HIGHEST
 
-    def __init__(self, func, args):
+    def __init__(self, func: str, args: Iterable[_Operand]):
         """Initialise."""
         self.function = func
         self.args = [as_lexpr(arg) for arg in args]
         self.dtype = self.args[0].dtype
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return (
             isinstance(other, type(self))
@@ -688,7 +705,7 @@ class AssignOp(BinOp):
     precedence = PRECEDENCE.ASSIGN
     sideeffect = True
 
-    def __init__(self, lhs, rhs):
+    def __init__(self, lhs: LExpr, rhs: _Operand):
         """Initialise."""
         assert isinstance(lhs, LNode)
         BinOp.__init__(self, lhs, rhs)
@@ -729,7 +746,7 @@ class ArrayAccess(LExprOperator):
 
     precedence = PRECEDENCE.SUBSCRIPT
 
-    def __init__(self, array, indices):
+    def __init__(self, array: LExpr | ArrayDecl, indices: _Indices):
         """Initialise."""
         # Typecheck array argument
         if isinstance(array, Symbol):
@@ -742,9 +759,8 @@ class ArrayAccess(LExprOperator):
             raise ValueError(f"Unexpected array type {type(array).__name__}")
 
         # Allow expressions or literals as indices
-        if not isinstance(indices, list | tuple):
-            indices = (indices,)
-        self.indices = tuple(as_lexpr(i) for i in indices)
+        operands = indices if isinstance(indices, Sequence) else (indices,)
+        self.indices = tuple(as_lexpr(i) for i in operands)
 
         # Early error checking for negative array dimensions
         if any(isinstance(i, int) and i < 0 for i in self.indices):
@@ -756,22 +772,23 @@ class ArrayAccess(LExprOperator):
                 raise ValueError("Invalid number of indices.")
             ints = (int, LiteralInt)
             if any(
-                (isinstance(i, ints) and isinstance(d, ints) and int(i) >= int(d))
+                (
+                    isinstance(i, LiteralInt)
+                    and isinstance(d, ints)
+                    and i.value >= (d.value if isinstance(d, LiteralInt) else d)
+                )
                 for i, d in zip(self.indices, array.sizes)
             ):
                 raise ValueError("Index value >= array dimension.")
 
     @override
-    def __getitem__(self, indices) -> "ArrayAccess":
+    def __getitem__(self, indices: _Indices) -> ArrayAccess:
         """Handle nested expr[i][j]."""
-        if isinstance(indices, list):
-            indices = tuple(indices)
-        elif not isinstance(indices, tuple):
-            indices = (indices,)
-        return ArrayAccess(self.array, self.indices + indices)
+        operands = tuple(indices) if isinstance(indices, Sequence) else (indices,)
+        return ArrayAccess(self.array, self.indices + operands)
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return (
             isinstance(other, type(self))
@@ -779,11 +796,11 @@ class ArrayAccess(LExprOperator):
             and self.indices == other.indices
         )
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Hash."""
         return hash(self.array)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Representation."""
         return str(self.array) + "[" + ", ".join(str(i) for i in self.indices) + "]"
 
@@ -793,7 +810,7 @@ class Conditional(LExprOperator):
 
     precedence = PRECEDENCE.CONDITIONAL
 
-    def __init__(self, condition, true, false):
+    def __init__(self, condition: _Operand, true: _Operand, false: _Operand):
         """Initialise."""
         self.condition = as_lexpr(condition)
         self.true = as_lexpr(true)
@@ -801,7 +818,7 @@ class Conditional(LExprOperator):
         self.dtype = merge_dtypes([self.true.dtype, self.false.dtype])
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return (
             isinstance(other, type(self))
@@ -811,7 +828,7 @@ class Conditional(LExprOperator):
         )
 
 
-def as_lexpr(node):
+def as_lexpr(node: object) -> LExpr:
     """Typechecks and wraps an object as a valid LExpr.
 
     Accepts LExpr nodes, treats int and float as literals.
@@ -820,9 +837,9 @@ def as_lexpr(node):
     if isinstance(node, LExpr):
         return node
     elif isinstance(node, numbers.Integral):
-        return LiteralInt(node)
+        return LiteralInt(int(cast(SupportsInt, node)))
     elif isinstance(node, numbers.Real):
-        return LiteralFloat(node)
+        return LiteralFloat(float(cast(SupportsFloat, node)))
     else:
         raise RuntimeError(f"Unexpected LExpr type {type(node)}:\n{node}")
 
@@ -830,12 +847,12 @@ def as_lexpr(node):
 class Statement(LNode):
     """Make an expression into a statement."""
 
-    def __init__(self, expr):
+    def __init__(self, expr: _Operand):
         """Initialise."""
         self.expr = as_lexpr(expr)
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, type(self)) and self.expr == other.expr
 
@@ -844,7 +861,7 @@ class Statement(LNode):
         return hash(self.expr)
 
 
-def as_statement(node):
+def as_statement(node: object) -> LNode:
     """Perform type checking on node and wrap in a suitable statement type if necessary."""
     if isinstance(node, Scope):
         return node
@@ -888,17 +905,17 @@ class Annotation(Enum):
 class Declaration(Statement):
     """Base class for all declarations."""
 
-    def __init__(self, symbol):
+    def __init__(self, symbol: Symbol):
         """Initialise."""
         self.symbol = symbol
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, type(self)) and self.symbol == other.symbol
 
 
-def is_declaration(node) -> bool:
+def is_declaration(node: object) -> bool:
     """Check if a node is a declaration."""
     return isinstance(node, VariableDecl) or isinstance(node, ArrayDecl)
 
@@ -923,7 +940,7 @@ class Section(LNode):
         """
         self.name = name
         self.description = description
-        self.statements = [as_statement(st) for st in statements]
+        self.statements: list[LNode] = [as_statement(st) for st in statements]
         self.annotations = annotations or []
         self.input = input or []
         self.declarations = declarations or []
@@ -935,7 +952,7 @@ class Section(LNode):
                 self.output.append(decl.symbol)
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         attributes = ("name", "input", "output", "annotations", "statements")
         return isinstance(other, type(self)) and all(
@@ -946,12 +963,12 @@ class Section(LNode):
 class StatementList(LNode):
     """A simple sequence of statements."""
 
-    def __init__(self, statements):
+    def __init__(self, statements: Iterable[object]):
         """Initialise."""
-        self.statements = [as_statement(st) for st in statements]
+        self.statements: list[LNode] = [as_statement(st) for st in statements]
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, type(self)) and self.statements == other.statements
 
@@ -959,7 +976,7 @@ class StatementList(LNode):
         """Hash."""
         return hash(tuple(self.statements))
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Representation."""
         return f"StatementList({self.statements})"
 
@@ -980,7 +997,7 @@ class Comment(Statement):
         self.comment = comment
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return isinstance(other, type(self)) and self.comment == other.comment
 
@@ -1012,7 +1029,7 @@ def commented_code_list(code: list[LNode] | LNode, comments: str | Sequence[str]
 class VariableDecl(Declaration):
     """Declare a variable, optionally define initial value."""
 
-    def __init__(self, symbol, value=None):
+    def __init__(self, symbol: Symbol, value: _Operand | None = None):
         """Initialise."""
         assert isinstance(symbol, Symbol)
         assert symbol.dtype is not None
@@ -1023,11 +1040,11 @@ class VariableDecl(Declaration):
         self.value = value
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         return (
             isinstance(other, type(self))
-            and self.typename == other.typename
+            and self.symbol.dtype == other.symbol.dtype
             and self.symbol == other.symbol
             and self.value == other.value
         )
@@ -1044,33 +1061,32 @@ class ArrayDecl(Declaration):
 
     """
 
-    def __init__(self, symbol, sizes=None, values=None, const=False):
+    def __init__(
+        self,
+        symbol: Symbol,
+        sizes: int | Sequence[int | LiteralInt] | None = None,
+        values: npt.ArrayLike | None = None,
+        const: bool = False,
+    ):
         """Initialise."""
         assert isinstance(symbol, Symbol)
         self.symbol = symbol
-        assert symbol.dtype
 
         if sizes is None:
-            assert values is not None
+            assert isinstance(values, np.ndarray)
             sizes = values.shape
         if isinstance(sizes, int):
             sizes = (sizes,)
         self.sizes = tuple(sizes)
 
-        if values is None:
-            assert sizes is not None
-
         # NB! No type checking, assuming nested lists of literal values. Not applying as_lexpr.
-        if isinstance(values, list | tuple):
-            self.values = np.asarray(values)
-        else:
-            self.values = values
+        self.values = None if values is None else np.asarray(values)
 
         self.const = const
         self.dtype = symbol.dtype
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         attributes = ("dtype", "symbol", "sizes", "values")
         return isinstance(other, type(self)) and all(
@@ -1082,7 +1098,7 @@ class ArrayDecl(Declaration):
         return hash(self.symbol)
 
 
-def is_simple_inner_loop(code):
+def is_simple_inner_loop(code: LNode) -> bool:
     """Check if code is a simple inner loop."""
     if isinstance(code, ForRange) and is_simple_inner_loop(code.body):
         return True
@@ -1091,7 +1107,7 @@ def is_simple_inner_loop(code):
     return False
 
 
-def depth(code) -> int:
+def depth(code: LNode) -> int:
     """Get depth of code."""
     if isinstance(code, ForRange):
         return 1 + depth(code.body)
@@ -1105,10 +1121,10 @@ class ForRange(Statement):
 
     def __init__(
         self,
-        index,
-        begin,
-        end,
-        body,
+        index: Symbol | MultiIndex,
+        begin: _Operand,
+        end: _Operand,
+        body: Sequence[object],
         keep_rolled: bool = False,
         no_vectorize: bool = False,
         vectorize_across: bool = False,
@@ -1131,12 +1147,12 @@ class ForRange(Statement):
         self.no_vectorize = no_vectorize
         self.vectorize_across = vectorize_across
 
-    def as_tuple(self):
+    def as_tuple(self) -> tuple[Symbol | MultiIndex, LExpr, LExpr, StatementList]:
         """Convert to a tuple."""
         return (self.index, self.begin, self.end, self.body)
 
     @override
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
         attributes = ("index", "begin", "end", "body")
         return isinstance(other, type(self)) and all(
@@ -1148,7 +1164,7 @@ class ForRange(Statement):
         return hash(self.as_tuple())
 
 
-def _math_function(op, *args):
+def _math_function(op: ufl.core.expr.Expr, *args: LExpr) -> LExpr:
     """Get a math function."""
     name = op._ufl_handler_name_
     dtype = args[0].dtype
@@ -1166,7 +1182,7 @@ def _math_function(op, *args):
 _POWER_EXPAND_RANGE = range(-2, 5)
 
 
-def _power(op, base, exponent):
+def _power(op: ufl.core.expr.Expr, base: LExpr, exponent: LExpr) -> LExpr:
     """Get a power expression, expanding small integer exponents.
 
     ``pow(x, n)`` is a libm call GCC only folds into multiplications for
@@ -1242,24 +1258,25 @@ _ufl_call_lookup: dict[
 }
 
 
-def ufl_to_lnodes(operator, *args):
+def ufl_to_lnodes(operator: ufl.core.expr.Expr, *args: LExpr | int) -> LExpr:
     """Call appropriate handler, depending on the type of operator."""
     optype = type(operator)
     if optype in _ufl_call_lookup:
-        return _ufl_call_lookup[optype](operator, *args)
+        return _ufl_call_lookup[optype](operator, *(as_lexpr(arg) for arg in args))
     else:
         raise RuntimeError(f"Missing lookup for expr type {optype}.")
 
 
-def create_nested_for_loops(indices: list[MultiIndex], body):
+def create_nested_for_loops(indices: list[MultiIndex], body: LNode | Sequence[LNode]) -> LNode:
     """Create nested for loops over list of indices.
 
     The depth of the nested for loops is equal to the sub-indices for all
     MultiIndex combined.
     """
     ranges = [r for idx in indices for r in idx.sizes]
-    indices = [idx.local_index(i) for idx in indices for i in range(len(idx.sizes))]
-    depth = len(ranges)
-    for i in reversed(range(depth)):
-        body = ForRange(indices[i], 0, ranges[i], body=[body])
-    return body
+    loop_indices = [idx.local_index(i) for idx in indices for i in range(len(idx.sizes))]
+    nested: LNode | list[LNode] = body if isinstance(body, LNode) else list(body)
+    for index, extent in reversed(list(zip(loop_indices, ranges))):
+        assert isinstance(index, (Symbol, MultiIndex))
+        nested = ForRange(index, 0, extent, body=[nested])
+    return nested if isinstance(nested, LNode) else StatementList(nested)

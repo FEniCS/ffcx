@@ -15,9 +15,8 @@ import math
 import platform
 import sys
 import typing
-from collections.abc import Callable, Collection
-from numbers import Integral
-from typing import Any, cast
+from collections.abc import Callable, Collection, Iterable, Sequence
+from typing import cast
 
 import basix
 import numpy as np
@@ -26,6 +25,7 @@ import ufl
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
+from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.definitions import create_dof_index, create_quadrature_index
 from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.optimizer import (
@@ -45,7 +45,8 @@ from ffcx.codegeneration.optimizer import (
 from ffcx.codegeneration.optimizer import (
     map_expressions as _map_expressions,
 )
-from ffcx.ir.elementtables import piecewise_ttypes
+from ffcx.ir.analysis.graph import ExpressionGraph
+from ffcx.ir.elementtables import UniqueTableReferenceT, piecewise_ttypes
 from ffcx.ir.integral import BlockDataT, CommonExpressionIR, TensorPart
 from ffcx.ir.representation import IntegralIR
 from ffcx.ir.representationutils import QuadratureRule
@@ -60,6 +61,16 @@ from ffcx.ir.sumfactorisation import (
 )
 
 logger = logging.getLogger("ffcx")
+
+_Key = tuple[object, ...]
+_BlockMap = tuple[tuple[int, ...], ...]
+_BlockLayout = tuple[tuple[int, int], ...]
+_ReferenceKey = tuple[tuple[int, ...], tuple[L.LExpr, ...]]
+_ReferenceTerm = tuple[L.LExpr | int, npt.NDArray[np.float64]]
+_BlockedUpdate = tuple[_BlockLayout, L.LExpr, list[_ReferenceTerm]]
+_Polynomial = dict[tuple[int, ...], complex | float | int]
+_ContractionKey = tuple[int, str, str]
+_RowSignature = tuple[tuple[_ContractionKey, int], ...]
 
 
 class _Stage:
@@ -174,18 +185,11 @@ def _fw_cache_tile_size(n_fw: int, num_points: int) -> int | None:
     return tile
 
 
-def extract_dtype(v, vops: list[Any]):
+def extract_dtype(v: ufl.core.expr.Expr, vops: Sequence[L.LExpr | int]) -> L.DataType:
     """Extract dtype from ufl expression v and its operands."""
     dtypes = []
     for op in vops:
-        if hasattr(op, "dtype"):
-            dtypes.append(op.dtype)
-        elif hasattr(op, "symbol"):
-            dtypes.append(op.symbol.dtype)
-        elif isinstance(op, Integral):
-            dtypes.append(L.DataType.INT)
-        else:
-            raise RuntimeError(f"Not expecting this type of operand {type(op)}")
+        dtypes.append(op.dtype if isinstance(op, L.LExpr) else L.DataType.INT)
     is_cond = isinstance(v, ufl.classes.Condition)
     if is_cond:
         return L.DataType.BOOL
@@ -195,7 +199,7 @@ def extract_dtype(v, vops: list[Any]):
     return L.merge_dtypes(dtypes)
 
 
-def _contains_vectorizable_mathfunction(node) -> bool:
+def _contains_vectorizable_mathfunction(node: object) -> bool:
     """Return whether *node* contains a math call targeted by libmvec."""
     if isinstance(node, list):
         return any(_contains_vectorizable_mathfunction(n) for n in node)
@@ -232,7 +236,7 @@ _LIBRARY_MATH_FUNCTIONS = frozenset(
 )
 
 
-def _library_calls(node) -> list[L.MathFunction]:
+def _library_calls(node: object) -> list[L.MathFunction]:
     """Return the library math calls in an expression, outermost first."""
     if isinstance(node, L.MathFunction) and node.function in _LIBRARY_MATH_FUNCTIONS:
         return [node]
@@ -272,7 +276,9 @@ def _strided_update(outer: L.ForRange, inner: L.ForRange, tensor: str) -> bool:
     return False
 
 
-def _keep_outer_loops_scalar(node, indices: frozenset[str], min_inner: int, tensor: str) -> int:
+def _keep_outer_loops_scalar(
+    node: object, indices: frozenset[str], min_inner: int, tensor: str
+) -> int:
     """Mark loops whose inner loops should vectorise instead of themselves.
 
     Clang may vectorise a loop across its inner loops. That suits short
@@ -299,14 +305,14 @@ def _keep_outer_loops_scalar(node, indices: frozenset[str], min_inner: int, tens
             node.no_vectorize = True
         trips = 0
         if isinstance(node.begin, L.LiteralInt) and isinstance(node.end, L.LiteralInt):
-            trips = int(node.end.value - node.begin.value)
+            trips = node.end.value - node.begin.value
         return max(inner, trips)
     if isinstance(node, (L.Section, L.StatementList)):
         return _keep_outer_loops_scalar(list(node.statements), indices, min_inner, tensor)
     return 0
 
 
-def _allow_vectorizing_across(node) -> None:
+def _allow_vectorizing_across(node: object) -> None:
     """Exempt every loop in a code tree from _keep_outer_loops_scalar."""
     if isinstance(node, list):
         for n in node:
@@ -325,7 +331,7 @@ def _supports_vector_math_loop_split() -> bool:
     return sys.platform.startswith("linux") and platform.machine().lower() in {"amd64", "x86_64"}
 
 
-def _flat_statements(statements) -> list[L.LNode]:
+def _flat_statements(statements: Iterable[L.LNode]) -> list[L.LNode]:
     """Flatten nested statement lists into one list of statements."""
     out: list[L.LNode] = []
     for s in statements:
@@ -336,21 +342,21 @@ def _flat_statements(statements) -> list[L.LNode]:
     return out
 
 
-def _references(node, symbol: L.Symbol) -> bool:
+def _references(node: object, symbol: L.Symbol) -> bool:
     """Return whether *node* refers to *symbol* anywhere."""
     if isinstance(node, L.Symbol):
         return node.name == symbol.name
     return any(_references(child, symbol) for child in children(node))
 
 
-def _writes_symbol(node, symbol: L.Symbol) -> bool:
+def _writes_symbol(node: object, symbol: L.Symbol) -> bool:
     """Return whether *node* assigns to an entry of the array *symbol*."""
     if isinstance(node, L.AssignOp):
         return isinstance(node.lhs, L.ArrayAccess) and node.lhs.array == symbol
     return any(_writes_symbol(child, symbol) for child in children(node))
 
 
-def _is_index(node, index: L.Symbol) -> bool:
+def _is_index(node: object, index: L.Symbol) -> bool:
     """Return whether *node* is the loop index itself.
 
     Accepts the index wrapped as a one-term sum, or as a product with unit
@@ -380,7 +386,7 @@ def _tables_indexed_last_by(
     """
     found: set[str] = set()
 
-    def visit(node) -> bool:
+    def visit(node: object) -> bool:
         if isinstance(node, L.Symbol):
             return node.name != index.name
         if isinstance(node, L.ArrayAccess) and _references(node, index):
@@ -398,7 +404,9 @@ def _tables_indexed_last_by(
     return found if all(visit(e) for e in exprs) else None
 
 
-def _contraction_nest(section: L.Section, A: L.Symbol, arguments: list[L.Symbol]):
+def _contraction_nest(
+    section: L.Section, A: L.Symbol, arguments: list[L.Symbol]
+) -> tuple[int, list[L.Symbol], dict[L.Symbol, int], list[L.AssignAdd]] | None:
     """Return the loop nest of a contraction section that updates A.
 
     Returns ``(position, indices, ranges, updates)`` for a section whose only
@@ -434,14 +442,16 @@ def _contraction_nest(section: L.Section, A: L.Symbol, arguments: list[L.Symbol]
         or not all(isinstance(loop.end, L.LiteralInt) for loop in loops)
     ):
         return None
-    ranges = {cast(L.Symbol, loop.index): int(loop.end.value) for loop in loops}
+    ranges = {cast(L.Symbol, loop.index): cast(L.LiteralInt, loop.end).value for loop in loops}
     if len(loops) == 1:
         indices = [cast(L.Symbol, loops[0].index)]
     elif set(ranges) == set(arguments):
         indices = list(arguments)
     else:
         return None
-    updates = [s.expr for s in inner if isinstance(s, L.Statement)]
+    updates = [
+        s.expr for s in inner if isinstance(s, L.Statement) and isinstance(s.expr, L.AssignAdd)
+    ]
     if not all(
         isinstance(u.lhs, L.ArrayAccess) and u.lhs.array == A and not _references(u.rhs, A)
         for u in updates
@@ -450,14 +460,14 @@ def _contraction_nest(section: L.Section, A: L.Symbol, arguments: list[L.Symbol]
     return position, indices, ranges, updates
 
 
-def _evaluate_index(node, values: dict[str, int]) -> int:
+def _evaluate_index(node: object, values: dict[str, int]) -> int:
     """Evaluate an integer index expression for given loop index values."""
     if isinstance(node, (list, tuple)):
         if len(node) != 1:
             raise ValueError("Expecting a flattened index.")
         return _evaluate_index(node[0], values)
     if isinstance(node, L.LiteralInt):
-        return int(node.value)
+        return node.value
     if isinstance(node, L.Symbol):
         return values[node.name]
     if isinstance(node, L.MultiIndex):
@@ -477,7 +487,7 @@ def _evaluate_index(node, values: dict[str, int]) -> int:
     raise ValueError(f"Cannot evaluate index {node!r}.")
 
 
-def _signed_column(values) -> tuple[int, tuple[float, ...]]:
+def _signed_column(values: Iterable[float]) -> tuple[int, tuple[float, ...]]:
     """Return the sign of the first nonzero value and the values scaled to make it positive."""
     column = tuple(float(x) for x in values)
     sign = -1 if next((v for v in column if v), 1) < 0 else 1
@@ -540,7 +550,7 @@ def _mirror_lower(local: L.Symbol, indices: list[L.Symbol], n: int, width: int) 
     ]
 
 
-def _repeated_work(node, work: Callable[[Any], int], declarations: bool) -> int | None:
+def _repeated_work(node: object, work: Callable[[object], int], declarations: bool) -> int | None:
     """Sum the work of statements in a code tree, repeated by literal loop trip counts.
 
     Returns None for a node that is not a list, section or loop, and 0 for
@@ -561,13 +571,13 @@ def _repeated_work(node, work: Callable[[Any], int], declarations: bool) -> int 
     return None
 
 
-def _contraction_work(node) -> int:
+def _contraction_work(node: object) -> int:
     """Estimate statically repeated scalar statements in a contraction tree."""
     work = _repeated_work(node, _contraction_work, declarations=False)
     return int(isinstance(node, L.Statement)) if work is None else work
 
 
-def _arithmetic_work(node) -> int:
+def _arithmetic_work(node: object) -> int:
     """Estimate scalar arithmetic in one evaluation of a generated section."""
     work = _repeated_work(node, _arithmetic_work, declarations=True)
     if work is not None:
@@ -598,7 +608,7 @@ def _arithmetic_work(node) -> int:
 class IntegralGenerator:
     """Integral generator."""
 
-    def __init__(self, ir: IntegralIR, backend):
+    def __init__(self, ir: IntegralIR, backend: FFCXBackend):
         """Initialise."""
         # Store ir
         self.ir = ir
@@ -617,7 +627,7 @@ class IntegralGenerator:
         self.init_scopes()
 
         # Cache
-        self.temp_symbols: dict[Any, L.Symbol] = {}
+        self.temp_symbols: dict[_Key, L.Symbol] = {}
 
         # Scalar symbol name -> (lhs, rhs) of its defining two-factor
         # product, if any. Lets generate_block_parts spot several block
@@ -655,18 +665,24 @@ class IntegralGenerator:
         # Integrand factors cached in arrays stacked over a class of rows:
         # the array, the factor's row in it and the number of rows
         self._stacked_caches: dict[int, tuple[L.Symbol, int, int]] = {}
-        self._interned: dict[tuple, int] = {}
-        self._polynomials: dict[str, dict[str, dict[tuple[int, ...], Any]]] = {}
+        self._interned: dict[_Key, int] = {}
+        self._polynomials: dict[str, dict[str, _Polynomial]] = {}
 
-    def init_scopes(self):
+    def init_scopes(self) -> None:
         """Initialize variable scope dicts."""
         # One scope per quadrature rule. The piecewise values of a rule hold
         # at the points of that rule only, so no rule reads another's scope.
-        self.scopes = {
-            quadrature_rule: {} for quadrature_rule in self.ir.expression.integrand.keys()
-        }
+        self.scopes: dict[
+            tuple[basix.CellType | str, QuadratureRule], dict[ufl.core.expr.Expr, L.LExpr | int]
+        ] = {quadrature_rule: {} for quadrature_rule in self.ir.expression.integrand.keys()}
 
-    def set_var(self, quadrature_rule, domain, v, vaccess):
+    def set_var(
+        self,
+        quadrature_rule: QuadratureRule,
+        domain: basix.CellType,
+        v: ufl.core.expr.Expr,
+        vaccess: L.LExpr | int,
+    ) -> None:
         """Set a new variable in variable scope dicts.
 
         Args:
@@ -677,7 +693,9 @@ class IntegralGenerator:
         """
         self.scopes[(domain, quadrature_rule)][v] = vaccess
 
-    def get_var(self, quadrature_rule, domain, v):
+    def get_var(
+        self, quadrature_rule: QuadratureRule, domain: basix.CellType, v: ufl.core.expr.Expr
+    ) -> L.LExpr | int | None:
         """Lookup ufl expression v in the scope of a quadrature rule.
 
         Returns the LNodes expression to access the value in the code, or
@@ -687,23 +705,23 @@ class IntegralGenerator:
             return L.ufl_to_lnodes(v)
         return self.scopes[(domain, quadrature_rule)].get(v)
 
-    def new_temp_symbol(self, basename, dtype=L.DataType.SCALAR):
+    def new_temp_symbol(self, basename: str, dtype: L.DataType = L.DataType.SCALAR) -> L.Symbol:
         """Create a new code symbol named basename + running counter."""
         name = f"{basename}{self.symbol_counters[basename]:d}"
         self.symbol_counters[basename] += 1
         return L.Symbol(name, dtype=dtype)
 
-    def get_temp_symbol(self, tempname, key):
+    def get_temp_symbol(self, tempname: str, key: _Key) -> tuple[L.Symbol, bool]:
         """Get a temporary symbol."""
         key = (tempname,) + key
         s = self.temp_symbols.get(key)
         defined = s is not None
-        if not defined:
+        if s is None:
             s = self.new_temp_symbol(tempname)
             self.temp_symbols[key] = s
         return s, defined
 
-    def generate(self, domain: basix.CellType):
+    def generate(self, domain: basix.CellType) -> L.StatementList:
         """Generate entire tabulate_tensor body.
 
         Assumes that the code returned from here will be wrapped in a
@@ -928,13 +946,13 @@ class IntegralGenerator:
         for name in names:
             self.backend.symbols.element_tables[name] = L.Symbol(name, dtype=L.DataType.REAL)
 
-    def _padded(self, name: str, values) -> np.ndarray:
+    def _padded(self, name: str, values: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """Return table values zero-padded along the last axis as loops require."""
         values = np.asarray(values)
         size = self._padded_tables.get(name, values.shape[-1])
         return np.pad(values, [(0, 0)] * (values.ndim - 1) + [(0, size - values.shape[-1])])
 
-    def declare_table(self, name, table) -> list[L.ArrayDecl]:
+    def declare_table(self, name: str, table: npt.ArrayLike) -> list[L.ArrayDecl]:
         """Declare a registered table, padded as the loops reading it require."""
         table_symbol = self.backend.symbols.element_tables[name]
         return [L.ArrayDecl(table_symbol, values=self._padded(name, table), const=True)]
@@ -1039,16 +1057,15 @@ class IntegralGenerator:
             contraction = "q,qi->i" if len(pair) == 1 else "q,qi,qj->ij"
             tables[names] = np.einsum(contraction, quadrature_rule.weights, *argument_values)
 
-        groups: dict[tuple, dict[tuple, tuple[L.LExpr, np.ndarray]]] = collections.defaultdict(dict)
-        term_counts: collections.Counter[tuple] = collections.Counter()
-        layouts: dict[tuple, tuple[tuple[Any, Any], ...]] = {}
+        groups: dict[_ReferenceKey, dict[_Key, _ReferenceTerm]] = collections.defaultdict(dict)
+        term_counts: collections.Counter[_Key] = collections.Counter()
+        layouts: dict[_ReferenceKey, _BlockLayout] = {}
         F = integrand["factorization"]
         A = self.backend.symbols.element_tensor
         shape = self.ir.expression.tensor_shape
         indices = [self.backend.symbols.argument_loop_index(k) for k in range(len(shape))]
         for block in blocks:
             data = [ma.tabledata for ma in block.ma_data]
-            assert all(t.block_size is not None and t.offset is not None for t in data)
             factor = self.get_var(
                 quadrature_rule,
                 domain,
@@ -1056,13 +1073,17 @@ class IntegralGenerator:
             )
             assert factor is not None
             sizes = tuple(t.values.shape[-1] for t in data)
-            output = tuple(t.block_size * index + t.offset for t, index in zip(data, indices))
+            layout = []
+            for table in data:
+                assert table.block_size is not None and table.offset is not None
+                layout.append((table.block_size, table.offset))
+            output = tuple(bs * index + offset for (bs, offset), index in zip(layout, indices))
             values = tables[tuple(t.name for t in data)]
             # A shared cellwise factor can multiply the sum of reference tables.
             # Merge only contributions with the same output map and dimensions.
             entries = groups[sizes, output]
             term_counts[sizes, output] += 1
-            layouts[sizes, output] = tuple((t.block_size, t.offset) for t in data)
+            layouts[sizes, output] = tuple(layout)
             key = expr_key(factor)
             # Preserve the unrolling of small constant-argument updates when
             # they are followed by a remaining quadrature contraction.
@@ -1075,10 +1096,10 @@ class IntegralGenerator:
                 entries[key] = (factor, values)
 
         declarations: list[L.LNode] = []
-        symbols: dict[tuple, L.Symbol] = {}
+        symbols: dict[_Key, L.Symbol] = {}
         loops: dict[tuple[int, ...], list[L.LNode]] = collections.defaultdict(list)
         # Unflattened updates with their (block size, offset) per argument
-        updates: dict[tuple[int, ...], list] = collections.defaultdict(list)
+        updates: dict[tuple[int, ...], list[_BlockedUpdate]] = collections.defaultdict(list)
         table_bytes = 0
         for (sizes, output), entries in groups.items():
             # A full contiguous tensor has no row boundaries to preserve. One
@@ -1166,7 +1187,7 @@ class IntegralGenerator:
         self,
         indices: list[L.Symbol],
         sizes: tuple[int, ...],
-        updates: list[tuple[tuple[tuple[Any, Any], ...], L.LExpr, list]],
+        updates: list[_BlockedUpdate],
         layout: tuple[int, int, dict[int, dict[int, int]]] | None,
     ) -> list[L.LNode] | None:
         """Contract a blocked rank-two tensor one test dof at a time.
@@ -1210,9 +1231,9 @@ class IntegralGenerator:
         self,
         indices: list[L.Symbol],
         sizes: tuple[int, ...],
-        updates: list[tuple[tuple[tuple[Any, Any], ...], L.LExpr, list]],
+        updates: list[_BlockedUpdate],
         layout: tuple[int, int, dict[int, dict[int, int]]] | None,
-        flat_table,
+        flat_table: Callable[[L.Symbol], L.Symbol],
     ) -> list[L.LNode] | None:
         """Contract a symmetric blocked rank-two tensor from its upper blocks.
 
@@ -1242,7 +1263,7 @@ class IntegralGenerator:
         if bs * (bs - 1) // 2 < 3 or len(kept) * n * n * 8 > _MAX_SYMMETRIC_LOCAL_BYTES:
             return None
 
-        def totals(k):
+        def totals(k: int) -> dict[int, npt.NDArray[np.float64]]:
             out: dict[int, np.ndarray] = {}
             for factor, values in updates[k][2]:
                 key = self._value_key(factor)
@@ -1263,7 +1284,7 @@ class IntegralGenerator:
         # Compute each kept block in one contiguous loop over all its entries.
         entry = L.Symbol(f"{test.name}{trial.name}", L.DataType.INT)
 
-        def flatten(node):
+        def flatten(node: L.LNode) -> L.LExpr | None:
             if (
                 isinstance(node, L.ArrayAccess)
                 and node.array.name.startswith("RI_")
@@ -1349,7 +1370,9 @@ class IntegralGenerator:
             )
         return [L.ArrayDecl(buffer, sizes=[bs1 * n1])], code
 
-    def generate_quadrature_loop(self, quadrature_rule: QuadratureRule, domain: basix.CellType):
+    def generate_quadrature_loop(
+        self, quadrature_rule: QuadratureRule, domain: basix.CellType
+    ) -> list[L.LNode]:
         """Generate quadrature loop with for this quadrature_rule."""
         preintegrated = self._generate_preintegrated_tensor(quadrature_rule, domain)
         preintegrated_code, preintegrated_blocks = preintegrated or ([], set())
@@ -1405,6 +1428,7 @@ class IntegralGenerator:
             # assignment because fw must stay visible to the "Tensor
             # Computation" section that follows, outside this block's scope.
             declarations += [L.VariableDecl(fw.symbol)]
+            assert fw.value is not None
             intermediates_0 += [L.Assign(fw.symbol, fw.value)]
         intermediates = [
             L.Section(
@@ -1480,7 +1504,9 @@ class IntegralGenerator:
         """
         A = self.backend.symbols.element_tensor
         arguments = [self.backend.symbols.argument_loop_index(k) for k in range(2)]
-        scalar_bytes = np.dtype(self.backend.access.options["scalar_type"]).itemsize
+        scalar_bytes = np.dtype(
+            cast(npt.DTypeLike, self.backend.access.options["scalar_type"])
+        ).itemsize
         width = self._simd_width
 
         out: list[L.Section] = []
@@ -1497,9 +1523,10 @@ class IntegralGenerator:
             position, indices, ranges, updates = nest
 
             # Group the updates by element tensor entry map
-            groups: dict[tuple, tuple[L.ArrayAccess, list[L.LExpr]]] = {}
+            groups: dict[_Key, tuple[L.ArrayAccess, list[L.LExpr]]] = {}
             for update in updates:
-                groups.setdefault(expr_key(update.lhs), (update.lhs, []))[1].append(update.rhs)
+                lhs = cast(L.ArrayAccess, update.lhs)
+                groups.setdefault(expr_key(lhs), (lhs, []))[1].append(update.rhs)
             equivalent, symmetric = self._equivalent_blocks(list(groups.values()), indices, ranges)
             if len(groups) - len(equivalent) < 3:
                 # A single block already updates contiguous rows of A, in a
@@ -1661,11 +1688,11 @@ class IntegralGenerator:
             inner = node.body.statements[0]
             statements = inner.body.statements
             updates = [s.expr if isinstance(s, L.Statement) else s for s in statements]
-            if not all(
-                isinstance(u, L.AssignAdd) and isinstance(u.lhs, L.ArrayAccess) for u in updates
-            ):
-                return [node]
-            names = [u.lhs.array.name for u in updates]
+            names = []
+            for update in updates:
+                if not isinstance(update, L.AssignAdd) or not isinstance(update.lhs, L.ArrayAccess):
+                    return [node]
+                names.append(update.lhs.array.name)
             upper = [s for s, a in zip(statements, names) if a in self._upper_locals]
             full = [s for s, a in zip(statements, names) if a not in self._upper_locals]
             if not upper or not isinstance(inner.end, L.LiteralInt):
@@ -1700,7 +1727,7 @@ class IntegralGenerator:
     @property
     def _simd_width(self) -> int:
         """Real scalars in one aligned SIMD vector."""
-        scalar_type = np.dtype(self.backend.access.options["scalar_type"])
+        scalar_type = np.dtype(cast(npt.DTypeLike, self.backend.access.options["scalar_type"]))
         real_bytes = scalar_type.itemsize
         if np.issubdtype(scalar_type, np.complexfloating):
             real_bytes //= 2
@@ -1753,7 +1780,7 @@ class IntegralGenerator:
                 return f"flat A entries ({flat})"
             terms = [(steps[0], names[0], base)]
 
-        def affine(scale, name, offset):
+        def affine(scale: int, name: str, offset: int) -> str:
             text = name if scale == 1 else f"{scale}*{name}"
             return f"{text} + {offset}" if offset else text
 
@@ -1781,7 +1808,7 @@ class IntegralGenerator:
             terms = sorted((monomial, repr(c)) for monomial, c in polynomial.items())
             self._value_ids[symbol.name] = self._intern(("polynomial", *terms))
 
-    def _polynomial(self, node, level: str) -> dict[tuple[int, ...], Any] | None:
+    def _polynomial(self, node: L.LNode, level: str) -> _Polynomial | None:
         """Expand an expression into a polynomial over atom ids, if small.
 
         Returns ``{monomial: coefficient}``, with sorted atom ids as the
@@ -1790,30 +1817,30 @@ class IntegralGenerator:
         max_terms = 64
         polynomials = self._polynomials.get(level, {})
 
-        def add(a, b, sign=1):
+        def add(a: _Polynomial, b: _Polynomial, sign: int = 1) -> _Polynomial:
             out = dict(a)
             for k, v in b.items():
                 out[k] = out.get(k, 0) + sign * v
             return {k: v for k, v in out.items() if v != 0}
 
-        def mul(a, b):
+        def mul(a: _Polynomial, b: _Polynomial) -> _Polynomial | None:
             if len(a) * len(b) > max_terms:
                 return None
-            out: dict[tuple[int, ...], Any] = {}
+            out: _Polynomial = {}
             for ka, va in a.items():
                 for kb, vb in b.items():
                     k = tuple(sorted(ka + kb))
                     out[k] = out.get(k, 0) + va * vb
             return {k: v for k, v in out.items() if v != 0}
 
-        def expand(node):
+        def expand(node: L.LNode) -> _Polynomial | None:
             if isinstance(node, (L.LiteralFloat, L.LiteralInt)):
                 return {(): node.value} if node.value != 0 else {}
             if isinstance(node, L.Symbol) and node.name in polynomials:
                 return polynomials[node.name]
             if isinstance(node, (L.Add, L.Sub, L.Sum)):
                 args = node.args if isinstance(node, L.Sum) else [node.lhs, node.rhs]
-                total: dict[tuple[int, ...], Any] = {}
+                total: _Polynomial = {}
                 for k, arg in enumerate(args):
                     term = expand(arg)
                     if term is None:
@@ -1825,7 +1852,7 @@ class IntegralGenerator:
                 return None if term is None else {k: -v for k, v in term.items()}
             if isinstance(node, (L.Mul, L.Product)):
                 args = node.args if isinstance(node, L.Product) else [node.lhs, node.rhs]
-                out = {(): 1}
+                out: _Polynomial | None = {(): 1}
                 for arg in args:
                     term = expand(arg)
                     if term is None or out is None:
@@ -1837,10 +1864,10 @@ class IntegralGenerator:
                 return None if term is None else {k: v / node.rhs.value for k, v in term.items()}
             return {(self._value_key(node),): 1}
 
-        result: dict[tuple[int, ...], Any] | None = expand(node)
+        result: _Polynomial | None = expand(node)
         return result
 
-    def _value_key(self, node) -> int:
+    def _value_key(self, node: L.LNode | int) -> int:
         """Return an id shared by structurally identical expressions.
 
         Recorded scalar symbols take the id of their definition, and the
@@ -1858,7 +1885,7 @@ class IntegralGenerator:
             keys.sort()
         return self._intern((type(node).__name__, getattr(node, "function", None), *keys))
 
-    def _intern(self, key: tuple) -> int:
+    def _intern(self, key: _Key) -> int:
         """Return a unique integer for a hashable key."""
         return self._interned.setdefault(key, len(self._interned))
 
@@ -1885,7 +1912,7 @@ class IntegralGenerator:
         test, trial = indices
         tables = self.backend.symbols.element_tables
 
-        def table_key(node, index):
+        def table_key(node: L.LExpr, index: L.Symbol) -> tuple[str | int, ...] | None:
             if (
                 isinstance(node, L.ArrayAccess)
                 and node.array.name in tables
@@ -1895,8 +1922,8 @@ class IntegralGenerator:
                 return (node.array.name, *(self._value_key(i) for i in node.indices[:-1]))
             return None
 
-        def signature(rhs: list[L.LExpr]):
-            terms: collections.Counter[tuple] = collections.Counter()
+        def signature(rhs: list[L.LExpr]) -> collections.Counter[_Key] | None:
+            terms: collections.Counter[_Key] = collections.Counter()
             for term in rhs:
                 if not isinstance(term, L.Product):
                     return None
@@ -1930,7 +1957,7 @@ class IntegralGenerator:
         if len(shape) != 2 or shape[0] != shape[1] or ranges[trial] != n or n > 64:
             return equivalent, set()
 
-        def entries(lhs):
+        def entries(lhs: L.ArrayAccess) -> tuple[tuple[int, int], ...] | None:
             try:
                 return tuple(
                     divmod(_evaluate_index(lhs.indices, {test.name: i, trial.name: j}), shape[1])
@@ -2055,7 +2082,7 @@ class IntegralGenerator:
                         node = F.nodes[term.factor]["expression"]
                         factor_expr = self.get_var(quadrature_rule, domain, node)
                         assert factor_expr is not None
-                        factor_exprs[term.factor] = factor_expr
+                        factor_exprs[term.factor] = L.as_lexpr(factor_expr)
                         new.append(term.factor)
             self._plan_row_classes(batch, iq, rule_id, factor_exprs)
             stores: list[tuple[L.Symbol, L.LNode]] = []
@@ -2160,9 +2187,9 @@ class IntegralGenerator:
             return nested
         point = self.backend.symbols.quadrature_loop_index
         keys = {expr_key(iq.global_index), expr_key(cache_index.global_index)}
-        directions = {iq.local_index(d).name for d in range(iq.dim)}
+        directions = {iq.loop_index(d).name for d in range(iq.dim)}
 
-        def flatten(node):
+        def flatten(node: L.LNode) -> L.LExpr | None:
             if isinstance(node, L.MultiIndex) and [
                 s.name for s in node.symbols if isinstance(s, L.Symbol)
             ] == sorted(directions):
@@ -2222,8 +2249,8 @@ class IntegralGenerator:
         if iq.dim != 2 or len(group.terms[0].tables) != 1 or math.prod(iq.sizes) > 4:
             return None
         terms = {term.stage_keys[-1]: term for term in group.terms}
-        tables: dict[tuple, list[npt.NDArray[np.float64]]] = {}
-        constant: dict[tuple, list[int]] = {}
+        tables: dict[_Key, list[npt.NDArray[np.float64]]] = {}
+        constant: dict[_Key, list[int]] = {}
         for key, term in terms.items():
             basis_tables = [plan.tables[plan.weighted_table(d, term.tables)] for d in range(iq.dim)]
             if math.prod(table.shape[1] for table in basis_tables) > 4:
@@ -2337,7 +2364,7 @@ class IntegralGenerator:
                 "Identical entry sums are reused, including matching transposed entries."
             ),
         ]
-        stages: dict[tuple, L.Symbol] = {}
+        stages: dict[_Key, L.Symbol] = {}
 
         def project(
             factor: int,
@@ -2377,8 +2404,8 @@ class IntegralGenerator:
             stages[key] = symbol
             return symbol
 
-        basis_tables: dict[tuple, list[npt.NDArray[np.float64]]] = {}
-        orders: dict[tuple, tuple[int, ...]] = {}
+        basis_tables: dict[_Key, list[npt.NDArray[np.float64]]] = {}
+        orders: dict[_Key, tuple[int, ...]] = {}
         for term in group.terms:
             key = term.stage_keys[-1]
             tables = []
@@ -2483,27 +2510,33 @@ class IntegralGenerator:
         last = dim - 1
         num_points = iq.sizes[last]
         num_inner = inner_index.sizes[last]
-        q, j = iq.local_index(last), inner_index.local_index(last)
+        q, j = iq.loop_index(last), inner_index.loop_index(last)
 
-        def dof_loops(direction: int, body: list[L.LNode], indices) -> list[L.LNode]:
+        def dof_loops(
+            direction: int, body: list[L.LNode], indices: list[L.MultiIndex]
+        ) -> list[L.LNode]:
             # Last argument innermost, so the innermost loop is contiguous in A
             for B_index in reversed(indices):
+                index = B_index.loop_index(direction)
                 if direction == last and num_points <= 3 and B_index.sizes[direction] <= 3:
-                    body = unroll_loop(
-                        body, B_index.local_index(direction), B_index.sizes[direction]
-                    )
+                    body = unroll_loop(body, index, B_index.sizes[direction])
                     continue
-                body = [
-                    L.ForRange(B_index.local_index(direction), 0, B_index.sizes[direction], body)
-                ]
+                body = [L.ForRange(index, 0, B_index.sizes[direction], body)]
             return body
 
-        def weighted(direction, tables, quadrature_index, dof_indices):
+        def weighted(
+            direction: int,
+            tables: list[UniqueTableReferenceT],
+            quadrature_index: L.LExpr,
+            dof_indices: Sequence[L.LExpr],
+        ) -> L.ArrayAccess:
             """Access the product of 1D tables and the 1D quadrature weights."""
             table = self.backend.symbols.element_tables[plan.weighted_table(direction, tables)]
             return table[(quadrature_index, *dof_indices)]
 
-        def factor(td, direction, quadrature_index, dof_index):
+        def factor(
+            td: UniqueTableReferenceT, direction: int, quadrature_index: L.LExpr, dof_index: L.LExpr
+        ) -> L.ArrayAccess:
             """Access a 1D table."""
             access, _ = self.backend.access.tensor_factor_access(
                 td, direction, quadrature_index, dof_index
@@ -2556,7 +2589,7 @@ class IntegralGenerator:
             level_code: list[list[L.LNode]] = [[] for _ in range(dim)]
             pre_code: list[L.LNode] = []
             declarations: list[L.LNode] = []
-            stages: dict[tuple, _Stage] = {}
+            stages: dict[_Key, _Stage] = {}
             for term in contracted:
                 stage = base(term)
                 keys = term.stage_keys
@@ -2565,7 +2598,7 @@ class IntegralGenerator:
                         stride = num_rows * contraction_stage_size(s, self._sum_factorisation_sizes)
                         constant = constant_arguments(term.tables, s)
                         varying = [a for a in range(len(term.tables)) if a not in constant]
-                        dof_indices = [B_indices[a].local_index(s) for a in varying]
+                        dof_indices = [B_indices[a].loop_index(s) for a in varying]
                         num_dofs = [B_indices[a].sizes[s] for a in varying]
                         # Where the stage holds each varying dof's sum, the current one
                         start: L.LExpr | int = 0
@@ -2583,7 +2616,7 @@ class IntegralGenerator:
                             )
                         )
                         m = L.Symbol(f"iqm{s}", dtype=L.DataType.INT)
-                        qs = iq.local_index(s)
+                        qs = iq.loop_index(s)
                         scale = self.new_temp_symbol("basis", dtype=L.DataType.REAL)
                         basis = weighted(s, [term.tables[a] for a in varying], qs, dof_indices)
                         # Accumulate independent entries along the contiguous
@@ -2693,7 +2726,7 @@ class IntegralGenerator:
                             stages[keys[s + 1]] = _Stage(array)
                     stage = stages[keys[s + 1]]
 
-            def last_stage(term) -> _Stage:
+            def last_stage(term: ContractionTerm) -> _Stage:
                 """Return the cache of a term contracted over all but the last direction."""
                 stage = stages[term.stage_keys[last]] if last > 0 else base(term)
                 if cls is None:
@@ -2706,7 +2739,7 @@ class IntegralGenerator:
             pre_rows: list[L.LNode] = []
             row_code: list[L.LNode] = []
 
-            def stage_value(term, halved: set[int]) -> L.LExpr:
+            def stage_value(term: ContractionTerm, halved: set[int]) -> L.LExpr:
                 # Contributions with equal test and trial tables count half in S.
                 # Scaling the stage keeps the product independent of the last dof.
                 value = last_stage(term)[q]
@@ -2760,7 +2793,7 @@ class IntegralGenerator:
                     )
                     combined.append((outer, h))
 
-                def update(dof):
+                def update(dof: L.LExpr) -> L.LExpr:
                     """Return one entry's contribution at the current quadrature point."""
                     values = [
                         L.float_product([*outer, h[q * num_inner + dof]]) for outer, h in combined
@@ -2863,7 +2896,7 @@ class IntegralGenerator:
                 # Literal dof and point indices expose exact zeros and units in
                 # the small weighted tables. Remove those products here rather
                 # than relying on reassociation flags in the native compiler.
-                def fold(node):
+                def fold(node: L.LNode) -> L.LExpr | None:
                     if getattr(node, "dtype", None) == L.DataType.INT:
                         return None
                     if isinstance(node, L.ArrayAccess) and node.array.name in plan.tables:
@@ -2953,7 +2986,7 @@ class IntegralGenerator:
         kernels slow down.
         """
 
-        def layout(term: ContractionTerm) -> tuple:
+        def layout(term: ContractionTerm) -> tuple[tuple[int, int | None, bytes | None], ...]:
             return tuple(
                 (
                     len(term.blockmap[i]),
@@ -2974,7 +3007,7 @@ class IntegralGenerator:
         ]
         # A factor read by more than one contracted row, or by a group
         # without classes, keeps its rows out of classes
-        readers: collections.Counter = collections.Counter()
+        readers: collections.Counter[int] = collections.Counter()
         unclassed: set[int] = set()
         for group in batch:
             if any(group is g for g in general):
@@ -2985,7 +3018,7 @@ class IntegralGenerator:
         shared = unclassed | {factor for factor, count in readers.items() if count > 1}
         for group in general:
             rows = self._contraction_rows(group, iq, factor_exprs)
-            by_signature: dict[tuple, list[int]] = collections.defaultdict(list)
+            by_signature: dict[_Key, list[int]] = collections.defaultdict(list)
             for k, (row, transposed, halved, symmetric) in enumerate(rows):
                 if any(t.factor in shared for t in row.contributions):
                     continue
@@ -3081,16 +3114,16 @@ class IntegralGenerator:
             return rows
         values = {term.factor: self._value_key(factor_exprs[term.factor]) for term in group.terms}
 
-        def key(term, swap: bool = False) -> tuple:
+        def key(term: ContractionTerm, swap: bool = False) -> _ContractionKey:
             names = (term.tables[0].name, term.tables[1].name)
             return (values[term.factor], *(names[::-1] if swap else names))
 
-        def signature(row: ContractionRow, swap: bool) -> tuple:
+        def signature(row: ContractionRow, swap: bool) -> _RowSignature:
             counts = collections.Counter(key(t, swap) for t in row.contributions)
             return tuple(sorted(counts.items(), key=repr))
 
         updates: dict[int, _RowUpdate] = {}
-        seen: dict[tuple, int] = {}
+        seen: dict[_Key, int] = {}
         for k, row in enumerate(group.rows):
             plain, swapped = signature(row, False), signature(row, True)
             if swapped != plain:
@@ -3102,7 +3135,7 @@ class IntegralGenerator:
                 continue
             # Keep one of each pair of contributions with exchanged tables
             terms = row.contributions
-            unmatched: collections.Counter = collections.Counter()
+            unmatched: collections.Counter[_ContractionKey] = collections.Counter()
             kept: list[ContractionTerm] = []
             halved: set[int] = set()
             for t in terms:
@@ -3138,7 +3171,7 @@ class IntegralGenerator:
 
     def _element_tensor_indices(
         self,
-        blockmap: tuple,
+        blockmap: _BlockMap,
         blockdata: BlockDataT,
         B_indices: list[L.MultiIndex],
         offsets: list[L.LExpr | int] | None = None,
@@ -3152,9 +3185,12 @@ class IntegralGenerator:
             tabledata = blockdata.ma_data[i].tabledata
             offset: L.LExpr | int = (tabledata.offset or 0) if offsets is None else offsets[i]
             scale = 1 if len(blockmap[i]) == 1 else tabledata.block_size
+            assert scale is not None
             permutation = tabledata.tensor_permutation
             if all(isinstance(s, L.LiteralInt) for s in index.symbols):
-                dof = np.ravel_multi_index([s.value for s in index.symbols], index.sizes)
+                dof = np.ravel_multi_index(
+                    [s.value for s in cast(list[L.LiteralInt], index.symbols)], index.sizes
+                )
                 if permutation is not None:
                     dof = permutation[dof]
                 # Class offsets apply to loop indices only
@@ -3215,7 +3251,7 @@ class IntegralGenerator:
         iq: L.MultiIndex,
         intermediates_fw: list[L.VariableDecl],
         quadrature_rule: QuadratureRule,
-    ):
+    ) -> list[L.LNode] | None:
         """Split the quadrature loop into evaluation and contraction loops.
 
         The fused loop interleaves evaluation of the varying quantities
@@ -3285,7 +3321,7 @@ class IntegralGenerator:
             return None
 
         num_points = quadrature_rule.weights.size
-        index = iq.local_index(0)
+        index = iq.loop_index(0)
 
         # Budget the whole fw cache at 32 KiB, comfortably inside a typical
         # L1d, using a conservative 16 bytes/scalar (covers complex128).
@@ -3410,7 +3446,7 @@ class IntegralGenerator:
         """
         flat: list[L.LNode] = []
 
-        def walk(node):
+        def walk(node: L.LNode | list[L.LNode]) -> None:
             if isinstance(node, list):
                 for n in node:
                     walk(n)
@@ -3424,13 +3460,13 @@ class IntegralGenerator:
 
         walk(evaluation)
         definitions: dict[str, tuple[int, L.Symbol, L.LExpr]] = {}
-        calls: dict[tuple, tuple[int, L.MathFunction]] = {}
+        calls: dict[_Key, tuple[int, L.MathFunction]] = {}
         for position, node in enumerate(flat):
-            if isinstance(node, L.Comment) or (
-                isinstance(node, L.VariableDecl) and node.value is None
-            ):
+            if isinstance(node, L.Comment):
                 continue
             if isinstance(node, L.VariableDecl):
+                if node.value is None:
+                    continue
                 symbol, value = node.symbol, node.value
             elif (
                 type(node) is L.Statement
@@ -3450,9 +3486,9 @@ class IntegralGenerator:
         if not calls:
             return None
 
-        results: dict[tuple, L.ArrayAccess] = {}
+        results: dict[_Key, L.ArrayAccess] = {}
 
-        def use_results(node):
+        def use_results(node: L.LNode) -> L.ArrayAccess | None:
             if isinstance(node, L.MathFunction) and expr_key(node) in results:
                 return results[expr_key(node)]
             return None
@@ -3473,7 +3509,7 @@ class IntegralGenerator:
                 if name not in stored:
                     pending += referenced_symbol_names([definitions[name][2]])
 
-            def from_arrays(node):
+            def from_arrays(node: L.LNode) -> L.ArrayAccess | None:
                 # Argument loops read earlier values from their arrays, so
                 # they declare no scalars of their own
                 if isinstance(node, L.Symbol) and node.name in stored:
@@ -3520,7 +3556,7 @@ class IntegralGenerator:
         if len(stored) * points * _FW_CACHE_BYTES_PER_SCALAR > _FW_CACHE_BUDGET_BYTES:
             return None
 
-        def load(node):
+        def load(node: L.LNode) -> L.LNode | None:
             if isinstance(node, L.VariableDecl) and node.symbol.name in stored:
                 return L.VariableDecl(node.symbol, stored[node.symbol.name][index])
             if (
@@ -3560,7 +3596,7 @@ class IntegralGenerator:
         paddable = True
         transposed: set[str] = set()
 
-        def replace(node):
+        def replace(node: L.LNode) -> L.LExpr | None:
             nonlocal paddable
             if isinstance(node, L.Symbol) and node.name == index.name:
                 paddable = False
@@ -3572,6 +3608,7 @@ class IntegralGenerator:
             if (
                 name in tables
                 and point is not None
+                and dof is not None
                 and _is_index(point, index)
                 and not _references(dof, index)
                 and not any(_references(i, index) for i in outer)
@@ -3585,7 +3622,9 @@ class IntegralGenerator:
 
         return _map_expressions(evaluation, replace), paddable, transposed
 
-    def generate_piecewise_partition(self, quadrature_rule, domain: basix.CellType):
+    def generate_piecewise_partition(
+        self, quadrature_rule: QuadratureRule, domain: basix.CellType
+    ) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate a piecewise partition."""
         # Get annotated graph of factorisation
         F = self.ir.expression.integrand[(domain, quadrature_rule)]["factorization"]
@@ -3602,7 +3641,9 @@ class IntegralGenerator:
         )
         return definitions, intermediates
 
-    def generate_varying_partition(self, quadrature_rule, domain: basix.CellType):
+    def generate_varying_partition(
+        self, quadrature_rule: QuadratureRule, domain: basix.CellType
+    ) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate a varying partition."""
         # Get annotated graph of factorisation
         F = self.ir.expression.integrand[(domain, quadrature_rule)]["factorization"]
@@ -3610,7 +3651,12 @@ class IntegralGenerator:
         return self.generate_partition(arraysymbol, F, "varying", quadrature_rule, domain)
 
     def generate_partition(
-        self, symbol, F, mode, quadrature_rule, domain
+        self,
+        symbol: L.Symbol,
+        F: ExpressionGraph,
+        mode: str,
+        quadrature_rule: QuadratureRule,
+        domain: basix.CellType,
     ) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate a partition."""
         definitions: list[L.LNode] = []
@@ -3642,7 +3688,11 @@ class IntegralGenerator:
                             definitions += [section]
                 else:
                     # Get previously visited operands
-                    vops = [self.get_var(quadrature_rule, domain, op) for op in v.ufl_operands]
+                    vops = []
+                    for op in v.ufl_operands:
+                        operand = self.get_var(quadrature_rule, domain, op)
+                        assert operand is not None
+                        vops.append(operand)
                     dtype = extract_dtype(v, vops)
 
                     # Mapping UFL operator to target language
@@ -3741,7 +3791,15 @@ class IntegralGenerator:
 
         return quadparts, intermediates
 
-    def get_arg_factors(self, blockdata, block_rank, quadrature_rule, domain, iq, indices):
+    def get_arg_factors(
+        self,
+        blockdata: BlockDataT,
+        block_rank: int,
+        quadrature_rule: QuadratureRule,
+        domain: basix.CellType,
+        iq: L.MultiIndex,
+        indices: list[L.MultiIndex],
+    ) -> tuple[list[L.LExpr], list[L.Symbol]]:
         """Get arg factors."""
         arg_factors: list[L.LExpr] = []
         tables: list[L.Symbol] = []
@@ -3789,7 +3847,7 @@ class IntegralGenerator:
         self,
         quadrature_rule: QuadratureRule,
         domain: basix.CellType,
-        blockmap: tuple,
+        blockmap: _BlockMap,
         blocklist: list[BlockDataT],
     ) -> tuple[list[L.Section], list[L.VariableDecl]]:
         """Generate and return code parts for a given block.
@@ -3922,6 +3980,7 @@ class IntegralGenerator:
 
             v = F.nodes[factor_index]["expression"]
             f = self.get_var(quadrature_rule, domain, v)
+            assert f is not None
 
             # Quadrature weight was removed in representation, add it back now
             if self.ir.expression.integral_type in ufl.custom_integral_types:

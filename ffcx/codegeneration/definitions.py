@@ -758,7 +758,7 @@ class FFCXBackendDefinitions:
                             assert isinstance(index, L.LiteralInt)
                             table = L.LiteralFloat(
                                 tabledata.tensor_factors[d].values[
-                                    0, 0, int(point_index.value), int(index.value)
+                                    0, 0, point_index.value, index.value
                                 ]
                             )
                             if L.is_zero_lexpr(table):
