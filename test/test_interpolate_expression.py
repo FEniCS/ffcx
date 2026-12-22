@@ -625,7 +625,8 @@ def test_sub_kernel_targets():
     interpolations = ffcx.analysis.sub_kernel_targets([processed])
     assert len(interpolations) == 2
     proxy, table = interpolations
-    assert isinstance(proxy, ffcx.analysis.ProxyCoefficient)
+    assert isinstance(proxy, ffcx.analysis.ProxyBlock)
+    assert isinstance(proxy.proxy, ffcx.analysis.ProxyCoefficient)
     assert isinstance(table, ufl.Interpolate)
     assert set(analysis.sub_kernels) == {proxy, table}
 
@@ -639,3 +640,31 @@ def test_sub_kernel_targets():
     # The kernels come before the expression that calls them
     for index in analysis.sub_kernels.values():
         assert index < len(analysis.expressions) - 1
+
+
+def test_sub_kernel_per_sub_element():
+    """Each sub-element of a mixed target has a sub-kernel of its own.
+
+    It evaluates only the components that the sub-element takes, at the
+    sub-element's own points, and reads only the coefficients they need.
+    """
+    mesh = domain()
+    P1 = basix.ufl.element("Lagrange", CELL, 1)
+    RT = basix.ufl.element("RT", CELL, 1)
+    V = ufl.FunctionSpace(mesh, basix.ufl.mixed_element([P1, RT]))
+    z, u = ufl.Coefficient(space(mesh, "Lagrange", 1)), ufl.Coefficient(space(mesh, "Lagrange", 2))
+    expression = ufl.Interpolate(ufl.as_vector([z, u, u * u]), V)
+    analysis = ffcx.analysis.analyze_ufl_objects([(expression, POINTS)], np.float64)
+    processed, _, _ = analysis.expressions[-1]
+
+    blocks = ffcx.analysis.sub_kernel_targets([processed])
+    assert [(b.element, b.dof_offset, b.component_offset) for b in blocks] == [
+        (P1, 0, 0),
+        (RT, P1.dim, 1),
+    ]
+    assert blocks[0].proxy is blocks[1].proxy
+    assert [ffcx.analysis.sub_kernel_coefficients(b) for b in blocks] == [[z], [u]]
+    for block in blocks:
+        evaluated, points, _ = analysis.expressions[analysis.sub_kernels[block]]
+        assert evaluated.ufl_shape == (block.element.reference_value_size,)
+        np.testing.assert_array_equal(points, block.element.basix_element.points)

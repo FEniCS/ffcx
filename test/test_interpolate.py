@@ -1578,7 +1578,9 @@ def test_interpolation_on_cell_entities(compile_args, measure):
     ],
 )
 @pytest.mark.parametrize(
-    "target", [("Lagrange", 1), ("DG", 0), ("N1curl", 1)], ids=["P1", "DG0", "N1curl1"]
+    "target",
+    [("Lagrange", 1), ("DG", 0), ("N1curl", 1), "mixed"],
+    ids=["P1", "DG0", "N1curl1", "P1xN1curl1"],
 )
 def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     """A proxy coefficient on the '-' side of an interior facet, and on both sides.
@@ -1587,18 +1589,29 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     interpolation, built by hand on each cell. The two cells differ in shape,
     so a Piola mapped target shows if the '-' dofs are built on the wrong
     cell, and their coefficients differ, so it shows if they are read from the
-    wrong side.
+    wrong side. A mixed target shows if the dofs of a sub-element are written
+    at the wrong offset on the '-' side.
     """
-    family, degree = target
-    vector = family == "N1curl"
+    N1curl = basix.ufl.element("N1curl", "triangle", 1)
+    if target == "mixed":
+        sub_elements = [basix.ufl.element("Lagrange", "triangle", 1), N1curl]
+        element_t = basix.ufl.mixed_element(sub_elements)
+    else:
+        element_t = basix.ufl.element(*target[:1], "triangle", target[1])
+        sub_elements = [element_t]
+    vector = target != ("Lagrange", 1) and target != ("DG", 0)
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
     element_f = basix.ufl.element("Lagrange", "triangle", 2, shape=(2,) if vector else None)
-    element_t = basix.ufl.element(family, "triangle", degree)
     V = ufl.FunctionSpace(domain, element_f)
     W = ufl.FunctionSpace(domain, element_t)
-    f, g, v = ufl.Coefficient(V), ufl.Coefficient(W), ufl.TestFunction(V)
-    expression = ufl.as_vector([f[0] * f[1], f[0] ** 2]) if vector else f**2
+    f, g = ufl.Coefficient(V), ufl.Coefficient(W)
+    if target == "mixed":
+        expression = ufl.as_vector([f[1] ** 2, f[0] * f[1], f[0] ** 2])
+    else:
+        expression = ufl.as_vector([f[0] * f[1], f[0] ** 2]) if vector else f**2
     interpolation = ufl.Interpolate(expression, W)
+    element_v = basix.ufl.element("Lagrange", "triangle", 2, shape=interpolation.ufl_shape or None)
+    v = ufl.TestFunction(ufl.FunctionSpace(domain, element_v))
 
     def forms(q):
         return [
@@ -1624,16 +1637,24 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
         f_dofs = [w + 1j * rng.uniform(-0.3, 0.3, w.size) for w in f_dofs]
 
     def interpolate_by_hand(cell, w):
-        """The dofs of the interpolation on a cell, from the reference element."""
-        points = element_t.basix_element.points
-        phi = element_f.basix_element.tabulate(0, points)[0][:, :, 0]
-        if not vector:
-            return element_t.basix_element.interpolation_matrix @ (phi @ w) ** 2
-        f0, f1 = phi @ w[0::2], phi @ w[1::2]
-        values = np.stack([f0 * f1, f0**2], axis=1)
-        # The covariant Piola pull back of an affine cell, J^T v
-        J = (cell[1:] - cell[0]).T
-        return element_t.basix_element.interpolation_matrix @ (values @ J).T.flatten()
+        """The dofs of the interpolation on a cell, from the reference elements."""
+        dofs = []
+        for element in sub_elements:
+            points = element.basix_element.points
+            phi = element_f.basix_element.tabulate(0, points)[0][:, :, 0]
+            matrix = element.basix_element.interpolation_matrix
+            if not vector:
+                dofs.append(matrix @ (phi @ w) ** 2)
+                continue
+            f0, f1 = phi @ w[0::2], phi @ w[1::2]
+            if element != N1curl:
+                dofs.append(matrix @ f1**2)
+                continue
+            values = np.stack([f0 * f1, f0**2], axis=1)
+            # The covariant Piola pull back of an affine cell, J^T v
+            J = (cell[1:] - cell[0]).T
+            dofs.append(matrix @ (values @ J).T.flatten())
+        return np.concatenate(dofs)
 
     g_dofs = [interpolate_by_hand(cell, w) for cell, w in zip(cells, f_dofs)]
     coords = np.hstack([np.pad(c, ((0, 0), (0, 1))).flatten() for c in cells])
@@ -1645,7 +1666,7 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     def tabulate(form, w):
         offsets = form.form_integral_offsets
         integral = form.form_integrals[offsets[module.lib.interior_facet]]
-        A = np.zeros(2 * element_f.dim, dtype=dtype)
+        A = np.zeros(2 * element_v.dim, dtype=dtype)
         w = np.concatenate(w).astype(dtype)
         getattr(integral, f"tabulate_tensor_{dtype}")(
             ffi.cast(f"{c_type} *", A.ctypes.data),

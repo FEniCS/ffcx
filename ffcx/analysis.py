@@ -49,18 +49,20 @@ class UFLData(typing.NamedTuple):
     unique_coordinate_elements: list[basix.ufl._ElementBase]
     #: List of all expressions after post-processing, with evaluation points and original expression
     expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating], ufl.core.expr.Expr]]
-    #: The sub-kernel of each proxy coefficient, and of each interpolation whose
-    #: table is built for each cell, as an index into `expressions`
-    sub_kernels: dict[ProxyCoefficient | ufl.Interpolate, int]
+    #: The sub-kernel of each block of a proxy coefficient, and of each
+    #: interpolation whose table is built for each cell, as an index into
+    #: `expressions`
+    sub_kernels: dict[ProxyBlock | ufl.Interpolate, int]
 
 
 def sub_kernel_targets(
     expressions: typing.Iterable[ufl.core.expr.Expr],
-) -> list[ProxyCoefficient | ufl.Interpolate]:
+) -> list[ProxyBlock | ufl.Interpolate]:
     """Collect what needs a sub-kernel called in the kernel of some expressions.
 
-    A proxy coefficient always needs one: its degrees of freedom are built per
-    cell by evaluating the interpolated expression. An interpolation that
+    A proxy coefficient always needs one for each of its blocks, see
+    `proxy_blocks`: its degrees of freedom are built per cell by evaluating the
+    interpolated expression. An interpolation that
     survived into the expressions, which is one holding an argument, needs one
     too, unless its expression is the argument itself and the table is known at
     compile time. Whatever is nested in the expression of such an interpolation
@@ -70,8 +72,9 @@ def sub_kernel_targets(
         expressions: Processed expressions, such as the integrands of a form.
 
     Returns:
-        The proxy coefficients, ordered by count, followed by the interpolations
-        whose table is built for each cell, in the order they are met.
+        The blocks of the proxy coefficients, ordered by the count of the proxy,
+        followed by the interpolations whose table is built for each cell, in the
+        order they are met.
     """
     proxies: set[ProxyCoefficient] = set()
     tables: list[ufl.Interpolate] = []
@@ -91,18 +94,61 @@ def sub_kernel_targets(
             if operand not in visited:
                 lifo.append(operand)
                 visited.add(operand)
-    collected: list[ProxyCoefficient | ufl.Interpolate] = list(sorted_by_count(proxies))
+    collected: list[ProxyBlock | ufl.Interpolate] = [
+        block for proxy in sorted_by_count(proxies) for block in proxy_blocks(proxy)
+    ]
     collected.extend(tables)
     return collected
 
 
+def proxy_blocks(proxy: ProxyCoefficient) -> list[ProxyBlock]:
+    """Split a proxy coefficient into the sub-elements of its target, one block each.
+
+    Each block has a sub-kernel of its own, which evaluates the components of
+    the interpolated expression that its sub-element takes, at the
+    interpolation points of that sub-element only. A target that is not mixed
+    is a single block.
+
+    Args:
+        proxy: The proxy coefficient.
+    """
+    blocks: list[ProxyBlock] = []
+
+    def add(element: basix.ufl._ElementBase, dof_offset: int, component_offset: int) -> None:
+        if not isinstance(element, basix.ufl._MixedElement):
+            blocks.append(ProxyBlock(proxy, element, dof_offset, component_offset))
+            return
+        for sub_element in element.sub_elements:
+            add(sub_element, dof_offset, component_offset)
+            dof_offset += sub_element.dim
+            component_offset += sub_element.reference_value_size
+
+    element = proxy.ufl_element()
+    assert isinstance(element, basix.ufl._ElementBase)
+    add(element, 0, 0)
+    return blocks
+
+
+def sub_kernel_element(target: ProxyBlock | ufl.Interpolate) -> basix.ufl._ElementBase:
+    """Get the element whose interpolation points a sub-kernel evaluates at.
+
+    Args:
+        target: A block of a proxy coefficient, or a `ufl.Interpolate` whose
+            table is built for each cell.
+    """
+    element = target.element if isinstance(target, ProxyBlock) else target.ufl_element()
+    assert isinstance(element, basix.ufl._ElementBase)
+    return element
+
+
 def integral_sub_kernel_targets(
     itg_data: ufl.algorithms.domain_analysis.IntegralData,
-) -> list[ProxyCoefficient | ufl.Interpolate]:
+) -> list[ProxyBlock | ufl.Interpolate]:
     """Collect what needs a sub-kernel called in an integral.
 
-    See `sub_kernel_targets`. The proxy coefficients come first, ordered by
-    count, which is also the order they are numbered in within the kernel.
+    See `sub_kernel_targets`. The blocks of the proxy coefficients come first,
+    ordered by the count of the proxy, which is also the order the proxies are
+    numbered in within the kernel.
 
     Args:
         itg_data: The integral data of a form analysed by `_analyze_form`,
@@ -142,22 +188,22 @@ def required_constants(expression: ufl.core.expr.Expr) -> list[ufl.Constant]:
     return typing.cast(list[ufl.Constant], sorted_by_count(constants))
 
 
-def sub_kernel_coefficients(target: ProxyCoefficient | ufl.Interpolate) -> list[ufl.Coefficient]:
-    """Get the coefficients that the sub-kernel of a proxy coefficient or an interpolation reads.
+def sub_kernel_coefficients(target: ProxyBlock | ufl.Interpolate) -> list[ufl.Coefficient]:
+    """Get the coefficients that the sub-kernel of a proxy block or an interpolation reads.
 
     They are passed to the kernel in this order. They are taken from the
     expression as given rather than as compiled, which may have lost some, so
     that two proxies that differ only in their coefficients share one kernel.
 
     Args:
-        target: A `ProxyCoefficient`, or a `ufl.Interpolate` whose table is
-            built for each cell.
+        target: A block of a proxy coefficient, or a `ufl.Interpolate` whose
+            table is built for each cell.
     """
     return required_coefficients(interpolated_expression(target))
 
 
-def sub_kernel_constants(target: ProxyCoefficient | ufl.Interpolate) -> list[ufl.Constant]:
-    """Get the constants that the sub-kernel of a proxy coefficient or an interpolation reads.
+def sub_kernel_constants(target: ProxyBlock | ufl.Interpolate) -> list[ufl.Constant]:
+    """Get the constants that the sub-kernel of a proxy block or an interpolation reads.
 
     They are passed to the kernel in this order, see `sub_kernel_coefficients`.
 
@@ -168,26 +214,31 @@ def sub_kernel_constants(target: ProxyCoefficient | ufl.Interpolate) -> list[ufl
 
 
 def interpolated_expression(
-    interpolation: ProxyCoefficient | ufl.Interpolate,
+    interpolation: ProxyBlock | ufl.Interpolate,
 ) -> ufl.core.expr.Expr:
-    """Get the expression that an interpolation or proxy coefficient evaluates.
+    """Get the expression that an interpolation or a block of a proxy coefficient evaluates.
 
     Args:
-        interpolation: A `ProxyCoefficient` or a `ufl.Interpolate`.
+        interpolation: A `ProxyBlock` or a `ufl.Interpolate`.
     """
-    if isinstance(interpolation, ProxyCoefficient):
-        return interpolation.operand
-    (operand,) = interpolation.ufl_operands
-    return operand
+    if not isinstance(interpolation, ProxyBlock):
+        (operand,) = interpolation.ufl_operands
+        return operand
+    operand = interpolation.proxy.operand
+    if not isinstance(interpolation.proxy.ufl_element(), basix.ufl._MixedElement):
+        return operand
+    # The reference value of a mixed element is those of its sub-elements, one
+    # after the other
+    start = interpolation.component_offset
+    stop = start + interpolation.element.reference_value_size
+    return ufl.as_vector([operand[c] for c in range(start, stop)])
 
 
-def interpolation_arguments(
-    interpolation: ProxyCoefficient | ufl.Interpolate,
-) -> tuple[ufl.Argument, ...]:
+def interpolation_arguments(interpolation: ufl.Interpolate) -> tuple[ufl.Argument, ...]:
     """Get the arguments that an interpolated expression is linear in, by number.
 
     Args:
-        interpolation: A `ProxyCoefficient` or a `ufl.Interpolate`.
+        interpolation: The interpolation.
     """
     arguments = ufl.algorithms.extract_arguments(interpolated_expression(interpolation))
     return tuple(sorted(arguments, key=lambda argument: argument.number()))
@@ -380,14 +431,14 @@ def interpolation_points(element: basix.ufl._ElementBase) -> npt.NDArray[np.floa
     """Get the points that an expression is evaluated at to interpolate it into an element.
 
     The degrees of freedom of a quadrature element are the values at its own
-    points. A mixed element interpolates each sub-element at its own points,
-    which follow one another.
+    points.
 
     Args:
-        element: The element interpolated into.
+        element: The element interpolated into, which is not mixed: each
+            sub-element of a mixed element has a sub-kernel of its own, see
+            `proxy_blocks`.
     """
-    if isinstance(element, basix.ufl._MixedElement):
-        return np.vstack([interpolation_points(e) for e in element.sub_elements])
+    assert not isinstance(element, basix.ufl._MixedElement)
     if element.has_custom_quadrature:
         return element.custom_quadrature()[0]
     return element.basix_element.points
@@ -517,22 +568,22 @@ def analyze_ufl_objects(
         elements += data.unique_sub_elements
         coordinate_elements += data.coordinate_elements
 
-    # Each proxy coefficient, and each interpolation whose table is built for
-    # each cell, has its sub-kernel compiled as an expression of its own. A
-    # sub-kernel is added before the kernels that call it, including those of
-    # the targets nested in its own expression, so that it is generated first.
-    sub_kernels: dict[ProxyCoefficient | ufl.Interpolate, int] = {}
+    # Each block of a proxy coefficient, and each interpolation whose table is
+    # built for each cell, has its sub-kernel compiled as an expression of its
+    # own. A sub-kernel is added before the kernels that call it, including
+    # those of the targets nested in its own expression, so that it is
+    # generated first.
+    sub_kernels: dict[ProxyBlock | ufl.Interpolate, int] = {}
 
-    def add_sub_kernels(targets: typing.Iterable[ProxyCoefficient | ufl.Interpolate]) -> None:
+    def add_sub_kernels(targets: typing.Iterable[ProxyBlock | ufl.Interpolate]) -> None:
         for target in targets:
             if target in sub_kernels:
                 continue
             processed, points, mapped = _analyze_interpolation(target, scalar_type)
             # A proxy coefficient is not a coefficient of the form, so its
             # element is not among those of the form data.
-            element = target.ufl_element()
-            assert isinstance(element, basix.ufl._ElementBase)
-            elements.append(element)
+            element = target.proxy if isinstance(target, ProxyBlock) else target
+            elements.append(element.ufl_element())
             elements.extend(ufl.algorithms.extract_elements(mapped))
             elements.extend(ufl.algorithms.extract_elements(processed))
             add_sub_kernels(sub_kernel_targets([processed]))
@@ -577,12 +628,12 @@ def analyze_ufl_objects(
 
 
 def _analyze_interpolation(
-    interpolation: ProxyCoefficient | ufl.Interpolate, scalar_type: npt.DTypeLike
+    interpolation: ProxyBlock | ufl.Interpolate, scalar_type: npt.DTypeLike
 ) -> tuple[ufl.core.expr.Expr, npt.NDArray[np.floating], ufl.core.expr.Expr]:
     """Analyze the expression that an interpolation evaluates at interpolation points.
 
     Args:
-        interpolation: A `ProxyCoefficient` or a `ufl.Interpolate`.
+        interpolation: A block of a proxy coefficient or a `ufl.Interpolate`.
         scalar_type: The scalar type to compile for.
 
     Returns:
@@ -594,9 +645,7 @@ def _analyze_interpolation(
     # represented what it holds in reference value.
     expression = interpolated_expression(interpolation)
     processed = _analyze_expression(expression, scalar_type, do_apply_function_pullbacks=False)
-    element = interpolation.ufl_element()
-    assert isinstance(element, basix.ufl._ElementBase)
-    return processed, interpolation_points(element), expression
+    return processed, interpolation_points(sub_kernel_element(interpolation)), expression
 
 
 def _analyze_expression(
@@ -872,6 +921,19 @@ class ProxyCoefficient(ufl.Coefficient):
     def operator(self) -> ufl.Interpolate:
         """The interpolation that this proxy coefficient stands for."""
         return self._operator
+
+
+class ProxyBlock(typing.NamedTuple):
+    """A sub-element of the target of a proxy coefficient, see `proxy_blocks`."""
+
+    #: The proxy coefficient
+    proxy: ProxyCoefficient
+    #: The sub-element, which is not mixed
+    element: basix.ufl._ElementBase
+    #: Where the degrees of freedom of the sub-element start in those of the proxy
+    dof_offset: int
+    #: Where the reference value of the sub-element starts in that of the proxy
+    component_offset: int
 
 
 class IntermediateCoefficientReplacer(DAGTraverser):
