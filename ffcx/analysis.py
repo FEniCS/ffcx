@@ -433,11 +433,10 @@ def check_interpolation_targets(o: ufl.Form | ufl.core.expr.Expr) -> None:
 
 def _check_symmetric_reference_value(element: ufl.AbstractFiniteElement) -> None:
     """Check that a symmetric element, or sub-element, stores its whole reference value."""
-    assert isinstance(element, basix.ufl._ElementBase)
-    if isinstance(element, basix.ufl._MixedElement):
-        for sub_element in element.sub_elements:
-            _check_symmetric_reference_value(sub_element)
-    elif element.is_symmetric and element.reference_value_size != element.block_size:
+    if any(
+        e.is_symmetric and e.reference_value_size != e.block_size
+        for e in ufl.algorithms.analysis.extract_sub_elements([element])
+    ):
         raise NotImplementedError(
             "Interpolating into a symmetric space is not supported while basix reports its "
             "reference value with the shape of the block, see "
