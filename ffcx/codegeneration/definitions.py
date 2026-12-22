@@ -15,12 +15,15 @@ import ufl
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
+from ffcx.codegeneration.access import FFCXBackendAccess
 from ffcx.codegeneration.optimizer import expr_key, unroll_loop
+from ffcx.codegeneration.symbols import FFCXBackendSymbols
 from ffcx.definitions import entity_types
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
 from ffcx.ir.representationutils import QuadratureRule
 from ffcx.ir.sumfactorisation import evaluation_order
+from ffcx.options import _OptionValue
 
 logger = logging.getLogger("ffcx")
 
@@ -101,16 +104,19 @@ def _terminal_section(
     )
 
 
-def create_quadrature_index(quadrature_rule, quadrature_index_symbol):
+def create_quadrature_index(
+    quadrature_rule: QuadratureRule | None, quadrature_index_symbol: L.Symbol
+) -> L.MultiIndex:
     """Create a multi index for the quadrature loop."""
     ranges = [0]
     name = quadrature_index_symbol.name
     indices = [L.Symbol(name, dtype=L.DataType.INT)]
-    if quadrature_rule:
+    if quadrature_rule is not None:
         ranges = [quadrature_rule.weights.size]
-        if quadrature_rule.has_tensor_factors:
-            dim = len(quadrature_rule.tensor_factors)
-            ranges = [factor[1].size for factor in quadrature_rule.tensor_factors]
+        factors = quadrature_rule.tensor_factors
+        if factors is not None:
+            dim = len(factors)
+            ranges = [weights.size for _, weights in factors]
             indices = [L.Symbol(name + f"{i}", dtype=L.DataType.INT) for i in range(dim)]
 
     return L.MultiIndex(indices, ranges)
@@ -170,12 +176,18 @@ class FFCXBackendDefinitions:
     handler_lookup: dict[
         ufl.core.ufl_type.UFLType,
         typing.Callable[
-            [ModifiedTerminal, UniqueTableReferenceT, QuadratureRule | None, L.LExpr | int],
+            [ModifiedTerminal, UniqueTableReferenceT | None, QuadratureRule | None, L.LExpr | int],
             list[L.Section],
         ],
     ]
 
-    def __init__(self, entity_type: entity_types, integral_type: str, access, options):
+    def __init__(
+        self,
+        entity_type: entity_types,
+        integral_type: str,
+        access: FFCXBackendAccess,
+        options: dict[str, _OptionValue],
+    ):
         """Initialise."""
         # Store ir and options
         self.integral_type = integral_type
@@ -208,14 +220,14 @@ class FFCXBackendDefinitions:
         }
 
     @property
-    def symbols(self):
+    def symbols(self) -> FFCXBackendSymbols:
         """Return formatter."""
         return self.access.symbols
 
     def get(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         access: L.LExpr | int,
     ) -> list[L.Section]:
@@ -240,11 +252,12 @@ class FFCXBackendDefinitions:
     def coefficient(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         access: L.LExpr | int,
     ) -> list[L.Section]:
         """Return definition code for coefficients."""
+        assert tabledata is not None
         # For applying tensor product to coefficients, we need to know
         # if the coefficient has a tensor factorisation and if the
         # quadrature rule has a tensor factorisation. If both are true,
@@ -358,11 +371,12 @@ class FFCXBackendDefinitions:
     def _define_coordinate_dofs_lincomb(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         access: L.LExpr | int,
     ) -> list[L.Section]:
         """Define x or J as a linear combination of coordinate dofs with given table data."""
+        assert tabledata is not None
         assert isinstance(access, L.Symbol)
 
         # Get properties of domain
@@ -448,11 +462,11 @@ class FFCXBackendDefinitions:
         # Map a submesh-local scalar dof index to its coordinate_dofs index.
         if closure_table is None:
 
-            def _dof(local_index):
+            def _dof(local_index: L.LExpr | int) -> L.LExpr | int:
                 return local_index
         else:
 
-            def _dof(local_index):
+            def _dof(local_index: L.LExpr | int) -> L.LExpr | int:
                 return closure_index[local_index]
 
         code: list[L.LNode]
@@ -815,7 +829,7 @@ class FFCXBackendDefinitions:
     def spatial_coordinate(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         access: L.LExpr | int,
     ) -> list[L.Section]:
@@ -841,7 +855,7 @@ class FFCXBackendDefinitions:
     def jacobian(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         access: L.LExpr | int,
     ) -> list[L.Section]:
@@ -851,7 +865,7 @@ class FFCXBackendDefinitions:
     def pass_through(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         access: L.LExpr | int,
     ) -> list[L.Section]:

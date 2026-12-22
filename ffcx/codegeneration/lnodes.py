@@ -152,7 +152,7 @@ class LExpr(LNode):
 
     dtype = DataType.NONE
 
-    def __getitem__(self, indices):
+    def __getitem__(self, indices) -> "ArrayAccess":
         """Get an item."""
         return ArrayAccess(self, indices)
 
@@ -762,7 +762,7 @@ class ArrayAccess(LExprOperator):
                 raise ValueError("Index value >= array dimension.")
 
     @override
-    def __getitem__(self, indices):
+    def __getitem__(self, indices) -> "ArrayAccess":
         """Handle nested expr[i][j]."""
         if isinstance(indices, list):
             indices = tuple(indices)
@@ -994,16 +994,15 @@ class CompilerBarrier(Comment):
     """
 
 
-def commented_code_list(code, comments):
+def commented_code_list(code: list[LNode] | LNode, comments: str | Sequence[str]) -> list[LNode]:
     """Add comment to code list if the list is not empty."""
     if isinstance(code, LNode):
         code = [code]
     assert isinstance(code, list)
     if code:
-        if not isinstance(comments, list | tuple):
+        if isinstance(comments, str):
             comments = [comments]
-        comments = [Comment(c) for c in comments]
-        code = comments + code
+        code = [Comment(c) for c in comments] + code
     return code
 
 

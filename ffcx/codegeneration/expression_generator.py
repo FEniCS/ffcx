@@ -8,7 +8,7 @@
 import collections
 import logging
 from itertools import pairwise, product
-from typing import Any
+from typing import Any, cast
 
 import ufl
 
@@ -17,6 +17,8 @@ from ffcx.codegeneration import geometry
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.optimizer import prune_unused_tables
+from ffcx.ir.analysis.graph import ExpressionGraph
+from ffcx.ir.integral import BlockDataT
 from ffcx.ir.representation import ExpressionIR
 
 logger = logging.getLogger("ffcx")
@@ -32,13 +34,13 @@ class ExpressionGenerator:
 
         self.ir = ir
         self.backend = backend
-        self.scope: dict[Any, L.LExpr | int] = {}
+        self.scope: dict[ufl.core.expr.Expr, L.LExpr | int] = {}
         self._ufl_names: set[Any] = set()
         self.symbol_counters: collections.defaultdict[Any, int] = collections.defaultdict(int)
         self.shared_symbols: dict[Any, Any] = {}
         self.quadrature_rule = next(iter(self.ir.expression.integrand.keys()))
 
-    def generate(self):
+    def generate(self) -> L.StatementList:
         """Generate."""
         parts: list[L.LNode] = []
         parts += self.generate_element_tables()
@@ -67,7 +69,7 @@ class ExpressionGenerator:
 
         return L.StatementList(prune_unused_tables(parts))
 
-    def generate_element_tables(self):
+    def generate_element_tables(self) -> list[L.LNode]:
         """Generate tables of FE basis evaluated at specified points."""
         parts: list[L.LNode] = []
 
@@ -118,7 +120,7 @@ class ExpressionGenerator:
         num_points = self.quadrature_rule[1].points.shape[0]
         return preparts, [L.ForRange(iq, 0, num_points, body=body)]
 
-    def generate_varying_partition(self):
+    def generate_varying_partition(self) -> list[L.LNode]:
         """Generate factors of blocks which are not cellwise constant."""
         # Get annotated graph of factorisation
         F = self.ir.expression.integrand[self.quadrature_rule]["factorization"]
@@ -131,7 +133,7 @@ class ExpressionGenerator:
         )
         return parts
 
-    def generate_piecewise_partition(self):
+    def generate_piecewise_partition(self) -> list[L.LNode]:
         """Generate factors of blocks which are constant.
 
         I.e. do not depend on quadrature points).
@@ -144,7 +146,7 @@ class ExpressionGenerator:
         parts = L.commented_code_list(parts, "Unstructured piecewise computations")
         return parts
 
-    def generate_dofblock_partition(self):
+    def generate_dofblock_partition(self) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate assignments of blocks multiplied with their factors into final tensor A."""
         block_contributions = self.ir.expression.integrand[self.quadrature_rule][
             "block_contributions"
@@ -171,7 +173,9 @@ class ExpressionGenerator:
 
         return preparts, quadparts
 
-    def generate_block_parts(self, blockmap, blockdata) -> tuple[list[L.LNode], list[L.LNode]]:
+    def generate_block_parts(
+        self, blockmap: tuple[tuple[int, ...], ...], blockdata: BlockDataT
+    ) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate and return code parts for a given block."""
         # The parts to return
         preparts: list[L.LNode] = []
@@ -260,7 +264,9 @@ class ExpressionGenerator:
 
         return preparts, quadparts
 
-    def get_arg_factors(self, blockdata, block_rank, indices):
+    def get_arg_factors(
+        self, blockdata: BlockDataT, block_rank: int, indices: tuple[L.LExpr | int, ...]
+    ) -> list[L.LExpr]:
         """Get argument factors (i.e. blocks).
 
         Args:
@@ -268,7 +274,7 @@ class ExpressionGenerator:
             block_rank: block rank
             indices: Indices used to index element tables
         """
-        arg_factors = []
+        arg_factors: list[L.LExpr] = []
         for i in range(block_rank):
             mad = blockdata.ma_data[i]
             td = mad.tabledata
@@ -301,20 +307,19 @@ class ExpressionGenerator:
             arg_factors.append(arg_factor)
         return arg_factors
 
-    def new_temp_symbol(self, basename):
+    def new_temp_symbol(self, basename: str) -> L.Symbol:
         """Create a new code symbol named basename + running counter."""
         name = f"{basename}{self.symbol_counters[basename]:d}"
         self.symbol_counters[basename] += 1
         return L.Symbol(name, dtype=L.DataType.SCALAR)
 
-    def get_var(self, v):
+    def get_var(self, v: ufl.core.expr.Expr) -> L.LExpr | int:
         """Get a variable."""
         if v._ufl_is_literal_:
-            return L.ufl_to_lnodes(v)
-        f = self.scope.get(v)
-        return f
+            return cast(L.LExpr, L.ufl_to_lnodes(v))
+        return self.scope[v]
 
-    def generate_partition(self, symbol, F, mode):
+    def generate_partition(self, symbol: L.Symbol, F: ExpressionGraph, mode: str) -> list[L.LNode]:
         """Generate computations of factors of blocks."""
         definitions: list[L.LNode] = []
         intermediates: list[L.LNode] = []

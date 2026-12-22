@@ -12,6 +12,7 @@ import numpy as np
 import ufl
 
 import ffcx.codegeneration.lnodes as L
+from ffcx.codegeneration.symbols import FFCXBackendSymbols
 from ffcx.definitions import entity_types
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
@@ -29,7 +30,7 @@ class FFCXBackendAccess:
         self,
         entity_type: entity_types,
         integral_type: str,
-        symbols,
+        symbols: FFCXBackendSymbols,
         options,
         integration_domain_coordinate_element: basix.ufl._ElementBase | None = None,
     ):
@@ -51,7 +52,6 @@ class FFCXBackendAccess:
             ufl.coefficient.Coefficient: self.coefficient,
             ufl.constant.Constant: self.constant,
             ufl.geometry.Jacobian: self.jacobian,
-            ufl.geometry.CellCoordinate: self.cell_coordinate,
             ufl.geometry.CellVertices: self.cell_vertices,
             ufl.geometry.FacetEdgeVectors: self.facet_edge_vectors,
             ufl.geometry.CellEdgeVectors: self.cell_edge_vectors,
@@ -70,7 +70,7 @@ class FFCXBackendAccess:
     def get(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
     ):
         """Format a terminal."""
@@ -92,10 +92,11 @@ class FFCXBackendAccess:
     def coefficient(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
     ):
         """Access a coefficient."""
+        assert tabledata is not None
         ttype = tabledata.ttype
         assert ttype != "zeros"
 
@@ -128,7 +129,7 @@ class FFCXBackendAccess:
     def spatial_coordinate(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
+        tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
     ):
         """Access a spatial coordinate."""
@@ -154,32 +155,6 @@ class FFCXBackendAccess:
             # Physical coordinates are computed by code generated in
             # definitions
             return self.symbols.x_component(mt, tabledata, quadrature_rule)
-
-    def cell_coordinate(self, mt, tabledata, num_points):
-        """Access a cell coordinate."""
-        if mt.global_derivatives:
-            raise RuntimeError("Not expecting derivatives of CellCoordinate.")
-        if mt.local_derivatives:
-            raise RuntimeError("Not expecting derivatives of CellCoordinate.")
-        if mt.averaged is not None:
-            raise RuntimeError("Not expecting average of CellCoordinate.")
-
-        if self.integral_type == "cell" and not mt.restriction:
-            # Access predefined quadrature points table
-            X = self.symbols.points_table(num_points)
-            (tdim,) = mt.terminal.ufl_shape
-            iq = self.symbols.quadrature_loop_index()
-            if num_points == 1:
-                index = mt.flat_component
-            elif tdim == 1:
-                index = iq
-            else:
-                index = iq * tdim + mt.flat_component
-            return X[index]
-        else:
-            # X should be computed from x or Xf symbolically instead of
-            # getting here
-            raise RuntimeError("Expecting reference cell coordinate to be symbolically rewritten.")
 
     def jacobian(self, mt, tabledata, quadrature_rule):
         """Access a jacobian."""
@@ -398,7 +373,7 @@ class FFCXBackendAccess:
         self,
         tabledata: UniqueTableReferenceT,
         entity_type: entity_types,
-        restriction: str,
+        restriction: str | None,
         quadrature_index: L.MultiIndex,
         dof_index: L.MultiIndex,
     ) -> tuple[L.LExpr, list[L.Symbol]]:
