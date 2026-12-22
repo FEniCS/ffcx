@@ -613,6 +613,7 @@ def build_optimized_tables(
             raise RuntimeError("Codimension > 2 isn't supported.")
 
         tensor_factors: list[UniqueTableReferenceT] | None = None
+        unclamped_factors: list[npt.NDArray[np.float64]] = []
         tensor_perm = None
         if (
             use_sum_factorization
@@ -630,10 +631,11 @@ def build_optimized_tables(
                 d = local_derivatives[i]
                 # Basix converts the points to the element's dtype.
                 sub_tbl = factor.tabulate(d, pts)[d]  # pyrefly: ignore [bad-argument-type]
+                sub_tbl = sub_tbl.reshape(1, 1, sub_tbl.shape[0], sub_tbl.shape[1])
+                unclamped_factors.append(sub_tbl)
                 # Apply the full table's tolerances to its factors too, so
                 # tabulation round-off does not hide exact zeros and units.
                 sub_tbl = clamp_table_small_numbers(sub_tbl, rtol=rtol, atol=atol)
-                sub_tbl = sub_tbl.reshape(1, 1, sub_tbl.shape[0], sub_tbl.shape[1])
                 for tensor_factor in all_tensor_factors:
                     if tensor_factor.values.shape == sub_tbl.shape and np.allclose(
                         tensor_factor.values, sub_tbl
@@ -671,8 +673,10 @@ def build_optimized_tables(
             if (reference := deferred_tables.get(signature)) is not None:
                 mt_tables[mt] = reference._replace(offset=offset, block_size=stride)
                 continue
+            # Clamping the factors isn't clamping their product, so derive the
+            # type from the unclamped factors.
             tabletype = analyse_tensor_product_table_type(
-                [factor.array for factor in tensor_factors],
+                unclamped_factors,
                 tensor_perm is not None,
                 rtol=rtol,
                 atol=atol,
@@ -1034,8 +1038,10 @@ def analyse_tensor_product_table_type(
 
     Gives the type `analyse_table_type` would find for the full table,
     which has a single entity and permutation, after clamping, without
-    forming it. The factors are expected to be clamped. If the full table's
-    dofs are permuted from the factors' order, it is not a quadrature table.
+    forming it. The factors must not be clamped: a product of entries can
+    exceed the tolerance even when one of them is below it. If the full
+    table's dofs are permuted from the factors' order, it is not a
+    quadrature table.
     """
     # Every product clamps to zero if the largest one does
     largest = math.prod(float(np.max(np.abs(factor), initial=0.0)) for factor in factors)

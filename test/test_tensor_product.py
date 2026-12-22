@@ -903,10 +903,7 @@ def test_tensor_product_table_type(cell_type, P):
             table = element.tabulate(sum(derivatives), points)[basix_index(derivatives)][..., 0]
             table = clamp_table_small_numbers(table.reshape(1, 1, *table.shape))
             factors = [
-                clamp_table_small_numbers(
-                    factor.tabulate(n, x)[n][..., 0].reshape(1, 1, x.shape[0], -1)
-                )
-                for n in derivatives
+                factor.tabulate(n, x)[n][..., 0].reshape(1, 1, x.shape[0], -1) for n in derivatives
             ]
             assert analyse_tensor_product_table_type(factors) == analyse_table_type(table)
 
@@ -918,6 +915,14 @@ def test_tensor_product_table_type_clamped_to_zero():
     full = np.einsum("pi,qj->pqij", factors[0][0, 0], factors[1][0, 0]).reshape(1, 1, 9, 4)
     assert analyse_table_type(clamp_table_small_numbers(full)) == "zeros"
     assert analyse_tensor_product_table_type(factors) == "zeros"
+
+
+def test_tensor_product_table_type_small_factor():
+    """A factor entry below the tolerance can give a product above it."""
+    factors = [np.full((1, 1, 2, 1), 1e-10), np.full((1, 1, 2, 1), 1e2)]
+    full = np.full((1, 1, 4, 1), 1e-8)
+    assert analyse_table_type(clamp_table_small_numbers(full)) == "fixed"
+    assert analyse_tensor_product_table_type(factors) == "fixed"
 
 
 def test_tensor_product_table_placeholder():
