@@ -191,7 +191,7 @@ def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool)
 
 def compile_forms(
     forms: list[ufl.Form],
-    options: dict[str, _OptionValue] = {},
+    options: Options | dict[str, _OptionValue] | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
     cffi_extra_compile_args: list[str] | None = None,
@@ -296,7 +296,7 @@ def compile_forms(
 
 def compile_expressions(
     expressions: list[_Expression],
-    options: dict[str, _OptionValue] | None = None,
+    options: Options | dict[str, _OptionValue] | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
     cffi_extra_compile_args: list[str] | None = None,

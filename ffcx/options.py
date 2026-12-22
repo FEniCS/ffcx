@@ -159,7 +159,7 @@ def _load_options() -> tuple[dict[str, _OptionValue], dict[str, _OptionValue]]:
 
 
 def get_options(
-    priority_options: dict[str, _OptionValue] | None = None,
+    priority_options: Options | dict[str, _OptionValue] | None = None,
 ) -> Options:
     """Return (a copy of) the merged option values for FFCX.
 
@@ -193,7 +193,7 @@ def get_options(
           { "table_atol": 1e-10 }
 
     """
-    options: dict[str, _OptionValue] = {}
+    options: dict[str, object] = {}
 
     for opt, (_, value, _, _) in FFCX_DEFAULT_OPTIONS.items():
         options[opt] = value
