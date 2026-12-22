@@ -74,7 +74,7 @@ class FFCXBackendAccess:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-    ) -> L.LExpr | int:
+    ) -> L.LExpr:
         """Format a terminal."""
         e = mt.terminal
         # Call appropriate handler, depending on the type of e
@@ -432,9 +432,9 @@ class FFCXBackendAccess:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-    ) -> int:
+    ) -> L.LiteralInt:
         """Return one."""
-        return 1
+        return L.LiteralInt(1)
 
     def table_access(
         self,

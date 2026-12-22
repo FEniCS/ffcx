@@ -176,7 +176,7 @@ class FFCXBackendDefinitions:
     handler_lookup: dict[
         ufl.core.ufl_type.UFLType,
         typing.Callable[
-            [ModifiedTerminal, UniqueTableReferenceT | None, QuadratureRule | None, L.LExpr | int],
+            [ModifiedTerminal, UniqueTableReferenceT | None, QuadratureRule | None, L.LExpr],
             list[L.Section],
         ],
     ]
@@ -229,7 +229,7 @@ class FFCXBackendDefinitions:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-        access: L.LExpr | int,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return the sections defining a terminal."""
         # Call appropriate handler, depending on the type of terminal
@@ -254,7 +254,7 @@ class FFCXBackendDefinitions:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-        access: L.LExpr | int,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for coefficients."""
         assert tabledata is not None
@@ -373,7 +373,7 @@ class FFCXBackendDefinitions:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-        access: L.LExpr | int,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Define x or J as a linear combination of coordinate dofs with given table data."""
         assert tabledata is not None
@@ -831,7 +831,7 @@ class FFCXBackendDefinitions:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-        access: L.LExpr | int,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for the physical spatial coordinates.
 
@@ -857,7 +857,7 @@ class FFCXBackendDefinitions:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-        access: L.LExpr | int,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for the Jacobian of x(X)."""
         return self._define_coordinate_dofs_lincomb(mt, tabledata, quadrature_rule, access)
@@ -867,7 +867,7 @@ class FFCXBackendDefinitions:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-        access: L.LExpr | int,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for pass through terminals."""
         return []

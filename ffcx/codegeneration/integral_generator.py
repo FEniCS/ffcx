@@ -66,7 +66,7 @@ _Key = tuple[object, ...]
 _BlockMap = tuple[tuple[int, ...], ...]
 _BlockLayout = tuple[tuple[int, int], ...]
 _ReferenceKey = tuple[tuple[int, ...], tuple[L.LExpr, ...]]
-_ReferenceTerm = tuple[L.LExpr | int, npt.NDArray[np.float64]]
+_ReferenceTerm = tuple[L.LExpr, npt.NDArray[np.float64]]
 _BlockedUpdate = tuple[_BlockLayout, L.LExpr, list[_ReferenceTerm]]
 _Polynomial = dict[tuple[int, ...], complex | float | int]
 _ContractionKey = tuple[int, str, str]
@@ -185,18 +185,13 @@ def _fw_cache_tile_size(n_fw: int, num_points: int) -> int | None:
     return tile
 
 
-def extract_dtype(v: ufl.core.expr.Expr, vops: Sequence[L.LExpr | int]) -> L.DataType:
+def extract_dtype(v: ufl.core.expr.Expr, vops: Sequence[L.LExpr]) -> L.DataType:
     """Extract dtype from ufl expression v and its operands."""
-    dtypes = []
-    for op in vops:
-        dtypes.append(op.dtype if isinstance(op, L.LExpr) else L.DataType.INT)
-    is_cond = isinstance(v, ufl.classes.Condition)
-    if is_cond:
+    if isinstance(v, ufl.classes.Condition):
         return L.DataType.BOOL
-    is_real = isinstance(v, (ufl.classes.Real, ufl.classes.Imag))
-    if is_real:
+    if isinstance(v, (ufl.classes.Real, ufl.classes.Imag)):
         return L.DataType.REAL
-    return L.merge_dtypes(dtypes)
+    return L.merge_dtypes([op.dtype for op in vops])
 
 
 def _contains_vectorizable_mathfunction(node: object) -> bool:
@@ -406,12 +401,13 @@ def _tables_indexed_last_by(
 
 def _contraction_nest(
     section: L.Section, A: L.Symbol, arguments: list[L.Symbol]
-) -> tuple[int, list[L.Symbol], dict[L.Symbol, int], list[L.AssignAdd]] | None:
+) -> tuple[int, list[L.Symbol], dict[L.Symbol, int], list[tuple[L.ArrayAccess, L.LExpr]]] | None:
     """Return the loop nest of a contraction section that updates A.
 
     Returns ``(position, indices, ranges, updates)`` for a section whose only
     update of A is one perfect nest of one or two zero-based loops with
     ``A[...] += expr`` statements, with ``indices`` ordered (test, trial).
+    Each update is an array access paired with the expression added to it.
     Returns ``None`` for any other form.
     """
     nests = [
@@ -423,40 +419,40 @@ def _contraction_nest(
         _writes_symbol(s, A) for s in section.statements if not isinstance(s, L.ForRange)
     ):
         return None
-    position, nest = nests[0]
-    loops = []
-    node: L.LNode = nest
-    while isinstance(node, L.ForRange):
-        loops.append(node)
-        statements = _flat_statements(node.body.statements)
-        if len(statements) == 1 and isinstance(statements[0], L.ForRange):
-            node = statements[0]
-        else:
+    position, loop = nests[0]
+    ranges: dict[L.Symbol, int] = {}
+    for depth in range(2):
+        index, begin, end = loop.index, loop.begin, loop.end
+        if (
+            not isinstance(index, L.Symbol)
+            or not isinstance(begin, L.LiteralInt)
+            or begin.value != 0
+            or not isinstance(end, L.LiteralInt)
+        ):
+            return None
+        ranges[index] = end.value
+        statements = _flat_statements(loop.body.statements)
+        if len(statements) != 1 or not isinstance(statements[0], L.ForRange):
             break
-    inner = _flat_statements(loops[-1].body.statements)
-    if (
-        len(loops) not in (1, 2)
-        or not all(isinstance(s, L.Statement) and isinstance(s.expr, L.AssignAdd) for s in inner)
-        or not all(isinstance(loop.index, L.Symbol) for loop in loops)
-        or not all(isinstance(loop.begin, L.LiteralInt) and loop.begin.value == 0 for loop in loops)
-        or not all(isinstance(loop.end, L.LiteralInt) for loop in loops)
-    ):
+        loop = statements[0]
+    else:
         return None
-    ranges = {cast(L.Symbol, loop.index): cast(L.LiteralInt, loop.end).value for loop in loops}
-    if len(loops) == 1:
-        indices = [cast(L.Symbol, loops[0].index)]
+
+    if depth == 0:
+        indices = list(ranges)
     elif set(ranges) == set(arguments):
         indices = list(arguments)
     else:
         return None
-    updates = [
-        s.expr for s in inner if isinstance(s, L.Statement) and isinstance(s.expr, L.AssignAdd)
-    ]
-    if not all(
-        isinstance(u.lhs, L.ArrayAccess) and u.lhs.array == A and not _references(u.rhs, A)
-        for u in updates
-    ):
-        return None
+
+    updates = []
+    for statement in statements:
+        if not isinstance(statement, L.Statement) or not isinstance(statement.expr, L.AssignAdd):
+            return None
+        lhs, rhs = statement.expr.lhs, statement.expr.rhs
+        if not isinstance(lhs, L.ArrayAccess) or lhs.array != A or _references(rhs, A):
+            return None
+        updates.append((lhs, rhs))
     return position, indices, ranges, updates
 
 
@@ -619,10 +615,6 @@ class IntegralGenerator:
         # - access: for accessing backend specific variables
         self.backend = backend
 
-        # Set of operator names code has been generated for, used in the
-        # end for selecting necessary includes
-        self._ufl_names: set[str] = set()
-
         # Initialize lookup tables for variable scopes
         self.init_scopes()
 
@@ -673,7 +665,7 @@ class IntegralGenerator:
         # One scope per quadrature rule. The piecewise values of a rule hold
         # at the points of that rule only, so no rule reads another's scope.
         self.scopes: dict[
-            tuple[basix.CellType | str, QuadratureRule], dict[ufl.core.expr.Expr, L.LExpr | int]
+            tuple[basix.CellType | str, QuadratureRule], dict[ufl.core.expr.Expr, L.LExpr]
         ] = {quadrature_rule: {} for quadrature_rule in self.ir.expression.integrand.keys()}
 
     def set_var(
@@ -681,7 +673,7 @@ class IntegralGenerator:
         quadrature_rule: QuadratureRule,
         domain: basix.CellType,
         v: ufl.core.expr.Expr,
-        vaccess: L.LExpr | int,
+        vaccess: L.LExpr,
     ) -> None:
         """Set a new variable in variable scope dicts.
 
@@ -695,7 +687,7 @@ class IntegralGenerator:
 
     def get_var(
         self, quadrature_rule: QuadratureRule, domain: basix.CellType, v: ufl.core.expr.Expr
-    ) -> L.LExpr | int | None:
+    ) -> L.LExpr | None:
         """Lookup ufl expression v in the scope of a quadrature rule.
 
         Returns the LNodes expression to access the value in the code, or
@@ -1524,9 +1516,8 @@ class IntegralGenerator:
 
             # Group the updates by element tensor entry map
             groups: dict[_Key, tuple[L.ArrayAccess, list[L.LExpr]]] = {}
-            for update in updates:
-                lhs = cast(L.ArrayAccess, update.lhs)
-                groups.setdefault(expr_key(lhs), (lhs, []))[1].append(update.rhs)
+            for lhs, rhs in updates:
+                groups.setdefault(expr_key(lhs), (lhs, []))[1].append(rhs)
             equivalent, symmetric = self._equivalent_blocks(list(groups.values()), indices, ranges)
             if len(groups) - len(equivalent) < 3:
                 # A single block already updates contiguous rows of A, in a
@@ -1538,7 +1529,7 @@ class IntegralGenerator:
                 continue
 
             innermost = indices[-1]
-            tables = _tables_indexed_last_by([u.rhs for u in updates], innermost, static_tables)
+            tables = _tables_indexed_last_by([rhs for _, rhs in updates], innermost, static_tables)
             size = ranges[innermost]
             if tables is not None and size % width:
                 size += width - size % width
@@ -1867,7 +1858,7 @@ class IntegralGenerator:
         result: _Polynomial | None = expand(node)
         return result
 
-    def _value_key(self, node: L.LNode | int) -> int:
+    def _value_key(self, node: L.LNode) -> int:
         """Return an id shared by structurally identical expressions.
 
         Recorded scalar symbols take the id of their definition, and the
@@ -2082,7 +2073,7 @@ class IntegralGenerator:
                         node = F.nodes[term.factor]["expression"]
                         factor_expr = self.get_var(quadrature_rule, domain, node)
                         assert factor_expr is not None
-                        factor_exprs[term.factor] = L.as_lexpr(factor_expr)
+                        factor_exprs[term.factor] = factor_expr
                         new.append(term.factor)
             self._plan_row_classes(batch, iq, rule_id, factor_exprs)
             stores: list[tuple[L.Symbol, L.LNode]] = []
@@ -3662,49 +3653,36 @@ class IntegralGenerator:
         definitions: list[L.LNode] = []
         intermediates: list[L.LNode] = []
 
-        for i, attr in F.nodes.items():
+        for attr in F.nodes.values():
             if attr["status"] != mode:
                 continue
             v = attr["expression"]
 
-            # Generate code only if the expression is not already in cache
-            if self.get_var(quadrature_rule, domain, v) is None:
-                if v._ufl_is_literal_:
-                    vaccess = L.ufl_to_lnodes(v)
-                elif mt := attr.get("mt"):
-                    tabledata = attr.get("tr")
+            # Literals are translated directly when read.
+            if v._ufl_is_literal_ or self.get_var(quadrature_rule, domain, v) is not None:
+                continue
+            if mt := attr.get("mt"):
+                tabledata = attr.get("tr")
 
-                    # Backend specific modified terminal translation. A
-                    # piecewise value is read at the first point of the rule
-                    # and defined before the quadrature loops, where every
-                    # rule of the kernel shares one scope, under a name that
-                    # carries the rule.
-                    vaccess = self.backend.access.get(mt, tabledata, quadrature_rule)
-                    sections = self.backend.definitions.get(mt, tabledata, quadrature_rule, vaccess)
-                    for section in sections:
-                        # Only add if definition is unique.
-                        # This can happen when using sub-meshes
-                        if section not in definitions:
-                            definitions += [section]
-                else:
-                    # Get previously visited operands
-                    vops = []
-                    for op in v.ufl_operands:
-                        operand = self.get_var(quadrature_rule, domain, op)
-                        assert operand is not None
-                        vops.append(operand)
-                    dtype = extract_dtype(v, vops)
+                # Piecewise values are read at the first point of their rule
+                # and defined before the quadrature loops.
+                vaccess = self.backend.access.get(mt, tabledata, quadrature_rule)
+                sections = self.backend.definitions.get(mt, tabledata, quadrature_rule, vaccess)
+                for section in sections:
+                    if section not in definitions:
+                        definitions.append(section)
+            else:
+                vops = []
+                for op in v.ufl_operands:
+                    operand = self.get_var(quadrature_rule, domain, op)
+                    assert operand is not None
+                    vops.append(operand)
+                dtype = extract_dtype(v, vops)
+                vexpr = L.ufl_to_lnodes(v, *vops)
+                vaccess = L.Symbol(f"{symbol.name}_{len(intermediates)}", dtype=dtype)
+                intermediates.append(L.VariableDecl(vaccess, vexpr))
 
-                    # Mapping UFL operator to target language
-                    self._ufl_names.add(v._ufl_handler_name_)
-                    vexpr = L.ufl_to_lnodes(v, *vops)
-
-                    j = len(intermediates)
-                    vaccess = L.Symbol(f"{symbol.name}_{j}", dtype=dtype)
-                    intermediates.append(L.VariableDecl(vaccess, vexpr))
-
-                # Store access node for future reference
-                self.set_var(quadrature_rule, domain, v, vaccess)
+            self.set_var(quadrature_rule, domain, v, vaccess)
 
         # Optimize definitions
         definitions = optimize(definitions, quadrature_rule)

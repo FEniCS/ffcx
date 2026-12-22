@@ -34,10 +34,8 @@ class ExpressionGenerator:
 
         self.ir = ir
         self.backend = backend
-        self.scope: dict[ufl.core.expr.Expr, L.LExpr | int] = {}
-        self._ufl_names: set[Any] = set()
+        self.scope: dict[ufl.core.expr.Expr, L.LExpr] = {}
         self.symbol_counters: collections.defaultdict[Any, int] = collections.defaultdict(int)
-        self.shared_symbols: dict[Any, Any] = {}
         self.quadrature_rule = next(iter(self.ir.expression.integrand.keys()))
 
     def generate(self) -> L.StatementList:
@@ -313,7 +311,7 @@ class ExpressionGenerator:
         self.symbol_counters[basename] += 1
         return L.Symbol(name, dtype=L.DataType.SCALAR)
 
-    def get_var(self, v: ufl.core.expr.Expr) -> L.LExpr | int:
+    def get_var(self, v: ufl.core.expr.Expr) -> L.LExpr:
         """Get a variable."""
         if v._ufl_is_literal_:
             return L.ufl_to_lnodes(v)
@@ -346,8 +344,6 @@ class ExpressionGenerator:
                 # Get previously visited operands
                 vops = [self.get_var(op) for op in v.ufl_operands]
 
-                # Mapping UFL operator to target language
-                self._ufl_names.add(v._ufl_handler_name_)
                 vexpr = L.ufl_to_lnodes(v, *vops)
 
                 is_cond = isinstance(v, ufl.classes.Condition)

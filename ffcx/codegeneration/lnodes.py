@@ -1258,11 +1258,11 @@ _ufl_call_lookup: dict[
 }
 
 
-def ufl_to_lnodes(operator: ufl.core.expr.Expr, *args: LExpr | int) -> LExpr:
+def ufl_to_lnodes(operator: ufl.core.expr.Expr, *args: LExpr) -> LExpr:
     """Call appropriate handler, depending on the type of operator."""
     optype = type(operator)
     if optype in _ufl_call_lookup:
-        return _ufl_call_lookup[optype](operator, *(as_lexpr(arg) for arg in args))
+        return _ufl_call_lookup[optype](operator, *args)
     else:
         raise RuntimeError(f"Missing lookup for expr type {optype}.")
 
