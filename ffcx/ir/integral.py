@@ -33,6 +33,7 @@ from ffcx.ir.analysis.modified_terminals import (
 from ffcx.ir.analysis.visualise import visualise_graph
 from ffcx.ir.elementtables import (
     InterpolatedTableT,
+    TensorProductTablePlaceholder,
     UniqueTableReferenceT,
     build_optimized_tables,
 )
@@ -238,7 +239,7 @@ def _compute_integral_ir(
     )
     # Fetch unique tables for this quadrature rule
     table_types: dict[str, _table_types] = {v.name: v.ttype for v in mt_table_reference.values()}
-    tables: dict[str, npt.NDArray[np.float64]] = {
+    tables: dict[str, npt.NDArray[np.float64] | TensorProductTablePlaceholder] = {
         v.name: v.values for v in mt_table_reference.values()
     }
     # Tables that the generated code has to build for each cell.
@@ -346,15 +347,17 @@ def _compute_integral_ir(
             for ma_indices, fi_ci in argument_factorization.items()
         )
     )
+    # Attach status before dropping tensor factors so inactive tables stay deferred.
+    analyse_dependencies(F, mt_table_reference)
+
     _strip_tensor_factors(
         F,
+        tables,
+        _argkeys,
         lambda i, tr: (
             sum_factorise and (i in _argkeys or (factorises(tr, dim) and not tr.is_piecewise))
         ),
     )
-
-    # Attach 'status' to each node: 'inactive', 'piecewise' or 'varying'
-    analyse_dependencies(F, mt_table_reference)
 
     # Output diagnostic graph as pdf
     if visualise:
@@ -387,7 +390,7 @@ def _compute_integral_ir(
                 plan = None
         if plan is None:
             # The contraction doesn't pay, or its arrays don't fit the stack limit
-            _strip_tensor_factors(F)
+            _strip_tensor_factors(F, tables, _argkeys)
             block_contributions = _block_contributions(F, argument_factorization, tables, rank, p)
 
     # Figure out which table names are referenced
@@ -417,7 +420,9 @@ def _compute_integral_ir(
     for name in active_table_names:
         # Drop tables not referenced from modified terminals
         if table_types[name] not in ("zeros", "ones"):
-            active_tables[name] = tables[name]
+            table = tables[name]
+            assert isinstance(table, np.ndarray)
+            active_tables[name] = table
             active_table_types[name] = table_types[name]
     return (
         active_tables,
@@ -433,19 +438,28 @@ def _compute_integral_ir(
 
 
 def _strip_tensor_factors(
-    F: ExpressionGraph, keep: Callable[[int, UniqueTableReferenceT], bool] = lambda i, tr: False
+    F: ExpressionGraph,
+    tables: dict[str, npt.NDArray[np.float64] | TensorProductTablePlaceholder],
+    argkeys: set[int],
+    keep: Callable[[int, UniqueTableReferenceT], bool] = lambda i, tr: False,
 ) -> None:
-    """Drop the tensor factors of the tables of nodes that are accessed whole."""
+    """Drop tensor factors and tabulate any deferred tables that are accessed whole."""
     for i, v in F.nodes.items():
         tr = v.get("tr")
         if tr is not None and tr.has_tensor_factorisation and not keep(i, tr):
-            v["tr"] = tr._replace(tensor_factors=None, tensor_permutation=None)
+            values = tables[tr.name]
+            if isinstance(values, TensorProductTablePlaceholder) and (
+                i in argkeys or v["status"] != "inactive"
+            ):
+                values = values.materialize()
+                tables[tr.name] = values
+            v["tr"] = tr._replace(values=values, tensor_factors=None, tensor_permutation=None)
 
 
 def _block_contributions(
     F: ExpressionGraph,
     argument_factorization: dict[tuple[int, ...], list[tuple[int, int]]],
-    tables: dict[str, npt.NDArray[np.float64]],
+    tables: dict[str, npt.NDArray[np.float64] | TensorProductTablePlaceholder],
     rank: int,
     p: Options,
 ) -> dict[tuple[tuple[int, ...], ...], list[BlockDataT]]:
