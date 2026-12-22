@@ -925,6 +925,38 @@ def test_tensor_product_table_type_small_factor():
     assert analyse_tensor_product_table_type(factors) == "fixed"
 
 
+def test_tensor_product_table_type_varying_factor():
+    """A factor varying within the tolerance can give a product varying beyond it."""
+    factors = [np.array([0.0, 1e-9]).reshape(1, 1, 2, 1), np.full((1, 1, 1, 1), 1e2)]
+    full = np.array([0.0, 1e-7]).reshape(1, 1, 2, 1)
+    assert analyse_table_type(clamp_table_small_numbers(full)) == "uniform"
+    assert analyse_tensor_product_table_type(factors) == "uniform"
+
+
+def test_deferred_table_type_from_unclamped_factors(monkeypatch):
+    """Clamping the tensor factors leaves the factors the table type is derived from."""
+    form, _ = sum_factorisation_forms(basix.CellType.quadrilateral, 2)["coefficient_mass"]
+    clamp = ffcx.ir.elementtables.clamp_table_small_numbers
+    analyse = ffcx.ir.elementtables.analyse_tensor_product_table_type
+    clamped = []
+    analysed = []
+
+    def record_clamp(*args, **kwargs):
+        table = clamp(*args, **kwargs)
+        clamped.append(table)
+        return table
+
+    def record_analyse(factors, *args, **kwargs):
+        analysed.extend(factors)
+        return analyse(factors, *args, **kwargs)
+
+    monkeypatch.setattr(ffcx.ir.elementtables, "clamp_table_small_numbers", record_clamp)
+    monkeypatch.setattr(ffcx.ir.elementtables, "analyse_tensor_product_table_type", record_analyse)
+    assert sum_factorised(form, "float64")
+    assert analysed
+    assert not any(np.shares_memory(a, c) for a in analysed for c in clamped)
+
+
 def test_tensor_product_table_placeholder():
     """The placeholder of a table that isn't formed has a shape but no values."""
     table = TensorProductTablePlaceholder((1, 1, 9, 4), lambda: np.zeros((1, 1, 9, 4)))

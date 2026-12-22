@@ -143,7 +143,7 @@ def clamp_table_small_numbers(
 ) -> npt.NDArray[_Scalar]:
     """Clamp almost 0,1,-1 values to integers. Returns new table."""
     # Get shape of table and number of columns, defined as the last axis
-    table = np.asarray(table)
+    table = np.array(table)
     for n in numbers:
         table[np.where(np.isclose(table, n, rtol=rtol, atol=atol))] = n
     return table
@@ -1039,22 +1039,34 @@ def analyse_tensor_product_table_type(
     Gives the type `analyse_table_type` would find for the full table,
     which has a single entity and permutation, after clamping, without
     forming it. The factors must not be clamped: a product of entries can
-    exceed the tolerance even when one of them is below it. If the full
-    table's dofs are permuted from the factors' order, it is not a
-    quadrature table.
+    exceed the tolerance even when one of them is below it. A factor counts
+    as constant, or as the identity, only within a tolerance tight enough
+    for the full table, so in borderline cases the result may be "uniform"
+    where the full table would be piecewise. If the full table's dofs are
+    permuted from the factors' order, it is not a quadrature table.
     """
+    maxima = [float(np.max(np.abs(factor), initial=0.0)) for factor in factors]
     # Every product clamps to zero if the largest one does
-    largest = math.prod(float(np.max(np.abs(factor), initial=0.0)) for factor in factors)
-    if largest <= atol:
+    if math.prod(maxima) <= atol:
         return "zeros"
-    if all(is_piecewise_table(factor, rtol=rtol, atol=atol) for factor in factors):
+    # A change in one factor changes the product by at most that change times
+    # the other factors' maxima. Bound each factor's change so the product's
+    # total change, over all factors, is within atol.
+    tolerances = [
+        atol / (len(factors) * math.prod(maxima[:i] + maxima[i + 1 :])) for i in range(len(factors))
+    ]
+    if all(
+        is_piecewise_table(factor, rtol=0.0, atol=tol)
+        for factor, tol in zip(factors, tolerances, strict=True)
+    ):
         # The full table is constant over the points, with this row
         row = np.ones(1)
         for factor in factors:
             row = np.kron(row, factor[0, 0, 0, :])
         return analyse_table_type(row.reshape(1, 1, 1, -1), rtol=rtol, atol=atol)
     if not permuted_dofs and all(
-        is_quadrature_table(factor, rtol=rtol, atol=atol) for factor in factors
+        is_quadrature_table(factor, rtol=0.0, atol=tol)
+        for factor, tol in zip(factors, tolerances, strict=True)
     ):
         return "quadrature"
     return "uniform"
