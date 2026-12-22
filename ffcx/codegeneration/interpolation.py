@@ -298,13 +298,11 @@ def _interpolated_tables(
         ac = L.Symbol("ac", dtype=L.DataType.INT)
         component: L.LExpr | int
         if num_components == 1:
-            (component,), column = data.components, ap
+            component, column = data.components.start, ap
         else:
             # The contraction runs over the components, then the points
-            first = data.components[0]
-            assert data.components == tuple(range(first, first + num_components))
-            component, column = (first + ac if first else ac), ac * num_points + ap
-        point = ap + data.point_offset if data.point_offset else ap
+            component, column = data.components.start + ac, ac * num_points + ap
+        point = ap + data.point_offset
         dof_indices = [L.Symbol(f"ad{axis}", dtype=L.DataType.INT) for axis in range(len(dof_dims))]
         table_sizes: tuple[int, ...]
         # The kernel writes the expression as [point][component][dof]... .

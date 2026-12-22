@@ -15,7 +15,11 @@ import numpy as np
 import numpy.typing as npt
 import ufl
 
-from ffcx.analysis import interpolation_block, interpolation_has_runtime_table
+from ffcx.analysis import (
+    interpolation_block,
+    interpolation_has_runtime_table,
+    interpolation_points,
+)
 from ffcx.definitions import entity_types, supported_integral_types
 from ffcx.element_interface import basix_index, tensor_product_factorisation
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal, modified_terminal_arguments
@@ -77,7 +81,7 @@ class InterpolatedTableT(typing.NamedTuple):
     #: Components of the interpolated expression that the table takes: the one
     #: of its block for a blocked element, and all of them for a vector valued
     #: element, whose degrees of freedom mix them, e.g. tangential moments.
-    components: tuple[int, ...]
+    components: range
     #: Number of degrees of freedom on each dof axis, one per argument.
     dof_dims: tuple[int, ...] = ()
     #: The first point of the sub-element holding the components, for a mixed
@@ -793,19 +797,18 @@ def build_optimized_tables(
             component_element, _, _ = element.get_component_element(flat_component)
             if component_element.has_custom_quadrature:
                 # The degrees of freedom of a quadrature element are its values
-                num_points = component_element.custom_quadrature()[0].shape[0]
+                num_points = interpolation_points(component_element).shape[0]
                 matrix, value_size = np.eye(num_points), 1
             else:
-                basix_element = component_element.basix_element
-                matrix = basix_element.interpolation_matrix
-                value_size = int(np.prod(basix_element.value_shape, dtype=int))
+                matrix = component_element.basix_element.interpolation_matrix
+                value_size = component_element.basix_element.value_size
             # Columns [component][point], those of the interpolation matrix
             contraction = t["array"][0, 0] @ matrix
             point_offset, component_offset = interpolation_block(element, flat_component)
             if value_size == 1:
-                components: tuple[int, ...] = (flat_component,)
+                components = range(flat_component, flat_component + 1)
             else:
-                components = tuple(range(component_offset, component_offset + value_size))
+                components = range(component_offset, component_offset + value_size)
             dof_dims = tuple(dof.dim for dof in dof_elements)
             mt_tables[mt] = UniqueTableReferenceT(
                 name=name,
