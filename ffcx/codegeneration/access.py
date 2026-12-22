@@ -71,7 +71,7 @@ class FFCXBackendAccess:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
+        quadrature_rule: QuadratureRule | None,
     ):
         """Format a terminal."""
         e = mt.terminal
@@ -93,7 +93,7 @@ class FFCXBackendAccess:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
+        quadrature_rule: QuadratureRule | None,
     ):
         """Access a coefficient."""
         ttype = tabledata.ttype
@@ -129,7 +129,7 @@ class FFCXBackendAccess:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
+        quadrature_rule: QuadratureRule | None,
     ):
         """Access a spatial coordinate."""
         if mt.global_derivatives:

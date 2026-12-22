@@ -170,7 +170,8 @@ class FFCXBackendDefinitions:
     handler_lookup: dict[
         ufl.core.ufl_type.UFLType,
         typing.Callable[
-            [ModifiedTerminal, UniqueTableReferenceT, QuadratureRule, L.Symbol], list[L.Section]
+            [ModifiedTerminal, UniqueTableReferenceT, QuadratureRule | None, L.LExpr | int],
+            list[L.Section],
         ],
     ]
 
@@ -215,8 +216,8 @@ class FFCXBackendDefinitions:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr | int,
     ) -> list[L.Section]:
         """Return the sections defining a terminal."""
         # Call appropriate handler, depending on the type of terminal
@@ -240,8 +241,8 @@ class FFCXBackendDefinitions:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr | int,
     ) -> list[L.Section]:
         """Return definition code for coefficients."""
         # For applying tensor product to coefficients, we need to know
@@ -274,8 +275,10 @@ class FFCXBackendDefinitions:
             return []
 
         assert begin < end
+        assert isinstance(access, L.Symbol)
 
         if tabledata.has_tensor_factorisation:
+            assert quadrature_rule is not None
             dofs = self.symbols.coefficient_dof_access(mt.terminal, begin)
             return self._sum_factorised_lincomb(
                 mt, tabledata, quadrature_rule, access, dofs, bs, L.DataType.SCALAR
@@ -356,10 +359,12 @@ class FFCXBackendDefinitions:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr | int,
     ) -> list[L.Section]:
         """Define x or J as a linear combination of coordinate dofs with given table data."""
+        assert isinstance(access, L.Symbol)
+
         # Get properties of domain
         domain = ufl.domain.extract_unique_domain(mt.terminal)
         assert isinstance(domain, ufl.Mesh)
@@ -429,6 +434,7 @@ class FFCXBackendDefinitions:
             closure_index = closure_table[perm][entity]
 
         if closure_table is None and tabledata.has_tensor_factorisation:
+            assert quadrature_rule is not None
             return self._sum_factorised_lincomb(
                 mt,
                 tabledata,
@@ -810,8 +816,8 @@ class FFCXBackendDefinitions:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr | int,
     ) -> list[L.Section]:
         """Return definition code for the physical spatial coordinates.
 
@@ -836,8 +842,8 @@ class FFCXBackendDefinitions:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr | int,
     ) -> list[L.Section]:
         """Return definition code for the Jacobian of x(X)."""
         return self._define_coordinate_dofs_lincomb(mt, tabledata, quadrature_rule, access)
@@ -846,8 +852,8 @@ class FFCXBackendDefinitions:
         self,
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr | int,
     ) -> list[L.Section]:
         """Return definition code for pass through terminals."""
         return []
