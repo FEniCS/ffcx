@@ -103,7 +103,8 @@ def evaluation_stage_sizes(
     Each stage holds, in each direction, the dofs or, once that direction is
     contracted, its stored points.
     """
-    shape, sizes = list(num_dofs), []
+    shape = list(num_dofs)
+    sizes: list[int] = []
     for d in directions:
         shape[d] = num_points[d]
         sizes.append(math.prod(shape))
@@ -123,17 +124,27 @@ def _names(tables: list[UniqueTableReferenceT], direction: int) -> tuple[str, ..
     return tuple(_factors(td)[direction].name for td in tables)
 
 
-def _stage_keys(factor: int, tables: list[UniqueTableReferenceT]) -> list[tuple]:
+_StageKey = tuple[int, *tuple[tuple[str, ...], ...]]
+
+
+def _stage_keys(factor: int, tables: list[UniqueTableReferenceT]) -> list[_StageKey]:
     """Identify an integrand factor contracted over each number of directions.
 
     Key d identifies the factor contracted with the tables over directions
     < d. The last key, over all directions, identifies the contribution to
     the element tensor.
     """
-    keys: list[tuple] = [(factor,)]
+    keys: list[_StageKey] = [(factor,)]
     for direction in range(len(_factors(tables[0]))):
         keys.append(keys[-1] + (_names(tables, direction),))
     return keys
+
+
+def outer_tables(key: _StageKey) -> tuple[str, ...]:
+    """Return the last direction's tables in a stage key, less the last argument's."""
+    last_tables = key[-1]
+    assert isinstance(last_tables, tuple)
+    return last_tables[:-1]
 
 
 class ContractionTerm(typing.NamedTuple):
@@ -143,7 +154,7 @@ class ContractionTerm(typing.NamedTuple):
     blockmap: tuple[tuple[int, ...], ...]
     blockdata: BlockDataT
     tables: list[UniqueTableReferenceT]  # The argument tables
-    stage_keys: list[tuple]  # See `_stage_keys`
+    stage_keys: list[_StageKey]  # See `_stage_keys`
 
 
 class ContractionRow(typing.NamedTuple):
@@ -193,23 +204,26 @@ def _plan_group(terms: list[ContractionTerm]) -> ContractionGroup:
     rank = len(terms[0].tables)
 
     # Contributions, and the contributions each block receives
-    contributions: dict[tuple, ContractionTerm] = {}
-    targets: dict[tuple, tuple[ContractionTerm, list[tuple]]] = {}
+    contributions: dict[_StageKey, ContractionTerm] = {}
+    targets: dict[tuple[tuple[int, ...], ...], tuple[ContractionTerm, list[_StageKey]]] = {}
     for term in terms:
         key = term.stage_keys[-1]
         contributions.setdefault(key, term)
         targets.setdefault(term.blockmap, (term, []))[1].append(key)
 
-    signatures: dict[tuple, tuple[list[tuple], list[ContractionTerm]]] = {}
+    signatures: dict[tuple[_StageKey, ...], tuple[list[_StageKey], list[ContractionTerm]]] = {}
     for target, keys in targets.values():
         signatures.setdefault(tuple(sorted(keys, key=repr)), (keys, []))[1].append(target)
 
     rows = []
     for keys, row_targets in signatures.values():
-        by_outer_tables: dict[tuple, list[ContractionTerm]] = collections.defaultdict(list)
+        by_outer_tables: dict[tuple[str, ...], list[ContractionTerm]] = collections.defaultdict(
+            list
+        )
         for key in keys:
-            by_outer_tables[key[-1][:-1]].append(contributions[key])
-        combined, single = [], []
+            by_outer_tables[outer_tables(key)].append(contributions[key])
+        combined: list[list[ContractionTerm]] = []
+        single: list[ContractionTerm] = []
         for members in by_outer_tables.values():
             if rank > 1 and len(members) > 1:
                 combined.append(members)
@@ -284,8 +298,9 @@ def contraction_costs(
     `unrolls_matrix_contraction` for the contraction that does pay).
     """
     whole, staged = 0, 0
-    stages: set[tuple] = set()
+    stages: set[_StageKey] = set()
     for blocks in block_contributions.values():
+        num_dofs: list[int] = []
         last_tables = set()
         for blockdata in blocks:
             factor = blockdata.factor_indices_comp_indices[0][0]
@@ -315,12 +330,16 @@ def plan_sum_factorisation(
     arrays take at most `max_scalars` scalars. Returns `None` if a single
     factor needs more.
     """
-    dim = len(quadrature_rule.tensor_factors)
+    quadrature_factors = quadrature_rule.tensor_factors
+    assert quadrature_factors is not None
+    dim = len(quadrature_factors)
     last = dim - 1
     num_points = quadrature_rule.num_points
 
     # Group blocks with the same dof loops, so they share one loop nest
-    grouped: dict[tuple, list[ContractionTerm]] = collections.defaultdict(list)
+    grouped: dict[tuple[tuple[int, ...], ...], list[ContractionTerm]] = collections.defaultdict(
+        list
+    )
     for blockmap, blocks in sorted(block_contributions.items()):
         for blockdata in blocks:
             factor = blockdata.factor_indices_comp_indices[0][0]
@@ -364,10 +383,10 @@ def plan_sum_factorisation(
     values: dict[str, npt.NDArray[np.float64]] = {}
     factors: set[str] = set()
 
-    def weight(direction: int, tables: list[UniqueTableReferenceT]):
+    def weight(direction: int, tables: list[UniqueTableReferenceT]) -> None:
         """Add the product of 1D tables and the 1D quadrature weights in a direction."""
         names = _names(tables, direction)
-        weights = quadrature_rule.tensor_factors[direction][1]
+        weights = quadrature_factors[direction][1]
         key = (names, weights.tobytes())
         if key not in by_values:
             table = weights.reshape((-1,) + (1,) * len(tables))

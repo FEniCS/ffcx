@@ -6,17 +6,18 @@
 """FFCx/UFCx specific variable access."""
 
 import logging
-import warnings
 
 import basix.ufl
 import numpy as np
 import ufl
 
 import ffcx.codegeneration.lnodes as L
+from ffcx.codegeneration.symbols import FFCXBackendSymbols
 from ffcx.definitions import entity_types
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
 from ffcx.ir.representationutils import QuadratureRule
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -30,8 +31,8 @@ class FFCXBackendAccess:
         self,
         entity_type: entity_types,
         integral_type: str,
-        symbols,
-        options,
+        symbols: FFCXBackendSymbols,
+        options: Options,
         integration_domain_coordinate_element: basix.ufl._ElementBase | None = None,
     ):
         """Initialise."""
@@ -52,8 +53,6 @@ class FFCXBackendAccess:
             ufl.coefficient.Coefficient: self.coefficient,
             ufl.constant.Constant: self.constant,
             ufl.geometry.Jacobian: self.jacobian,
-            ufl.geometry.CellCoordinate: self.cell_coordinate,
-            ufl.geometry.FacetCoordinate: self.facet_coordinate,
             ufl.geometry.CellVertices: self.cell_vertices,
             ufl.geometry.FacetEdgeVectors: self.facet_edge_vectors,
             ufl.geometry.CellEdgeVectors: self.cell_edge_vectors,
@@ -72,9 +71,9 @@ class FFCXBackendAccess:
     def get(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-    ):
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.LExpr:
         """Format a terminal."""
         e = mt.terminal
         # Call appropriate handler, depending on the type of e
@@ -94,17 +93,16 @@ class FFCXBackendAccess:
     def coefficient(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-    ):
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess | L.Symbol:
         """Access a coefficient."""
+        assert tabledata is not None
         ttype = tabledata.ttype
         assert ttype != "zeros"
 
         num_dofs = tabledata.values.shape[3]
         begin = tabledata.offset
-        assert begin is not None
-        assert tabledata.block_size is not None
         end = begin + tabledata.block_size * (num_dofs - 1) + 1
 
         if ttype == "ones" and (end - begin) == 1:
@@ -121,7 +119,7 @@ class FFCXBackendAccess:
         mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
-    ):
+    ) -> L.ArrayAccess:
         """Access a constant."""
         # Access to a constant is handled trivially, directly through
         # constants symbol
@@ -130,9 +128,9 @@ class FFCXBackendAccess:
     def spatial_coordinate(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-    ):
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess | L.Symbol:
         """Access a spatial coordinate."""
         if mt.global_derivatives:
             raise RuntimeError("Not expecting global derivatives of SpatialCoordinate.")
@@ -157,75 +155,23 @@ class FFCXBackendAccess:
             # definitions
             return self.symbols.x_component(mt, tabledata, quadrature_rule)
 
-    def cell_coordinate(self, mt, tabledata, num_points):
-        """Access a cell coordinate."""
-        if mt.global_derivatives:
-            raise RuntimeError("Not expecting derivatives of CellCoordinate.")
-        if mt.local_derivatives:
-            raise RuntimeError("Not expecting derivatives of CellCoordinate.")
-        if mt.averaged is not None:
-            raise RuntimeError("Not expecting average of CellCoordinate.")
-
-        if self.integral_type == "cell" and not mt.restriction:
-            # Access predefined quadrature points table
-            X = self.symbols.points_table(num_points)
-            (tdim,) = mt.terminal.ufl_shape
-            iq = self.symbols.quadrature_loop_index()
-            if num_points == 1:
-                index = mt.flat_component
-            elif tdim == 1:
-                index = iq
-            else:
-                index = iq * tdim + mt.flat_component
-            return X[index]
-        else:
-            # X should be computed from x or Xf symbolically instead of
-            # getting here
-            raise RuntimeError("Expecting reference cell coordinate to be symbolically rewritten.")
-
-    def facet_coordinate(self, mt, tabledata, num_points):
-        """Access a facet coordinate."""
-        if mt.global_derivatives:
-            raise RuntimeError("Not expecting derivatives of FacetCoordinate.")
-        if mt.local_derivatives:
-            raise RuntimeError("Not expecting derivatives of FacetCoordinate.")
-        if mt.averaged is not None:
-            raise RuntimeError("Not expecting average of FacetCoordinate.")
-        if mt.restriction:
-            raise RuntimeError("Not expecting restriction of FacetCoordinate.")
-
-        if self.integral_type in ("interior_facet", "exterior_facet"):
-            (tdim,) = mt.terminal.ufl_shape
-            if tdim == 0:
-                raise RuntimeError("Vertices have no facet coordinates.")
-            elif tdim == 1:
-                warnings.warn(
-                    "Vertex coordinate is always 0, should get rid of this in UFL "
-                    "geometry lowering."
-                )
-                return L.LiteralFloat(0.0)
-            Xf = self.points_table(num_points)
-            iq = self.symbols.quadrature_loop_index()
-            assert 0 <= mt.flat_component < (tdim - 1)
-            if num_points == 1:
-                index = mt.flat_component
-            elif tdim == 2:
-                index = iq
-            else:
-                index = iq * (tdim - 1) + mt.flat_component
-            return Xf[index]
-        else:
-            # Xf should be computed from X or x symbolically instead of
-            # getting here
-            raise RuntimeError("Expecting reference facet coordinate to be symbolically rewritten.")
-
-    def jacobian(self, mt, tabledata, quadrature_rule):
+    def jacobian(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.Symbol:
         """Access a jacobian."""
         if mt.averaged is not None:
             raise RuntimeError("Not expecting average of Jacobian.")
         return self.symbols.J_component(mt, tabledata, quadrature_rule)
 
-    def reference_cell_volume(self, mt, tabledata, access):
+    def reference_cell_volume(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.Symbol:
         """Access a reference cell volume."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in ("interval", "triangle", "tetrahedron", "quadrilateral", "hexahedron"):
@@ -233,7 +179,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def reference_facet_volume(self, mt, tabledata, access):
+    def reference_facet_volume(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.Symbol:
         """Access a reference facet volume."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in ("interval", "triangle", "tetrahedron", "quadrilateral", "hexahedron"):
@@ -241,7 +192,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def reference_normal(self, mt, tabledata, access):
+    def reference_normal(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a reference normal."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in ("interval", "triangle", "tetrahedron", "quadrilateral", "hexahedron"):
@@ -251,7 +207,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def cell_facet_jacobian(self, mt, tabledata, num_points):
+    def cell_facet_jacobian(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a cell facet jacobian."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in (
@@ -270,7 +231,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def cell_ridge_jacobian(self, mt, tabledata, num_points):
+    def cell_ridge_jacobian(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a cell ridge jacobian."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in ("tetrahedron", "prism", "hexahedron"):
@@ -282,7 +248,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def reference_cell_edge_vectors(self, mt, tabledata, num_points):
+    def reference_cell_edge_vectors(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a reference cell edge vector."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in ("triangle", "tetrahedron", "quadrilateral", "hexahedron"):
@@ -295,7 +266,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def reference_facet_edge_vectors(self, mt, tabledata, num_points):
+    def reference_facet_edge_vectors(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a reference facet edge vector."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname in ("tetrahedron", "hexahedron"):
@@ -309,7 +285,12 @@ class FFCXBackendAccess:
         else:
             raise RuntimeError(f"Unhandled cell types {cellname}.")
 
-    def facet_orientation(self, mt, tabledata, num_points):
+    def facet_orientation(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a facet orientation."""
         cellname = ufl.domain.extract_unique_domain(mt.terminal).ufl_cell().cellname
         if cellname not in ("interval", "triangle", "tetrahedron"):
@@ -319,7 +300,12 @@ class FFCXBackendAccess:
         facet = self.symbols.entity("facet", mt.restriction)
         return table[facet]
 
-    def cell_vertices(self, mt, tabledata, num_points):
+    def cell_vertices(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.ArrayAccess:
         """Access a cell vertex."""
         # Get properties of domain
         domain = ufl.domain.extract_unique_domain(mt.terminal)
@@ -343,7 +329,12 @@ class FFCXBackendAccess:
         expr = self.symbols.domain_dof_access(dof, component, gdim, num_scalar_dofs, mt.restriction)
         return expr
 
-    def cell_edge_vectors(self, mt, tabledata, num_points):
+    def cell_edge_vectors(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.LExpr:
         """Access a cell edge vector."""
         # Get properties of domain
         domain = ufl.domain.extract_unique_domain(mt.terminal)
@@ -379,11 +370,17 @@ class FFCXBackendAccess:
         (dof1,) = vertex_scalar_dofs[vertex1]
         component = mt.component[1]
 
-        return self.symbols.domain_dof_access(
-            dof0, component, gdim, num_scalar_dofs, mt.restriction
-        ) - self.symbols.domain_dof_access(dof1, component, gdim, num_scalar_dofs, mt.restriction)
+        return L.Sub(
+            self.symbols.domain_dof_access(dof0, component, gdim, num_scalar_dofs, mt.restriction),
+            self.symbols.domain_dof_access(dof1, component, gdim, num_scalar_dofs, mt.restriction),
+        )
 
-    def facet_edge_vectors(self, mt, tabledata, num_points):
+    def facet_edge_vectors(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.LExpr:
         """Access a facet edge vector."""
         # Get properties of domain
         domain = ufl.domain.extract_unique_domain(mt.terminal)
@@ -422,24 +419,28 @@ class FFCXBackendAccess:
         assert coordinate_element.embedded_superdegree == 1, "Assuming degree 1 element"
         dof0 = vertex0
         dof1 = vertex1
-        expr = self.symbols.domain_dof_access(
-            dof0, component, gdim, num_scalar_dofs, mt.restriction
-        ) - self.symbols.domain_dof_access(dof1, component, gdim, num_scalar_dofs, mt.restriction)
+        return L.Sub(
+            self.symbols.domain_dof_access(dof0, component, gdim, num_scalar_dofs, mt.restriction),
+            self.symbols.domain_dof_access(dof1, component, gdim, num_scalar_dofs, mt.restriction),
+        )
 
-        return expr
-
-    def _pass(self, *args, **kwargs):
+    def _pass(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+    ) -> L.LiteralInt:
         """Return one."""
-        return 1
+        return L.LiteralInt(1)
 
     def table_access(
         self,
         tabledata: UniqueTableReferenceT,
         entity_type: entity_types,
-        restriction: str,
+        restriction: str | None,
         quadrature_index: L.MultiIndex,
         dof_index: L.MultiIndex,
-    ):
+    ) -> tuple[L.LExpr, list[L.Symbol]]:
         """Access element table for given entity, quadrature point, and dof index.
 
         Args:
@@ -456,9 +457,9 @@ class FFCXBackendAccess:
             and tabledata.is_uniform
             and not tabledata.is_permuted
             and not tabledata.has_tensor_factorisation
-            and all(isinstance(i, L.LiteralInt) for i in dof_index.symbols)
+            and (values := dof_index.literal_values()) is not None
         ):
-            dof = np.ravel_multi_index([i.value for i in dof_index.symbols], dof_index.sizes)
+            dof = np.ravel_multi_index(values, dof_index.sizes)
             return L.LiteralFloat(float(tabledata.values[0, 0, 0, dof])), []
 
         entity = self.symbols.entity(entity_type, restriction)
@@ -511,7 +512,7 @@ class FFCXBackendAccess:
         direction: int,
         quadrature_index: L.LExpr,
         dof_index: L.LExpr,
-    ):
+    ) -> tuple[L.ArrayAccess, L.Symbol]:
         """Access the 1D tensor factor of an element table in one direction.
 
         Tensor factors are tabulated on the 1D reference interval, so they

@@ -17,13 +17,14 @@ import numpy as np
 from ffcx import __version__ as FFCX_VERSION
 from ffcx.codegeneration import __version__ as UFC_VERSION
 from ffcx.codegeneration.C import file_template
+from ffcx.options import Options
 
 suffixes = (".h", ".c")
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(options):
+def generator(options: Options) -> tuple[tuple[str, str], tuple[str, str]]:
     """Generate UFCx code for file output."""
     logger.info("Generating code for file")
 

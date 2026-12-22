@@ -8,11 +8,12 @@
 import collections
 import logging
 import typing
+from collections.abc import Callable
 from enum import Enum
 
 import basix
+import basix.ufl
 import numpy as np
-import numpy.typing as npt
 import ufl
 from ufl.algorithms.balancing import balance_modifiers
 from ufl.checks import is_cellwise_constant
@@ -31,6 +32,7 @@ from ffcx.ir.analysis.modified_terminals import (
 from ffcx.ir.analysis.visualise import visualise_graph
 from ffcx.ir.elementtables import (
     InterpolatedTableT,
+    TableArray,
     UniqueTableReferenceT,
     build_optimized_tables,
 )
@@ -47,6 +49,7 @@ from ffcx.ir.sumfactorisation import (
     plan_sum_factorisation,
     unrolls_matrix_contraction,
 )
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -58,7 +61,7 @@ class TensorPart(Enum):
     diagonal = 4
 
     @classmethod
-    def from_str(cls, value: str):
+    def from_str(cls, value: str) -> "TensorPart":
         """Workaround for string enum prior to Python 3.11."""
         if value == "full":
             return cls.full
@@ -117,7 +120,7 @@ class IntermediateIntegralIR(typing.TypedDict):
     """Intermediate IR for integrals."""
 
     needs_facet_permutations: bool
-    unique_tables: dict[basix.CellType | str, dict[str, npt.NDArray[np.float64]]]
+    unique_tables: dict[basix.CellType | str, dict[str, TableArray]]
     unique_table_types: dict[basix.CellType | str, dict[str, _table_types]]
     interpolated_tables: dict[basix.CellType | str, dict[str, InterpolatedTableT]]
     integrand: dict[tuple[basix.CellType | str, QuadratureRule], IntermediateIntegrandIR]
@@ -145,8 +148,8 @@ class CommonExpressionIR(typing.NamedTuple):
     ]  # For coefficients that are accessed via a proxy
 
     original_constant_offsets: dict[ufl.Constant, int]
-    unique_tables: dict[basix.CellType, npt.NDArray[np.float64]]
-    unique_table_types: dict[basix.CellType, dict[str, str]]
+    unique_tables: dict[basix.CellType, dict[str, TableArray]]
+    unique_table_types: dict[basix.CellType, dict[str, _table_types]]
     interpolated_tables: dict[basix.CellType, dict[str, InterpolatedTableT]]
     integrand: dict[tuple[basix.CellType, QuadratureRule], IntermediateIntegrandIR]
     name: str
@@ -162,17 +165,17 @@ class CommonExpressionIR(typing.NamedTuple):
 
 def _compute_integral_ir(
     expression: ufl.core.expr.Expr,
-    existing_tables: dict[str, npt.NDArray[np.float64]],
+    existing_tables: dict[str, TableArray],
     quadrature_rule: QuadratureRule,
     cell: ufl.Cell | None,
-    integral_type: supported_integral_types,
+    integral_type: supported_integral_types | typing.Literal["expression"],
     entity_type: entity_types,
     argument_shape: tuple[int, ...],
     visualise: str | None,
     graph_name: str,
-    p: dict,
+    p: Options,
 ) -> tuple[
-    dict[str, npt.NDArray[np.float64]],
+    dict[str, TableArray],
     dict[str, _table_types],
     dict[str, InterpolatedTableT],
     ExpressionGraph,
@@ -235,9 +238,7 @@ def _compute_integral_ir(
     )
     # Fetch unique tables for this quadrature rule
     table_types: dict[str, _table_types] = {v.name: v.ttype for v in mt_table_reference.values()}
-    tables: dict[str, npt.NDArray[np.float64]] = {
-        v.name: v.values for v in mt_table_reference.values()
-    }
+    tables: dict[str, TableArray] = {v.name: v.values for v in mt_table_reference.values()}
     # Tables that the generated code has to build for each cell.
     interpolated_tables: dict[str, InterpolatedTableT] = {
         v.name: v.interpolation for v in mt_table_reference.values() if v.interpolation is not None
@@ -278,6 +279,12 @@ def _compute_integral_ir(
         visualise_graph(S, f"{graph_name}_S.{visualise}")
 
     # Compute factorization of arguments
+    # FIXME: p["part"] is the option string "full"/"diagonal", while
+    # TensorPart is a plain Enum over ints, so this comparison is always
+    # False and the branch below never runs. Making it run (by comparing
+    # TensorPart.from_str(p["part"])) sets rank = 1 and fails every
+    # part="diagonal" test, so the intended behaviour here needs deciding
+    # rather than the comparison simply being repaired.
     if p["part"] == TensorPart.diagonal:
         assert len(argument_shape) == 2, "Can only diagonalize bi-linear forms."
         rank = 1
@@ -325,7 +332,8 @@ def _compute_integral_ir(
     # arguments factorise over its directions. Only the tables of the
     # arguments, and of the terminals then evaluated on the whole rule, keep
     # their tensor factors; other tables are accessed whole.
-    dim = len(quadrature_rule.tensor_factors) if quadrature_rule.has_tensor_factors else 0
+    quadrature_factors = quadrature_rule.tensor_factors
+    dim = len(quadrature_factors) if quadrature_factors is not None else 0
     sum_factorise = (
         dim > 0
         and len(argument_factorization) > 0
@@ -406,7 +414,7 @@ def _compute_integral_ir(
                     if mad.tabledata.quadrature_permutation_table is not None:
                         active_table_names.add(mad.tabledata.quadrature_permutation_table.name)
 
-    active_tables: dict[str, npt.NDArray[np.float64]] = {}
+    active_tables: dict[str, TableArray] = {}
     active_table_types: dict[str, _table_types] = {}
 
     for name in active_table_names:
@@ -427,7 +435,9 @@ def _compute_integral_ir(
     )
 
 
-def _strip_tensor_factors(F: ExpressionGraph, keep=lambda i, tr: False):
+def _strip_tensor_factors(
+    F: ExpressionGraph, keep: Callable[[int, UniqueTableReferenceT], bool] = lambda i, tr: False
+) -> None:
     """Drop the tensor factors of the tables of nodes that are accessed whole."""
     for i, v in F.nodes.items():
         tr = v.get("tr")
@@ -438,9 +448,9 @@ def _strip_tensor_factors(F: ExpressionGraph, keep=lambda i, tr: False):
 def _block_contributions(
     F: ExpressionGraph,
     argument_factorization: dict[tuple[int, ...], list[tuple[int, int]]],
-    tables: dict[str, npt.NDArray[np.float64]],
+    tables: dict[str, TableArray],
     rank: int,
-    p: dict,
+    p: Options,
 ) -> dict[tuple[tuple[int, ...], ...], list[BlockDataT]]:
     """Return the blocks of the element tensor each factorisation term contributes to."""
     block_contributions: dict[tuple[tuple[int, ...], ...], list[BlockDataT]] = (
@@ -460,8 +470,6 @@ def _block_contributions(
         for slot, tr in enumerate(trs):
             assert tr is not None
             begin = tr.offset
-            assert begin is not None
-            assert tr.block_size is not None
             if tr.interpolation is not None and len(tr.interpolation.dof_dims) > 1:
                 # An interpolation of an expression linear in several arguments
                 # takes one element tensor axis per argument, so the same table
@@ -515,8 +523,14 @@ def _block_contributions(
     return block_contributions
 
 
+_EvaluationStageKey = tuple[object, int | None, *tuple[int | tuple[int, str] | None, ...]]
+
+
 def _max_sum_factorisation_scalars(
-    F: ExpressionGraph, argkeys: set[int], quadrature_rule: QuadratureRule, p: dict
+    F: ExpressionGraph,
+    argkeys: set[int],
+    quadrature_rule: QuadratureRule,
+    p: Options,
 ) -> int | None:
     """Return how many scalars the arrays of a sum-factorised contraction may take.
 
@@ -526,14 +540,14 @@ def _max_sum_factorisation_scalars(
     `FFCXBackendDefinitions._sum_factorised_lincomb` does, or `None` for no
     limit.
     """
-    limit = int(p["sum_factorization_stack_limit"])
+    limit = p["sum_factorization_stack_limit"]
     if limit <= 0:
         return None
     scalar = np.dtype(p["scalar_type"])
-    real = np.finfo(scalar).dtype
+    real = np.finfo(scalar.name).dtype
     num_points = quadrature_rule.num_points
     evaluation = 0
-    stages: set[tuple] = set()
+    stages: set[_EvaluationStageKey] = set()
     for i, v in F.nodes.items():
         tr = v.get("tr")
         if i in argkeys or tr is None or not tr.has_tensor_factorisation:
@@ -545,9 +559,10 @@ def _max_sum_factorisation_scalars(
         num_dofs = [int(factor.values.shape[-1]) for factor in tr.tensor_factors]
         directions, points = evaluation_order(tr.tensor_factors, list(num_points))
         sizes = evaluation_stage_sizes(num_dofs, points, directions)
+        key: _EvaluationStageKey
         if isinstance(terminal, ufl.Coefficient):
             itemsize = scalar.itemsize
-            key: tuple = (terminal, tr.offset, tr.block_size)
+            key = (terminal, tr.offset, tr.block_size)
         else:
             # The spatial coordinate and the Jacobian read the coordinate dofs
             itemsize = real.itemsize
@@ -557,10 +572,12 @@ def _max_sum_factorisation_scalars(
             if key not in stages:
                 stages.add(key)
                 evaluation += size * itemsize
-    return max(limit - evaluation, 0) // int(scalar.itemsize)
+    return max(limit - evaluation, 0) // scalar.itemsize
 
 
-def _graph_name(name, integral_domain, quadrature_rule) -> str:
+def _graph_name(
+    name: str, integral_domain: basix.CellType | str, quadrature_rule: QuadratureRule
+) -> str:
     """Build the file name stem for an integrand's graph visualisation.
 
     An integral may be split over several cell types and quadrature
@@ -568,8 +585,9 @@ def _graph_name(name, integral_domain, quadrature_rule) -> str:
     is. The quadrature rule identifier is the one used to name tables in
     the generated code, so the two can be matched up.
     """
-    parts = [name]
+    parts: list[str] = [name]
     if integral_domain != "":
+        assert isinstance(integral_domain, basix.CellType)
         parts.append(integral_domain.name)
     parts.append(f"Q{quadrature_rule.id()}")
     return "_".join(parts)
@@ -577,11 +595,11 @@ def _graph_name(name, integral_domain, quadrature_rule) -> str:
 
 def compute_integral_ir(
     cell: ufl.Cell | None,
-    integral_type: supported_integral_types,
+    integral_type: supported_integral_types | typing.Literal["expression"],
     entity_type: entity_types,
     integrands: dict[basix.CellType | str, dict[QuadratureRule, ufl.core.expr.Expr]],
     argument_shape: tuple[int, ...],
-    p: dict,
+    p: Options,
     visualise: str | None,
     name: str,
 ) -> IntermediateIntegralIR:
@@ -601,7 +619,7 @@ def compute_integral_ir(
     """
     # Data that will populate the intermediate representation.
     needs_facet_permutations: bool = False
-    unique_tables: dict[basix.CellType | str, dict[str, npt.NDArray[np.float64]]] = {}
+    unique_tables: dict[basix.CellType | str, dict[str, TableArray]] = {}
     unique_table_types: dict[basix.CellType | str, dict[str, _table_types]] = {}
     interpolated_tables: dict[basix.CellType | str, dict[str, InterpolatedTableT]] = {}
     integrand_map: dict[tuple[basix.CellType | str, QuadratureRule], IntermediateIntegrandIR] = {}
@@ -672,7 +690,10 @@ def compute_integral_ir(
     )
 
 
-def analyse_dependencies(F, mt_unique_table_reference):
+def analyse_dependencies(
+    F: ExpressionGraph,
+    mt_unique_table_reference: dict[str | ModifiedTerminal, UniqueTableReferenceT],
+) -> None:
     """Analyse dependencies.
 
     Sets 'status' of all nodes to either: 'inactive', 'piecewise' or 'varying'
@@ -697,7 +718,8 @@ def analyse_dependencies(F, mt_unique_table_reference):
     varying_ttypes = ("varying", "quadrature", "uniform")
     varying_indices = []
     for i, v in F.nodes.items():
-        if v.get("mt") is None:
+        mt = v.get("mt")
+        if mt is None:
             continue
         tr = v.get("tr")
         if tr is not None:
@@ -710,10 +732,9 @@ def analyse_dependencies(F, mt_unique_table_reference):
                     raise RuntimeError(f"Invalid ttype {ttype}.")
 
         elif not is_cellwise_constant(v["expression"]):
-            raise RuntimeError("Error " + str(tr))
-            # Keeping this check to be on the safe side,
-            # not sure which cases this will cover (if any)
-            # varying_indices.append(i)
+            raise RuntimeError(
+                f"No element table for varying terminal {type(mt.terminal).__name__}."
+            )
 
     # Set all parents of active varying nodes to 'varying'
     while varying_indices:
@@ -729,7 +750,7 @@ def analyse_dependencies(F, mt_unique_table_reference):
             v["status"] = "piecewise"
 
 
-def replace_quadratureweight(expression):
+def replace_quadratureweight(expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
     """Remove any QuadratureWeight terminals and replace with 1.0."""
     r = []
     for node in unique_pre_traversal(expression):

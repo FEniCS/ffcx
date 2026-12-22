@@ -5,13 +5,15 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Algorithms for working with multiindices."""
 
+from typing import cast
+
 import ufl
 from ufl.classes import ComponentTensor, FixedIndex, Index, Indexed
 from ufl.permutation import compute_indices
 from ufl.utils.indexflattening import flatten_multiindex, shape_to_strides
 
 
-def map_indexed_arg_components(indexed):
+def map_indexed_arg_components(indexed: Indexed) -> list[int]:
     """Build a map from flattened components to subexpression.
 
     Builds integer list mapping between flattened components
@@ -64,7 +66,7 @@ def map_indexed_arg_components(indexed):
 
     # Situation: e1 = e2[mi]
     d1 = [None] * ni1
-    p2 = [None] * r2
+    p2: list[int | None] = [None] * r2
     assert len(sh2) == nmui
     for k, i in enumerate(multiindex):
         if isinstance(i, FixedIndex):
@@ -81,10 +83,10 @@ def map_indexed_arg_components(indexed):
     # Consistency checks
     assert all(isinstance(x, int) for x in d1)
     assert len(set(d1)) == len(d1)
-    return d1
+    return cast(list[int], d1)
 
 
-def map_component_tensor_arg_components(tensor):
+def map_component_tensor_arg_components(tensor: ComponentTensor) -> list[int]:
     """Build a map from flattened components to subexpression.
 
     Builds integer list mapping between flattended components
@@ -125,7 +127,7 @@ def map_component_tensor_arg_components(tensor):
     assert nmui == len(sh2)
 
     # Build map from fi2/fid2 position (-offset nmui) to fi1/fid1 position
-    p2_to_p1_map = [None] * r2
+    p2_to_p1_map: list[int | None] = [None] * r2
     for k, i in enumerate(fi2):
         p2_to_p1_map[k + nmui] = fi1.index(i)
 
@@ -139,9 +141,10 @@ def map_component_tensor_arg_components(tensor):
 
     # Situation: e2 = as_tensor(e1, mi)
     d2 = [None] * ni2
-    p1 = [None] * r1
+    p1: list[int | None] = [None] * r1
     for c2, p2 in enumerate(perm2):
         for k2, k1 in enumerate(p2_to_p1_map):
+            assert k1 is not None
             p1[k1] = p2[k2]
         c1 = flatten_multiindex(p1, str1)
         d2[c2] = c1
@@ -149,4 +152,4 @@ def map_component_tensor_arg_components(tensor):
     # Consistency checks
     assert all(isinstance(x, int) for x in d2)
     assert len(set(d2)) == len(d2)
-    return d2
+    return cast(list[int], d2)

@@ -1079,4 +1079,6 @@ def test_element_tables_need_a_cell():
     rule = QuadratureRule(np.array([[1 / 3, 1 / 3]]), np.array([0.5]))
     hash(rule)  # rules are hashed as dict keys before their tables are built
     with pytest.raises(ValueError, match="no cell"):
-        build_optimized_tables(rule, None, "cell", "cell", [mt], {}, False, False)
+        build_optimized_tables(
+            rule, None, "cell", "cell", [mt], {}, False, False, rtol=1e-6, atol=1e-9
+        )

@@ -16,8 +16,9 @@ import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.interpolation import generate_sub_kernels
-from ffcx.codegeneration.lnodes import LNode
 from ffcx.codegeneration.optimizer import prune_unused_tables
+from ffcx.ir.analysis.graph import ExpressionGraph
+from ffcx.ir.integral import BlockDataT
 from ffcx.ir.representation import ExpressionIR
 
 logger = logging.getLogger("ffcx")
@@ -33,15 +34,13 @@ class ExpressionGenerator:
 
         self.ir = ir
         self.backend = backend
-        self.scope: dict[Any, LNode] = {}
-        self._ufl_names: set[Any] = set()
+        self.scope: dict[ufl.core.expr.Expr, L.LExpr] = {}
         self.symbol_counters: collections.defaultdict[Any, int] = collections.defaultdict(int)
-        self.shared_symbols: dict[Any, Any] = {}
         self.quadrature_rule = next(iter(self.ir.expression.integrand.keys()))
 
-    def generate(self):
+    def generate(self) -> L.StatementList:
         """Generate."""
-        parts = []
+        parts: list[L.LNode] = []
         parts += self.generate_element_tables()
 
         # Generate the tables of geometry data that are needed
@@ -61,22 +60,16 @@ class ExpressionGenerator:
 
         parts += self.generate_piecewise_partition()
 
-        all_preparts = []
-        all_quadparts = []
-
+        # Collect parts before and during the points loop
         preparts, quadparts = self.generate_quadrature_loop()
-        all_preparts += preparts
-        all_quadparts += quadparts
-
-        # Collect parts before, during, and after quadrature loops
-        parts += all_preparts
-        parts += all_quadparts
+        parts.extend(preparts)
+        parts.extend(quadparts)
 
         return L.StatementList(prune_unused_tables(parts))
 
-    def generate_element_tables(self):
+    def generate_element_tables(self) -> list[L.LNode]:
         """Generate tables of FE basis evaluated at specified points."""
-        parts = []
+        parts: list[L.LNode] = []
 
         tables = self.ir.expression.unique_tables[self.quadrature_rule[0]]
         table_types = self.ir.expression.unique_table_types[self.quadrature_rule[0]]
@@ -103,7 +96,7 @@ class ExpressionGenerator:
         )
         return parts
 
-    def generate_quadrature_loop(self):
+    def generate_quadrature_loop(self) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate quadrature loop for this quadrature rule.
 
         In the context of expressions quadrature loop is not accumulated.
@@ -122,14 +115,12 @@ class ExpressionGenerator:
         # Wrap body in loop or scope
         if not body:
             # Could happen for integral with everything zero and optimized away
-            quadparts = []
-        else:
-            iq = self.backend.symbols.quadrature_loop_index
-            num_points = self.quadrature_rule[1].points.shape[0]
-            quadparts = [L.ForRange(iq, 0, num_points, body=body)]
-        return preparts, quadparts
+            return preparts, []
+        iq = self.backend.symbols.quadrature_loop_index
+        num_points = self.quadrature_rule[1].points.shape[0]
+        return preparts, [L.ForRange(iq, 0, num_points, body=body)]
 
-    def generate_varying_partition(self):
+    def generate_varying_partition(self) -> list[L.LNode]:
         """Generate factors of blocks which are not cellwise constant."""
         # Get annotated graph of factorisation
         F = self.ir.expression.integrand[self.quadrature_rule]["factorization"]
@@ -142,7 +133,7 @@ class ExpressionGenerator:
         )
         return parts
 
-    def generate_piecewise_partition(self):
+    def generate_piecewise_partition(self) -> list[L.LNode]:
         """Generate factors of blocks which are constant.
 
         I.e. do not depend on quadrature points).
@@ -155,7 +146,7 @@ class ExpressionGenerator:
         parts = L.commented_code_list(parts, "Unstructured piecewise computations")
         return parts
 
-    def generate_dofblock_partition(self):
+    def generate_dofblock_partition(self) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate assignments of blocks multiplied with their factors into final tensor A."""
         block_contributions = self.ir.expression.integrand[self.quadrature_rule][
             "block_contributions"
@@ -182,11 +173,13 @@ class ExpressionGenerator:
 
         return preparts, quadparts
 
-    def generate_block_parts(self, blockmap, blockdata):
+    def generate_block_parts(
+        self, blockmap: tuple[tuple[int, ...], ...], blockdata: BlockDataT
+    ) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate and return code parts for a given block."""
         # The parts to return
-        preparts = []
-        quadparts = []
+        preparts: list[L.LNode] = []
+        quadparts: list[L.LNode] = []
 
         block_rank = len(blockmap)
         blockdims = tuple(len(dofmap) for dofmap in blockmap)
@@ -223,13 +216,13 @@ class ExpressionGenerator:
             for A_indices, B_indices in zip(
                 product(*blockmap), product(*[range(len(b)) for b in blockmap])
             ):
-                B_indices = tuple([iq] + list(B_indices))
-                A_indices = tuple([iq] + A_indices)
+                B_indices = (iq, *B_indices)
+                A_indices = (iq, *A_indices)
                 for fi_ci in blockdata.factor_indices_comp_indices:
                     f = self.get_var(F.nodes[fi_ci[0]]["expression"])
                     arg_factors = self.get_arg_factors(blockdata, block_rank, B_indices)
                     Brhs = L.float_product([f] + arg_factors)
-                    multi_index = L.MultiIndex([A_indices[0], fi_ci[1]] + A_indices[1:], A_shape)
+                    multi_index = L.MultiIndex([A_indices[0], fi_ci[1], *A_indices[1:]], A_shape)
                     quadparts.append(L.AssignAdd(A[multi_index], Brhs))
         else:
             # Prepend dimensions of dofmap block with free index
@@ -256,7 +249,7 @@ class ExpressionGenerator:
             # Multiply collected factors
             # For each component of the factor expression
             # add result inside quadloop
-            body = []
+            body: list[L.LNode] = []
 
             for fi_ci in blockdata.factor_indices_comp_indices:
                 f = self.get_var(F.nodes[fi_ci[0]]["expression"])
@@ -271,7 +264,9 @@ class ExpressionGenerator:
 
         return preparts, quadparts
 
-    def get_arg_factors(self, blockdata, block_rank, indices):
+    def get_arg_factors(
+        self, blockdata: BlockDataT, block_rank: int, indices: tuple[L.LExpr | int, ...]
+    ) -> list[L.LExpr]:
         """Get argument factors (i.e. blocks).
 
         Args:
@@ -279,7 +274,7 @@ class ExpressionGenerator:
             block_rank: block rank
             indices: Indices used to index element tables
         """
-        arg_factors = []
+        arg_factors: list[L.LExpr] = []
         for i in range(block_rank):
             mad = blockdata.ma_data[i]
             td = mad.tabledata
@@ -312,23 +307,22 @@ class ExpressionGenerator:
             arg_factors.append(arg_factor)
         return arg_factors
 
-    def new_temp_symbol(self, basename):
+    def new_temp_symbol(self, basename: str) -> L.Symbol:
         """Create a new code symbol named basename + running counter."""
         name = f"{basename}{self.symbol_counters[basename]:d}"
         self.symbol_counters[basename] += 1
         return L.Symbol(name, dtype=L.DataType.SCALAR)
 
-    def get_var(self, v):
+    def get_var(self, v: ufl.core.expr.Expr) -> L.LExpr:
         """Get a variable."""
         if v._ufl_is_literal_:
             return L.ufl_to_lnodes(v)
-        f = self.scope.get(v)
-        return f
+        return self.scope[v]
 
-    def generate_partition(self, symbol, F, mode):
+    def generate_partition(self, symbol: L.Symbol, F: ExpressionGraph, mode: str) -> list[L.LNode]:
         """Generate computations of factors of blocks."""
-        definitions = []
-        intermediates = []
+        definitions: list[L.LNode] = []
+        intermediates: list[L.LNode] = []
 
         for _, attr in F.nodes.items():
             if attr["status"] != mode:
@@ -343,17 +337,15 @@ class ExpressionGenerator:
                 # as some, but not all, of the symbolic geometric terminals
                 tabledata = attr.get("tr")
 
-                # Backend specific modified terminal translation
-                vaccess = self.backend.access.get(mt, tabledata, 0)
-                # Store definitions of terminals in list
-                for section in self.backend.definitions.get(mt, tabledata, 0, vaccess):
-                    definitions.extend(section.declarations + section.statements)
+                # Expressions use a single set of evaluation points.
+                vaccess = self.backend.access.get(mt, tabledata, None)
+                for section in self.backend.definitions.get(mt, tabledata, None, vaccess):
+                    definitions.extend(section.declarations)
+                    definitions.extend(section.statements)
             else:
                 # Get previously visited operands
                 vops = [self.get_var(op) for op in v.ufl_operands]
 
-                # Mapping UFL operator to target language
-                self._ufl_names.add(v._ufl_handler_name_)
                 vexpr = L.ufl_to_lnodes(v, *vops)
 
                 is_cond = isinstance(v, ufl.classes.Condition)
@@ -372,11 +364,4 @@ class ExpressionGenerator:
             # Store access node for future reference
             self.scope[v] = vaccess
 
-        # Join terminal computation, array of intermediate expressions,
-        # and intermediate computations
-        parts = []
-
-        parts += definitions
-        parts += intermediates
-
-        return parts
+        return definitions + intermediates

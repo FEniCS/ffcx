@@ -10,7 +10,9 @@ from collections.abc import Iterable
 import basix
 import basix.ufl
 import numpy as np
+import numpy.typing as npt
 import ufl
+from basix.finite_element import FiniteElement
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.definitions import entity_types
@@ -40,26 +42,29 @@ _ENTITY_NPERM = {
 _CLOSURE_TABLE_NAMES = {name for name, _ in CLOSURE_DOFS_TABLES.values()}
 
 
-def write_table(tablename, cellname, coordinate_element=None):
+def write_table(
+    tablename: str, cellname: str, coordinate_element: basix.ufl._ElementBase | None = None
+) -> L.ArrayDecl | L.VariableDecl:
     """Write a table.
 
     `coordinate_element` is required for the closure-dofs tables and
     ignored by every other table kind.
     """
-    if tablename in _CLOSURE_TABLE_NAMES and coordinate_element is None:
-        raise ValueError(f"Geometry table {tablename!r} requires a coordinate element.")
+    if tablename in _CLOSURE_TABLE_NAMES:
+        if coordinate_element is None:
+            raise ValueError(f"Geometry table {tablename!r} requires a coordinate element.")
+        if tablename == "facet_closure_dofs":
+            return facet_closure_dofs(tablename, cellname, coordinate_element)
+        if tablename == "ridge_closure_dofs":
+            return ridge_closure_dofs(tablename, cellname, coordinate_element)
+        if tablename == "peak_closure_dofs":
+            return peak_closure_dofs(tablename, cellname, coordinate_element)
     if tablename == "facet_edge_vertices":
         return facet_edge_vertices(tablename, cellname)
     if tablename == "cell_facet_jacobian":
         return cell_facet_jacobian(tablename, cellname)
     if tablename == "cell_ridge_jacobian":
         return cell_ridge_jacobian(tablename, cellname)
-    if tablename == "facet_closure_dofs":
-        return facet_closure_dofs(tablename, cellname, coordinate_element)
-    if tablename == "ridge_closure_dofs":
-        return ridge_closure_dofs(tablename, cellname, coordinate_element)
-    if tablename == "peak_closure_dofs":
-        return peak_closure_dofs(tablename, cellname, coordinate_element)
     if tablename == "reference_cell_volume":
         return reference_cell_volume(tablename, cellname)
     if tablename == "reference_facet_volume":
@@ -75,7 +80,7 @@ def write_table(tablename, cellname, coordinate_element=None):
     raise ValueError(f"Unknown geometry table name: {tablename}")
 
 
-def facet_edge_vertices(tablename, cellname):
+def facet_edge_vertices(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write facet edge vertices."""
     celltype = getattr(basix.CellType, cellname)
     topology = basix.topology(celltype)
@@ -85,7 +90,7 @@ def facet_edge_vertices(tablename, cellname):
     if len(topology) != 4:
         raise ValueError("Can only get facet edges for 3D cells.")
 
-    edge_vertices = []
+    edge_vertices: list[list[list[int]]] = []
     for facet in topology[-2]:
         if len(facet) == 3:
             edge_vertices += [[[facet[i] for i in edge] for edge in triangle_edges]]
@@ -99,7 +104,7 @@ def facet_edge_vertices(tablename, cellname):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def cell_facet_jacobian(tablename, cellname):
+def cell_facet_jacobian(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write a reference facet jacobian."""
     celltype = getattr(basix.CellType, cellname)
     out = basix.cell.facet_jacobians(celltype)
@@ -107,14 +112,18 @@ def cell_facet_jacobian(tablename, cellname):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def _scalar_basix_element(coordinate_element):
+def _scalar_basix_element(
+    coordinate_element: basix.ufl._ElementBase,
+) -> FiniteElement[np.float32] | FiniteElement[np.float64]:
     """Return the scalar (unblocked) basix FiniteElement of a coordinate element."""
     sub_elements = coordinate_element.sub_elements
     scalar_element = sub_elements[0] if sub_elements else coordinate_element
     return scalar_element.basix_element
 
 
-def _closure_dofs_table(tablename, cellname, coordinate_element, entity_dim):
+def _closure_dofs_table(
+    tablename: str, cellname: str, coordinate_element: basix.ufl._ElementBase, entity_dim: int
+) -> L.ArrayDecl:
     """Write a per-orientation table of a cell's own sub-entity closure dofs.
 
     One row per possible sub-entity orientation ("quadrature_permutation"
@@ -161,21 +170,27 @@ def _closure_dofs_table(tablename, cellname, coordinate_element, entity_dim):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def _cell_tdim(cellname):
+def _cell_tdim(cellname: str) -> int:
     return len(basix.topology(getattr(basix.CellType, cellname))) - 1
 
 
-def facet_closure_dofs(tablename, cellname, coordinate_element):
+def facet_closure_dofs(
+    tablename: str, cellname: str, coordinate_element: basix.ufl._ElementBase
+) -> L.ArrayDecl:
     """Write a facet-closure-dofs table (see `_closure_dofs_table`)."""
     return _closure_dofs_table(tablename, cellname, coordinate_element, _cell_tdim(cellname) - 1)
 
 
-def ridge_closure_dofs(tablename, cellname, coordinate_element):
+def ridge_closure_dofs(
+    tablename: str, cellname: str, coordinate_element: basix.ufl._ElementBase
+) -> L.ArrayDecl:
     """Write a ridge-closure-dofs table (see `_closure_dofs_table`)."""
     return _closure_dofs_table(tablename, cellname, coordinate_element, _cell_tdim(cellname) - 2)
 
 
-def peak_closure_dofs(tablename, cellname, coordinate_element):
+def peak_closure_dofs(
+    tablename: str, cellname: str, coordinate_element: basix.ufl._ElementBase
+) -> L.ArrayDecl:
     """Write a peak-closure-dofs table (see `_closure_dofs_table`).
 
     A vertex has one orientation, so this table has a single row and
@@ -184,7 +199,7 @@ def peak_closure_dofs(tablename, cellname, coordinate_element):
     return _closure_dofs_table(tablename, cellname, coordinate_element, 0)
 
 
-def cell_ridge_jacobian(tablename, cellname):
+def cell_ridge_jacobian(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write a reference ridge jacobian."""
     celltype = getattr(basix.CellType, cellname)
     out = basix.cell.edge_jacobians(celltype)
@@ -192,7 +207,7 @@ def cell_ridge_jacobian(tablename, cellname):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def reference_cell_volume(tablename, cellname):
+def reference_cell_volume(tablename: str, cellname: str) -> L.VariableDecl:
     """Write a reference cell volume."""
     celltype = getattr(basix.CellType, cellname)
     out = basix.cell.volume(celltype)
@@ -200,7 +215,7 @@ def reference_cell_volume(tablename, cellname):
     return L.VariableDecl(symbol, out)
 
 
-def reference_facet_volume(tablename, cellname):
+def reference_facet_volume(tablename: str, cellname: str) -> L.VariableDecl:
     """Write a reference facet volume."""
     celltype = getattr(basix.CellType, cellname)
     volumes = basix.cell.facet_reference_volumes(celltype)
@@ -211,7 +226,7 @@ def reference_facet_volume(tablename, cellname):
     return L.VariableDecl(symbol, volumes[0])
 
 
-def reference_cell_edge_vectors(tablename, cellname):
+def reference_cell_edge_vectors(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write reference edge vectors."""
     celltype = getattr(basix.CellType, cellname)
     topology = basix.topology(celltype)
@@ -222,7 +237,7 @@ def reference_cell_edge_vectors(tablename, cellname):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def reference_facet_edge_vectors(tablename, cellname):
+def reference_facet_edge_vectors(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write facet reference edge vectors."""
     celltype = getattr(basix.CellType, cellname)
     topology = basix.topology(celltype)
@@ -233,7 +248,7 @@ def reference_facet_edge_vectors(tablename, cellname):
     if len(topology) != 4:
         raise ValueError("Can only get facet edges for 3D cells.")
 
-    edge_vectors = []
+    edge_vectors: list[npt.NDArray[np.float64]] = []
     for facet in topology[-2]:
         if len(facet) == 3:
             edge_vectors += [geometry[facet[j]] - geometry[facet[i]] for i, j in triangle_edges]
@@ -249,7 +264,7 @@ def reference_facet_edge_vectors(tablename, cellname):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def reference_normals(tablename, cellname):
+def reference_normals(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write reference facet normals."""
     celltype = getattr(basix.CellType, cellname)
     out = basix.cell.facet_outward_normals(celltype)
@@ -257,7 +272,7 @@ def reference_normals(tablename, cellname):
     return L.ArrayDecl(symbol, values=out, const=True)
 
 
-def facet_orientation(tablename, cellname):
+def facet_orientation(tablename: str, cellname: str) -> L.ArrayDecl:
     """Write facet orientations."""
     celltype = getattr(basix.CellType, cellname)
     out = basix.cell.facet_orientations(celltype)
@@ -265,7 +280,11 @@ def facet_orientation(tablename, cellname):
     return L.ArrayDecl(symbol, values=np.asarray(out), const=True)
 
 
-def closure_dofs_tables(entity_type, integrands, parent_element):
+def closure_dofs_tables(
+    entity_type: entity_types,
+    integrands: Iterable[IntermediateIntegrandIR],
+    parent_element: basix.ufl._ElementBase | None,
+) -> list[L.Declaration]:
     """Write the closure-dofs tables a mixed-dimensional integrand needs.
 
     Returns the table declarations for gathering any lower-dimensional
@@ -329,7 +348,7 @@ def static_tables(
     entity_type: entity_types,
     integrands: Iterable[IntermediateIntegrandIR],
     parent_element: basix.ufl._ElementBase | None,
-) -> list[L.ArrayDecl]:
+) -> list[L.Declaration]:
     """Write the static tables of geometry data a kernel needs.
 
     The single entry point for both form and expression kernels: they read
@@ -371,7 +390,7 @@ def static_tables(
                 assert ud is not None and isinstance(ud, ufl.Mesh)
                 cellnames[terminal].add(ud.ufl_cell().cellname)
 
-    tables: list[L.ArrayDecl] = []
+    tables: list[L.Declaration] = []
     for terminal, names in cellnames.items():
         tablename = _GEOMETRY_TABLES[terminal]
         for cellname in sorted(names):
