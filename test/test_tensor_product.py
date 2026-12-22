@@ -922,7 +922,7 @@ def test_tensor_product_table_type_clamped_to_zero():
 
 def test_tensor_product_table_placeholder():
     """The placeholder of a table that isn't formed has a shape but no values."""
-    table = TensorProductTablePlaceholder((1, 1, 9, 4))
+    table = TensorProductTablePlaceholder((1, 1, 9, 4), lambda: np.zeros((1, 1, 9, 4)))
     assert table.shape == (1, 1, 9, 4)
     with pytest.raises(RuntimeError):
         np.asarray(table)
