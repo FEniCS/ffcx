@@ -13,12 +13,12 @@ __version__ = "2018.2.0.dev0"
 _include_path = os.path.dirname(os.path.abspath(__file__))
 
 
-def get_include_path():
+def get_include_path() -> str:
     """Return location of UFCx header files."""
     return _include_path
 
 
-def _compute_signature():
+def _compute_signature() -> str:
     """Compute signature of UFCx header files."""
     h = hashlib.sha1()
     with open(os.path.join(get_include_path(), "ufcx.h")) as f:
@@ -29,7 +29,7 @@ def _compute_signature():
 _signature = _compute_signature()
 
 
-def get_signature():
+def get_signature() -> str:
     """Return SHA-1 hash of the contents of ufcx.h.
 
     In this implementation, the value is computed on import.
