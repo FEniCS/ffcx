@@ -91,27 +91,6 @@ implicit-reexport = true
 implicit-import = "error"
 unnecessary-type-conversion = "error"
 
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/analysis/**"
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = true
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/integral.py"
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = true
-
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/sumfactorisation.py"
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = true
-
-# Allow unannotated parameters in the rest of the IR.
-[[tool.pyrefly.sub-config]]
-matches = "ffcx/ir/**"
-[tool.pyrefly.sub-config.errors]
-implicit-any-parameter = false
-
 # Apply strict checks in the backends before matching the broader codegeneration exception.
 [[tool.pyrefly.sub-config]]
 matches = "ffcx/codegeneration/*/*.py"

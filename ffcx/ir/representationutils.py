@@ -8,7 +8,9 @@
 import hashlib
 import itertools
 import logging
+from collections.abc import Sequence
 
+import basix.ufl
 import numpy as np
 import numpy.typing as npt
 import ufl
@@ -28,8 +30,8 @@ class QuadratureRule:
 
     def __init__(
         self,
-        points,
-        weights,
+        points: npt.NDArray[np.float64],
+        weights: npt.NDArray[np.float64],
         tensor_factors: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]] | None = None,
     ):
         """Initialise."""
@@ -52,8 +54,10 @@ class QuadratureRule:
             self._hash = int(self.hash_obj.hexdigest(), 32)
         return self._hash
 
-    def __eq__(self, other) -> bool:
+    def __eq__(self, other: object) -> bool:
         """Check equality."""
+        if not isinstance(other, QuadratureRule):
+            return NotImplemented
         return np.allclose(self.points, other.points) and np.allclose(self.weights, other.weights)
 
     def id(self) -> str:
@@ -67,7 +71,12 @@ class QuadratureRule:
 
 
 def create_quadrature_points_and_weights(
-    integral_type, cell, degree, rule, elements, use_tensor_product=False
+    integral_type: str,
+    cell: ufl.Cell,
+    degree: int,
+    rule: str,
+    elements: Sequence[basix.ufl._ElementBase],
+    use_tensor_product: bool = False,
 ) -> tuple[
     dict[str, npt.NDArray[np.float64]],
     dict[str, npt.NDArray[np.float64]],
@@ -145,7 +154,7 @@ def integral_type_to_entity_dim(integral_type: str, tdim: int) -> int:
 
 
 def map_integral_points(
-    points: npt.NDArray[np.float64], integral_type, cell, entity
+    points: npt.NDArray[np.float64], integral_type: str, cell: ufl.Cell, entity: int
 ) -> npt.NDArray[np.float64]:
     """Map points from reference entity to its parent reference cell."""
     tdim = cell.topological_dimension

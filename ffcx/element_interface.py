@@ -6,6 +6,7 @@
 """Finite element interface."""
 
 import typing
+from collections.abc import Sequence
 
 import basix
 import basix.ufl
@@ -17,13 +18,13 @@ from basix.finite_element import FiniteElement
 _Factors = list[FiniteElement[np.float32]] | list[FiniteElement[np.float64]]
 
 
-def basix_index(indices: tuple[int]) -> int:
+def basix_index(indices: tuple[int, ...]) -> int:
     """Get the Basix index of a derivative."""
     return basix.index(*indices)
 
 
 def create_quadrature(
-    cellname: str, degree: int, rule: str, elements: list[basix.ufl._ElementBase]
+    cellname: str, degree: int, rule: str, elements: Sequence[basix.ufl._ElementBase]
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """Create a quadrature rule."""
     if cellname == "vertex":
