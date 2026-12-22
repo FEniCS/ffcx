@@ -1225,11 +1225,15 @@ def _integral(module, form, subdomain_id=-1):
     raise KeyError(subdomain_id)
 
 
+# The affine triangle that `_tabulate_scalar` integrates over
+_TRIANGLE = np.array([[0.1, 0.2], [2.0, 0.3], [0.4, 1.7]])
+
+
 def _tabulate_scalar(module, integral, coefficients=None, constants=None, dtype="float64"):
-    """Tabulate a functional on an affine triangle."""
+    """Tabulate a functional on `_TRIANGLE`."""
     ffi = module.ffi
     xdtype = dtype_to_scalar_dtype(dtype)
-    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
+    coords = np.hstack([_TRIANGLE, np.zeros((3, 1))]).astype(xdtype).flatten()
     A = np.zeros(1, dtype=dtype)
 
     def pointer(array, c_type):
@@ -1800,37 +1804,43 @@ def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
         np.testing.assert_allclose(value, value_ref, rtol=500 * np.finfo(dtype).eps)
 
 
-@pytest.mark.parametrize("kind", ["quadrature", "real"])
-def test_interpolate_into_quadrature_or_real_space(compile_args, kind):
-    """Interpolating an expression into a vector quadrature or real space.
-
-    The degrees of freedom of a quadrature space are the values at its points,
-    so the integral is that of the expression with the same rule. A real space
-    is DG0 on a cell: the interpolation is the value at the midpoint of the
-    cell, cell by cell, not a value for the whole domain.
-    """
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+def _integrate_interpolation(target, compile_args, *reference_forms):
+    """Integrate ``c . I(g)`` on `_TRIANGLE`, with ``g = (x y, x y^2)``, and some forms."""
+    domain = target.ufl_domain()
     x = ufl.SpatialCoordinate(domain)
     g, c = ufl.as_vector((x[0] * x[1], x[0] * x[1] ** 2)), ufl.as_vector((1.0, 2.0))
-    if kind == "quadrature":
-        Q = basix.ufl.quadrature_element("triangle", value_shape=(2,), degree=2)
-        target = ufl.FunctionSpace(domain, Q)
-        forms = [ufl.dot(c, g) * ufl.dx(degree=2)]
-    else:
-        target = ufl.FunctionSpace(domain, basix.ufl.real_element("triangle", (2,)))
-        forms = []
-    forms.insert(0, ufl.dot(c, ufl.Interpolate(g, target)) * ufl.dx)
+    forms = [ufl.dot(c, ufl.Interpolate(g, target)) * ufl.dx]
+    forms += [form(c, g) for form in reference_forms]
     compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
         forms, cffi_extra_compile_args=compile_args
     )
-    A = [_tabulate_scalar(module, _integral(module, form)) for form in compiled]
-    if kind == "quadrature":
-        A_ref = A[1]
-    else:
-        # The cell of `_tabulate_scalar`
-        vertices = np.array([[0.1, 0.2], [2.0, 0.3], [0.4, 1.7]])
-        x0, x1 = vertices.mean(axis=0)
-        area = abs(np.linalg.det(vertices[1:] - vertices[0])) / 2
-        A_ref = (x0 * x1 + 2 * x0 * x1**2) * area
+    return [_tabulate_scalar(module, _integral(module, form)) for form in compiled]
+
+
+def test_interpolate_into_quadrature_space(compile_args):
+    """Interpolating an expression into a vector quadrature space.
+
+    The degrees of freedom of a quadrature space are the values at its points,
+    so the integral is that of the expression with the same rule.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    Q = basix.ufl.quadrature_element("triangle", value_shape=(2,), degree=2)
+    A, A_ref = _integrate_interpolation(
+        ufl.FunctionSpace(domain, Q), compile_args, lambda c, g: ufl.dot(c, g) * ufl.dx(degree=2)
+    )
     assert abs(A_ref) > 1e-3
-    np.testing.assert_allclose(A[0], A_ref, rtol=1e-13)
+    np.testing.assert_allclose(A, A_ref, rtol=1e-13)
+
+
+def test_interpolate_into_real_space(compile_args):
+    """Interpolating an expression into a vector real space.
+
+    A real space is DG0 on a cell: the interpolation is the value at the
+    midpoint of the cell, cell by cell, not a value for the whole domain.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    R = basix.ufl.real_element("triangle", (2,))
+    (A,) = _integrate_interpolation(ufl.FunctionSpace(domain, R), compile_args)
+    x0, x1 = _TRIANGLE.mean(axis=0)
+    area = abs(np.linalg.det(_TRIANGLE[1:] - _TRIANGLE[0])) / 2
+    np.testing.assert_allclose(A, (x0 * x1 + 2 * x0 * x1**2) * area, rtol=1e-13)
