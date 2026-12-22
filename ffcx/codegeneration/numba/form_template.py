@@ -21,23 +21,23 @@ factory = """
 
 class {factory_name}(object):
 
-  signature = {signature}
-  rank = {rank}
+    signature = {signature}
+    rank = {rank}
 
-  num_coefficients = {num_coefficients}
-  original_coefficient_positions = {original_coefficient_positions}
-  coefficient_name_map = {coefficient_names}
+    num_coefficients = {num_coefficients}
+    original_coefficient_positions = {original_coefficient_positions}
+    coefficient_name_map = {coefficient_names}
 
-  num_constants = {num_constants}
-  constant_ranks = {constant_ranks}
-  constant_shapes = {constant_shapes}
-  constant_name_map = {constant_names}
+    num_constants = {num_constants}
+    constant_ranks = {constant_ranks}
+    constant_shapes = {constant_shapes}
+    constant_name_map = {constant_names}
 
-  finite_element_hashes = {finite_element_hashes}
+    finite_element_hashes = {finite_element_hashes}
 
-  form_integrals = {form_integrals}
-  form_integral_ids = {form_integral_ids}
-  form_integral_offsets = form_integral_offsets_{factory_name}
+    form_integrals = {form_integrals}
+    form_integral_ids = {form_integral_ids}
+    form_integral_offsets = form_integral_offsets_{factory_name}
 
 
 # Alias name

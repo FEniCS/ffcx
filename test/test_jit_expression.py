@@ -302,14 +302,11 @@ def test_facet_expression(compile_args):
     consts = np.array([], dtype=dtype)
     entity_index = np.array([0], dtype=np.intc)
     quad_perm = np.array([0], dtype=np.dtype("uint8"))
-    tangents = np.array([coords[1] - coords[2], coords[2] - coords[0], coords[0] - coords[1]])
-    midpoints = np.array(
-        [
-            coords[1] + (coords[2] - coords[1]) / 2,
-            coords[0] + (coords[2] - coords[0]) / 2,
-            coords[1] + (coords[1] - coords[0]) / 2,
-        ]
-    )
+
+    edges = basix.topology(basix.CellType.triangle)[1]
+    tangents = np.array([coords[j] - coords[i] for i, j in edges])
+    midpoints = np.array([(coords[i] + coords[j]) / 2 for i, j in edges])
+
     for i, (tangent, midpoint) in enumerate(zip(tangents, midpoints)):
         # normalize tangent
         tangent /= np.linalg.norm(tangent)
@@ -332,7 +329,7 @@ def test_facet_expression(compile_args):
         assert np.isclose(np.linalg.norm(output), 1)
 
         # Check that facet normal is pointing out of the cell
-        assert np.dot(midpoint - coords[i], output) > 0
+        assert np.dot(midpoint - coords.mean(axis=0), output) > 0
 
 
 def test_facet_geometry_expressions(compile_args):
@@ -521,11 +518,12 @@ def test_mixed_mesh_expression(compile_args):
 
     # Define exact normals
     face_normal = np.array([0.0, 0.0, 1.0])
-    e0 = coords[2] - coords[1]
-    e1 = coords[0] - coords[2]
-    e2 = coords[1] - coords[0]
-    edges = np.array([e0, e1, e2])
-    edge_normals = np.cross(edges, face_normal)[:, :2]
+    edges = basix.topology(basix.CellType.triangle)[1]
+    tangents = np.array([coords[j] - coords[i] for i, j in edges])
+    edge_normals = np.cross(tangents, face_normal)[:, :2]
+    # Orient outwards: away from the centroid
+    outwards = np.array([(coords[i] + coords[j]) / 2 for i, j in edges]) - coords.mean(axis=0)
+    edge_normals *= np.sign(np.sum(edge_normals * outwards[:, :2], axis=1))[:, None]
     norms = np.linalg.norm(edge_normals, axis=1, keepdims=True)
     edge_normals_normalized = edge_normals / norms
 
@@ -557,7 +555,6 @@ def test_mixed_mesh_expression(compile_args):
 @pytest.mark.parametrize("facet_perm", [0, 1], ids=["no_perm", "perm"])
 @pytest.mark.parametrize("local_index", [0, 1, 2], ids=["facet0", "facet1", "facet2"])
 def test_expression_facet_perm(compile_args, facet_perm, local_index):
-
     c_el = basix.ufl.element("Lagrange", "triangle", 1, shape=(2,))
     mesh = ufl.Mesh(c_el)
     expr = ufl.SpatialCoordinate(mesh)
@@ -589,10 +586,10 @@ def test_expression_facet_perm(compile_args, facet_perm, local_index):
     entity_index = np.array([local_index], dtype=np.intc)
 
     # Perm 0, means that global facet is ordered as
-    # 1----2
+    # 0----1
     # and quadrature point is not reflected
     # Perm 1, means that global facet is ordered as
-    # 2----1
+    # 1----0
     # and quadrature point should be reflected
     quad_perm = np.array([facet_perm], dtype=np.uint8)
 
@@ -610,10 +607,10 @@ def test_expression_facet_perm(compile_args, facet_perm, local_index):
     )
 
     ordered_points = points * (facet_perm == 0) + (1 - points) * (facet_perm == 1)
-    facet = np.delete(coords, local_index, axis=0)[:, :2]
+    facet = coords[basix.topology(basix.CellType.triangle)[1][local_index], :2]
     edge = facet[1] - facet[0]
     exact_value = facet[0] + ordered_points * edge
-    np.testing.assert_allclose(output, exact_value)
+    np.testing.assert_allclose(output, exact_value, rtol=1e-10)
 
 
 @pytest.mark.parametrize("ridge_perm", [0, 1], ids=["no_perm", "perm"])
@@ -1059,3 +1056,27 @@ def test_peak_expression_rejects_data_on_entities_of_other_dimension(cellname):
     expr = c * ufl.SpatialCoordinate(mesh)[0]
     with pytest.raises(ValueError, match="Cannot evaluate an expression on peaks"):
         ffcx.codegeneration.jit.compile_expressions([(expr, np.zeros((1, 0)))])
+
+
+def test_expression_without_domain(compile_args):
+    # A literal has no domain, so no cell, and needs no element tables
+    points = np.array([[0.0, 0.0], [1.0, 0.0]])
+    obj, _, _ = ffcx.codegeneration.jit.compile_expressions(
+        [(ufl.as_ufl(2.0), points)], cffi_extra_compile_args=compile_args
+    )
+    assert obj[0] is not None
+
+
+def test_element_tables_need_a_cell():
+    from ffcx.ir.analysis.modified_terminals import analyse_modified_terminal
+    from ffcx.ir.elementtables import build_optimized_tables
+    from ffcx.ir.representationutils import QuadratureRule
+
+    e = basix.ufl.element("P", "triangle", 1)
+    mesh = ufl.Mesh(basix.ufl.element("P", "triangle", 1, shape=(2,)))
+    f = ufl.Coefficient(ufl.FunctionSpace(mesh, e))
+    mt = analyse_modified_terminal(ufl.classes.ReferenceValue(f))
+    rule = QuadratureRule(np.array([[1 / 3, 1 / 3]]), np.array([0.5]))
+    hash(rule)  # rules are hashed as dict keys before their tables are built
+    with pytest.raises(ValueError, match="no cell"):
+        build_optimized_tables(rule, None, "cell", "cell", [mt], {}, False, False)
