@@ -616,7 +616,9 @@ def test_quadrature_function_at_other_points():
     other = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
     assert other.shape == own.shape
 
-    for q in [ufl.Coefficient(Q), ufl.Interpolate(x[0] ** 2, Q)]:
+    u, v = ufl.Coefficient(V), ufl.TestFunction(V)
+    # A coefficient, a proxy coefficient and a table built for each cell
+    for q in [ufl.Coefficient(Q), ufl.Interpolate(x[0] ** 2, Q), ufl.Interpolate(u * v, Q)]:
         ffcx.codegeneration.jit.compile_expressions([(q, own)])
         # Rounding the points to a coarser precision keeps them the same points
         ffcx.codegeneration.jit.compile_expressions([(q, own.astype(np.float32))])

@@ -247,17 +247,16 @@ def interpolation_arguments(interpolation: ufl.Interpolate) -> tuple[ufl.Argumen
 
 
 def interpolated_argument(interpolation: ufl.Interpolate) -> ufl.Argument | None:
-    """Get the argument that an analysed interpolation maps directly, if it maps one.
+    """Get the argument `v` if an analysed interpolation is `Interpolate(v, V)`.
 
-    The analysis rewrites the operand of each interpolation of an argument
-    itself into the argument's reference value, see `_classify_interpolation`,
-    so after it this is an exact comparison.
+    The analysis replaces the operand of each `Interpolate(v, V)` by the
+    reference value of `v`, see `_classify_interpolation`.
 
     Args:
         interpolation: A `ufl.Interpolate`, from an analysed form or expression.
 
     Returns:
-        The argument, or None if the operand is not its reference value.
+        The argument, or None if the interpolation is of anything else.
     """
     arguments = interpolation_arguments(interpolation)
     if len(arguments) != 1:
@@ -340,37 +339,51 @@ def _processed_argument(
 def _classify_interpolation(
     interpolation: ufl.Interpolate, processing: _Processing | None
 ) -> ufl.Argument | None:
-    """Get the argument that a processed interpolation maps directly, if it maps one.
+    """Get the argument `v` if an interpolation is `Interpolate(v, V)`.
 
-    After processing, the operand of an interpolation of an argument itself is
-    the argument mapped by its own pull back and the inverse of the target
-    element's, with the geometry lowered, so it is compared against an
-    interpolation of the argument processed the same way. Cancelling Jacobian
-    products in a form reduces it to the argument's reference value when the
-    two pull backs are the same, which is compared against directly.
+    The table of `Interpolate(v, V)` is known at compile time. Any other
+    interpolation linear in `v` has a table built for each cell, as its operand
+    varies between cells: through a coefficient in `Interpolate(f * v, V)`, or
+    through the Jacobian in `Interpolate(grad(v), V)` and
+    `Interpolate(v.dx(0), V)`.
+
+    Processing has rewritten the operand with pull backs and lowered geometry,
+    so it is no longer `v`. It is compared with `Interpolate(v, V)` processed
+    the same way.
 
     Args:
         interpolation: A `ufl.Interpolate` from a processed expression.
         processing: How the expression has been processed, or None if its
             interpolations have already been classified.
+
+    Returns:
+        The argument, or None if the interpolation is of anything else.
     """
-    argument = interpolated_argument(interpolation)
-    if argument is not None or processing is None:
-        return argument
     arguments = interpolation_arguments(interpolation)
     if len(arguments) != 1:
         return None
     (argument,) = arguments
     source = argument.ufl_function_space()
     target = interpolation_target_space(interpolation)
-    # The table of an argument itself maps between the reference elements,
-    # which needs them on the same cells and with the same value shape. Only
-    # then can the interpolation of the argument be built to compare against.
-    if source.ufl_domain() != target.ufl_domain() or source.value_shape != target.value_shape:
+    # A table known at compile time maps between the reference elements, so
+    # they need the same cells, value shape, pull back and block size.
+    source_element, target_element = source.ufl_element(), target.ufl_element()
+    if (
+        source.ufl_domain() != target.ufl_domain()
+        or source.value_shape != target.value_shape
+        or source_element.pullback != target_element.pullback
+        or source_element.block_size != target_element.block_size
+    ):
+        return None
+    operand = interpolated_expression(interpolation)
+    # Already classified, or reduced to it by cancelled Jacobian products
+    if operand == ufl.classes.ReferenceValue(argument):
+        return argument
+    if processing is None:
         return None
     built, processed = _processed_argument(source, argument.part(), target, processing)
-    operand = renumber_indices(interpolated_expression(interpolation))
-    return argument if operand == ufl.replace(processed, {built: argument}) else None
+    processed = ufl.replace(processed, {built: argument})
+    return argument if renumber_indices(operand) == processed else None
 
 
 def interpolation_has_runtime_table(interpolation: ufl.Interpolate) -> bool:
@@ -960,13 +973,6 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         # is classified along with it, from the same processing.
         o = typing.cast(ufl.Interpolate, self.reuse_if_untouched(o))
         argument = _classify_interpolation(o, self._processing)
-        if argument is not None:
-            source = argument.ufl_function_space().ufl_element()
-            target = interpolation_target_space(o).ufl_element()
-            if source.pullback != target.pullback or source.block_size != target.block_size:
-                # The map between the reference elements depends on the cell,
-                # so the table is built for each cell instead.
-                argument = None
         if argument is None:
             return o
         # Interpolating the argument itself is a fixed map between the

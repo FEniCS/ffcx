@@ -19,6 +19,25 @@ import ffcx.ir.representation
 import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 
+# With and without a symmetric sub-element. Basix reports the reference value
+# of a symmetric element with the shape of the block, which UFL's inverse pull
+# back cannot fill, see https://github.com/FEniCS/basix/issues/1124
+_parametrize_symmetric = pytest.mark.parametrize(
+    "symmetric",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=NotImplementedError,
+                reason="Basix symmetric elements report a block-shaped reference value, "
+                "https://github.com/FEniCS/basix/issues/1124",
+            ),
+        ),
+    ],
+)
+
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 @pytest.mark.parametrize("element", [("N1curl", {}), ("Lagrange", {"shape": (2,)})])
@@ -602,22 +621,10 @@ def _assert_derivatives_exact(J, u, compile_args):
     compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
         [J, F, H], cffi_extra_compile_args=compile_args
     )
-    ffi = module.ffi
-    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]]).flatten()
     n = V.ufl_element().dim
 
     def tabulate(form, w, size):
-        A = np.zeros(size)
-        _integral(module, form).tabulate_tensor_float64(
-            ffi.cast("double *", A.ctypes.data),
-            ffi.cast("double *", w.ctypes.data),
-            ffi.NULL,
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
+        return _tabulate(module, _integral(module, form), size, coefficients=w)
 
     def J_at(w):
         return tabulate(compiled[0], w, 1)[0]
@@ -668,24 +675,7 @@ def test_interpolate_derivative_piola_runtime_table(compile_args, source, target
     )
 
 
-@pytest.mark.parametrize(
-    "symmetric",
-    [
-        False,
-        # Basix reports the reference value of a symmetric element with the
-        # shape of the block, which UFL's inverse pull back cannot fill, see
-        # https://github.com/FEniCS/basix/issues/1124
-        pytest.param(
-            True,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=NotImplementedError,
-                reason="Basix symmetric elements report a block-shaped reference value, "
-                "https://github.com/FEniCS/basix/issues/1124",
-            ),
-        ),
-    ],
-)
+@_parametrize_symmetric
 def test_interpolate_derivative_mixed_runtime_table(compile_args, symmetric):
     """Derivatives of interpolations into a mixed space, with tables built per cell.
 
@@ -1338,16 +1328,16 @@ def _integral(module, form, subdomain_id=-1):
     raise KeyError(subdomain_id)
 
 
-# The affine triangle that `_tabulate_scalar` integrates over
+# The affine triangle that `_tabulate` integrates over
 _TRIANGLE = np.array([[0.1, 0.2], [2.0, 0.3], [0.4, 1.7]])
 
 
-def _tabulate_scalar(module, integral, coefficients=None, constants=None, dtype="float64"):
-    """Tabulate a functional on `_TRIANGLE`."""
+def _tabulate(module, integral, shape, coefficients=None, constants=None, dtype="float64"):
+    """Tabulate an element tensor of the given shape on `_TRIANGLE`."""
     ffi = module.ffi
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.hstack([_TRIANGLE, np.zeros((3, 1))]).astype(xdtype).flatten()
-    A = np.zeros(1, dtype=dtype)
+    A = np.zeros(shape, dtype=dtype)
 
     def pointer(array, c_type):
         return ffi.NULL if array is None else ffi.cast(f"{c_type} *", array.ctypes.data)
@@ -1362,7 +1352,12 @@ def _tabulate_scalar(module, integral, coefficients=None, constants=None, dtype=
         ffi.NULL,
         ffi.NULL,
     )
-    return A[0]
+    return A
+
+
+def _tabulate_scalar(module, integral, coefficients=None, constants=None, dtype="float64"):
+    """Tabulate a functional on `_TRIANGLE`."""
+    return _tabulate(module, integral, 1, coefficients, constants, dtype)[0]
 
 
 def test_interpolation_shared_between_forms(compile_args):
@@ -1838,24 +1833,7 @@ def test_proxy_coefficients_are_not_form_coefficients():
     assert len(sub_kernels) == 1
 
 
-@pytest.mark.parametrize(
-    "symmetric",
-    [
-        False,
-        # Basix reports the reference value of a symmetric element with the
-        # shape of the block, which UFL's inverse pull back cannot fill, see
-        # https://github.com/FEniCS/basix/issues/1124
-        pytest.param(
-            True,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=NotImplementedError,
-                reason="Basix symmetric elements report a block-shaped reference value, "
-                "https://github.com/FEniCS/basix/issues/1124",
-            ),
-        ),
-    ],
-)
+@_parametrize_symmetric
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
     """Interpolating an expression into a mixed space.
@@ -2004,24 +1982,8 @@ def test_interpolate_argument_into_quadrature_space(compile_args, dtype, shape):
     compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
         forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
     )
-    ffi = module.ffi
-    xdtype = dtype_to_scalar_dtype(dtype)
-    coords = np.hstack([_TRIANGLE, np.zeros((3, 1))]).astype(xdtype).flatten()
-
-    def tabulate(form):
-        A = np.zeros((V.ufl_element().dim, V.ufl_element().dim), dtype=dtype)
-        getattr(_integral(module, form), f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{dtype_to_c_type(dtype)} *", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast(f"{dtype_to_c_type(xdtype)} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
-
-    A, A_ref = (tabulate(form) for form in compiled)
+    shape = (V.ufl_element().dim, V.ufl_element().dim)
+    A, A_ref = (_tabulate(module, _integral(module, form), shape, dtype=dtype) for form in compiled)
     assert np.abs(A_ref).max() > 1e-3
     tol = 50 * np.finfo(dtype).eps * np.abs(A_ref).max()
     np.testing.assert_allclose(A, A_ref, rtol=0, atol=tol)
