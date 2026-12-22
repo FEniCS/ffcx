@@ -30,6 +30,9 @@ from ffcx.ir.elementtables import (
     clamp_table_small_numbers,
 )
 
+# Defaults of the table_rtol and table_atol options
+TABLE_TOL = {"rtol": 1e-6, "atol": 1e-9}
+
 
 def cell_to_gdim(cell_type):
     """Return geometric dimension of cell."""
@@ -901,11 +904,13 @@ def test_tensor_product_table_type(cell_type, P):
             if sum(derivatives) > 2:
                 continue
             table = element.tabulate(sum(derivatives), points)[basix_index(derivatives)][..., 0]
-            table = clamp_table_small_numbers(table.reshape(1, 1, *table.shape))
+            table = clamp_table_small_numbers(table.reshape(1, 1, *table.shape), **TABLE_TOL)
             factors = [
                 factor.tabulate(n, x)[n][..., 0].reshape(1, 1, x.shape[0], -1) for n in derivatives
             ]
-            assert analyse_tensor_product_table_type(factors) == analyse_table_type(table)
+            assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == analyse_table_type(
+                table, **TABLE_TOL
+            )
 
 
 def test_tensor_product_table_type_clamped_to_zero():
@@ -913,24 +918,26 @@ def test_tensor_product_table_type_clamped_to_zero():
     rng = np.random.default_rng(0)
     factors = [1e-5 * (1 + rng.random((1, 1, 3, 2))) for _ in range(2)]
     full = np.einsum("pi,qj->pqij", factors[0][0, 0], factors[1][0, 0]).reshape(1, 1, 9, 4)
-    assert analyse_table_type(clamp_table_small_numbers(full)) == "zeros"
-    assert analyse_tensor_product_table_type(factors) == "zeros"
+    assert analyse_table_type(clamp_table_small_numbers(full, **TABLE_TOL), **TABLE_TOL) == "zeros"
+    assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == "zeros"
 
 
 def test_tensor_product_table_type_small_factor():
     """A factor entry below the tolerance can give a product above it."""
     factors = [np.full((1, 1, 2, 1), 1e-10), np.full((1, 1, 2, 1), 1e2)]
     full = np.full((1, 1, 4, 1), 1e-8)
-    assert analyse_table_type(clamp_table_small_numbers(full)) == "fixed"
-    assert analyse_tensor_product_table_type(factors) == "fixed"
+    assert analyse_table_type(clamp_table_small_numbers(full, **TABLE_TOL), **TABLE_TOL) == "fixed"
+    assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == "fixed"
 
 
 def test_tensor_product_table_type_varying_factor():
     """A factor varying within the tolerance can give a product varying beyond it."""
     factors = [np.array([0.0, 1e-9]).reshape(1, 1, 2, 1), np.full((1, 1, 1, 1), 1e2)]
     full = np.array([0.0, 1e-7]).reshape(1, 1, 2, 1)
-    assert analyse_table_type(clamp_table_small_numbers(full)) == "uniform"
-    assert analyse_tensor_product_table_type(factors) == "uniform"
+    assert (
+        analyse_table_type(clamp_table_small_numbers(full, **TABLE_TOL), **TABLE_TOL) == "uniform"
+    )
+    assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == "uniform"
 
 
 def test_deferred_table_type_from_unclamped_factors(monkeypatch):

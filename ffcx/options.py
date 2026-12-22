@@ -83,13 +83,19 @@ FFCX_DEFAULT_OPTIONS = {
     "table_rtol": (
         float,
         1e-6,
-        "Relative precision to use when comparing finite element table values for reuse.",
+        "Relative tolerance for finite element table values. Values within it of -1, 0 or 1 "
+        "are clamped to them, and tables, or a table's values across points, entities or facet "
+        "permutations, that agree within it are treated as equal. Loosening it shares and "
+        "reduces tables more, at the cost of accuracy.",
         None,
     ),
     "table_atol": (
         float,
         1e-9,
-        "Absolute precision to use when comparing finite element table values reuse.",
+        "Absolute tolerance for finite element table values. Values within it of -1, 0 or 1 "
+        "are clamped to them, and tables, or a table's values across points, entities or facet "
+        "permutations, that agree within it are treated as equal. Loosening it shares and "
+        "reduces tables more, at the cost of accuracy.",
         None,
     ),
     "verbosity": (
@@ -153,7 +159,7 @@ def _load_options() -> tuple[dict[str, _OptionValue], dict[str, _OptionValue]]:
 
 
 def get_options(
-    priority_options: dict[str, _OptionValue] | None = None,
+    priority_options: Options | dict[str, _OptionValue] | None = None,
 ) -> Options:
     """Return (a copy of) the merged option values for FFCX.
 
@@ -187,7 +193,7 @@ def get_options(
           { "table_atol": 1e-10 }
 
     """
-    options: dict[str, _OptionValue] = {}
+    options: dict[str, object] = {}
 
     for opt, (_, value, _, _) in FFCX_DEFAULT_OPTIONS.items():
         options[opt] = value
