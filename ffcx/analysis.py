@@ -861,7 +861,8 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         Args:
             processing: How the expressions to replace in have been
                 processed, to classify their interpolations by, or None if
-                they have already been classified.
+                they have already been classified, and the tables built for
+                each cell conjugated.
         """
         super().__init__()
         self._processing = processing
@@ -895,20 +896,23 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         )
 
     @process.register(ufl.classes.Conj)
-    def _(self, o: ufl.classes.Conj) -> ufl.core.expr.Expr:
-        """Handle a complex conjugate.
+    @DAGTraverser.postorder
+    def _(self, o: ufl.classes.Conj, operand: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Conjugate the expressions of the tables built for each cell under a conjugate.
 
-        FFCx takes the table of an argument to be real, and conjugates only the
-        coefficients multiplying it. A table built for each cell holds the
-        coefficients of its expression, so that expression is conjugated
-        instead: interpolation commutes with conjugation.
+        FFCx treats an argument's table as real and conjugates only the
+        coefficients multiplying it. A table built for each cell holds
+        coefficients, so the conjugate moves into its expression. Interpolation
+        matrices are real, so the two commute.
+
+        Only the classifying pass rewrites: a second rewrite, for the
+        sub-kernel, would cancel the first.
         """
-        o = typing.cast(ufl.classes.Conj, self.reuse_if_untouched(o))
-        (operand,) = o.ufl_operands
-        conjugated = self._conjugator(operand)
-        if conjugated is operand:
+        if self._processing is not None:
+            operand = typing.cast(ufl.core.expr.Expr, self._conjugator(operand))
+        if operand is o.ufl_operands[0]:
             return o
-        return ufl.classes.Conj(typing.cast(ufl.core.expr.Expr, conjugated))
+        return ufl.classes.Conj(operand)
 
     @process.register(ufl.core.expr.Expr)
     def _(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
@@ -919,8 +923,8 @@ class IntermediateCoefficientReplacer(DAGTraverser):
 class _RuntimeTableConjugator(DAGTraverser):
     """Conjugate the expressions of the tables built for each cell in an expression.
 
-    The expressions of interpolations nested in them are left: they are
-    evaluated in the sub-kernels of those tables.
+    A table built for each cell nested in the expression of another is
+    conjugated too, as the conjugate of the outer expression covers it.
     """
 
     @singledispatchmethod
@@ -933,13 +937,13 @@ class _RuntimeTableConjugator(DAGTraverser):
         return typing.cast(ufl.core.expr.Expr, super().process(o))
 
     @process.register(ufl.Interpolate)
-    def _(self, o: ufl.Interpolate) -> ufl.core.expr.Expr:
+    @DAGTraverser.postorder
+    def _(self, o: ufl.Interpolate, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         """Handle an interpolation."""
         if not interpolation_arguments(o) or not interpolation_has_runtime_table(o):
             return o
         return typing.cast(
-            ufl.core.expr.Expr,
-            o._ufl_expr_reconstruct_(ufl.classes.Conj(interpolated_expression(o))),
+            ufl.core.expr.Expr, o._ufl_expr_reconstruct_(ufl.classes.Conj(expression))
         )
 
     @process.register(ufl.core.expr.Expr)

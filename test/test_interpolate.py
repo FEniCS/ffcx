@@ -730,7 +730,8 @@ def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
     ``L = inner(g, I(f v))``, whose tables are built for each cell, must give
     ``conj(w) . A w = inner(I(f u), I(f u))`` and ``conj(w) . b = inner(g, I(f u))``,
     in which ``I(f u)`` is a proxy coefficient. Likewise for ``inner(g, I(f I(f v)))``,
-    whose inner table is built in the sub-kernel of the outer one.
+    whose inner table is built in the sub-kernel of the outer one, and for
+    ``g . I(conj(I(f v)))``, whose conjugate is in the expression of the outer one.
     """
     cell = "triangle"
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
@@ -753,6 +754,8 @@ def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
         ufl.inner(g, interpolate(u)) * ufl.dx,
         ufl.inner(g, interpolate(interpolate(v))) * ufl.dx,
         ufl.inner(g, interpolate(interpolate(u))) * ufl.dx,
+        ufl.dot(g, ufl.Interpolate(ufl.conj(interpolate(v)), T)) * ufl.dx,
+        ufl.dot(g, ufl.Interpolate(ufl.conj(interpolate(u)), T)) * ufl.dx,
     ]
     compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
         forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
@@ -793,12 +796,15 @@ def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
     quadratic, linear = tabulate(compiled[2], 1, w_fu)[0], tabulate(compiled[3], 1, w_fu)[0]
     b_nested = tabulate(compiled[4], n, w_f)
     nested = tabulate(compiled[5], 1, w_fu)[0]
+    b_inner_conjugate = tabulate(compiled[6], n, w_f)
+    inner_conjugate = tabulate(compiled[7], 1, w_fu)[0]
 
     tol = 100 * np.finfo(dtype).eps
-    assert min(abs(quadratic), abs(linear), abs(nested)) > 0.1
+    assert min(abs(quadratic), abs(linear), abs(nested), abs(inner_conjugate)) > 0.1
     np.testing.assert_allclose(np.conj(w) @ A @ w, quadratic, rtol=tol)
     np.testing.assert_allclose(np.conj(w) @ b, linear, rtol=tol)
     np.testing.assert_allclose(np.conj(w) @ b_nested, nested, rtol=tol)
+    np.testing.assert_allclose(np.conj(w) @ b_inner_conjugate, inner_conjugate, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
