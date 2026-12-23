@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,30 @@ def test_C(file, scalar_type):
             cwd=demo_dir,
             check=True,
         )
+
+
+@pytest.mark.parametrize("file", ufl_files)
+@pytest.mark.parametrize("scalar_type", ["float64", "float32", "complex128", "complex64"])
+@skip_unsupported
+def test_cpp(file, scalar_type):
+    """Test C++ generation, including the generated header."""
+    if sys.platform.startswith("win32") and "complex" in scalar_type:
+        pytest.skip(reason="_Complex not supported on Windows")
+
+    include = demo_dir.parent / "ffcx/codegeneration"
+    # Not in the demo directory, where test_C writes a header of the same name
+    with tempfile.TemporaryDirectory() as dir:
+        opts = ["--language", "C++", "--scalar_type", scalar_type, "-d", dir]
+        subprocess.run(["ffcx", *opts, file], check=True)
+        (Path(dir) / "main.cpp").write_text(
+            f'#include "{file.stem}.h"\n#include "{file.stem}.cpp"\n'
+        )
+        if sys.platform.startswith("win32"):
+            cmd = ["cl.exe", "/std:c++20", "/EHsc", "/I", str(include), "/c", "main.cpp"]
+        else:
+            cxx = os.environ.get("CXX", "c++")
+            cmd = [cxx, "-std=c++20", "-Wall", "-Werror", f"-I{include}", "-c", "main.cpp"]
+        subprocess.run(cmd, cwd=dir, check=True)
 
 
 @pytest.mark.parametrize("file", ufl_files)

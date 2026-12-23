@@ -1,0 +1,170 @@
+# Copyright (C) 2026 Garth N. Wells
+#
+# This file is part of FFCx. (https://www.fenicsproject.org)
+#
+# SPDX-License-Identifier:    LGPL-3.0-or-later
+"""Tests of the C++ backend against the C backend."""
+
+import sys
+
+import basix.ufl
+import numpy as np
+import pytest
+import ufl
+
+import ffcx.codegeneration.lnodes as L
+from ffcx.codegeneration.cpp import Formatter
+from ffcx.codegeneration.jit import compile_expressions, compile_forms
+from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
+from ffcx.compiler import compile_ufl_objects
+from ffcx.options import get_options
+
+no_complex = pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
+dtypes = [
+    "float32",
+    "float64",
+    pytest.param("complex64", marks=no_complex),
+    pytest.param("complex128", marks=no_complex),
+]
+
+domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2))
+u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+f = ufl.Coefficient(V)
+k = ufl.Constant(domain)
+x = ufl.SpatialCoordinate(domain)
+f_re = ufl.real(f)
+
+coefficients = {
+    "arithmetic": 2 * f + 1 / f - f / 3 + k,
+    "power": f**2 + f**7 + f**2.5 + f**-1,
+    "elementary": ufl.exp(f) + ufl.ln(f) + ufl.sqrt(f) + abs(f),
+    "trigonometric": ufl.sin(f) * ufl.cos(x[0]) + ufl.atan(f) + ufl.tanh(f),
+    "real_only": ufl.erf(f_re) + ufl.atan2(f_re, x[0] + 1) + ufl.bessel_J(1, f_re),
+    "min_max": ufl.max_value(f_re, 1) + ufl.min_value(f_re, x[1]),
+    "conditional": ufl.conditional(ufl.gt(f_re, 1), f, 0),
+}
+
+
+def tabulate(obj, module, dtype, shape):
+    """Call the kernel held by a UFCx integral or expression."""
+    ffi = module.ffi
+    xtype = dtype_to_scalar_dtype(dtype)
+    A = np.zeros(shape, dtype=dtype)
+    w = np.linspace(0.5, 1.5, 6).astype(dtype)
+    c = np.array([1.5], dtype=dtype)
+    if np.issubdtype(dtype, np.complexfloating):
+        w += 0.25j
+        c -= 0.5j
+    coords = np.array([[0, 0, 0], [1, 0.1, 0], [0.2, 0.9, 0]], dtype=xtype)
+    T, U = dtype_to_c_type(dtype), dtype_to_c_type(xtype)
+    getattr(obj, f"tabulate_tensor_{dtype}")(
+        ffi.cast(f"{T}*", A.ctypes.data),
+        ffi.cast(f"{T}*", w.ctypes.data),
+        ffi.cast(f"{T}*", c.ctypes.data),
+        ffi.cast(f"{U}*", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+    return A
+
+
+def assert_close(A, B):
+    assert np.linalg.norm(A) > 0
+    rtol = 100 * np.finfo(A.dtype).eps
+    np.testing.assert_allclose(A, B, rtol=0, atol=rtol * np.abs(A).max())
+
+
+@pytest.mark.parametrize("dtype", dtypes)
+def test_forms(dtype, compile_args):
+    """Kernels generated as C and C++ compute the same element tensors."""
+    is_complex = "complex" in dtype
+    forms = {n: g * ufl.conj(v) * ufl.dx for n, g in coefficients.items()}
+    forms["bilinear"] = f * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+    if is_complex:
+        forms["complex_literal"] = (1 + 2j) * f * ufl.conj(v) * ufl.dx
+        forms["complex_parts"] = (ufl.conj(f) * ufl.imag(f) + f_re) * ufl.conj(v) * ufl.dx
+
+    results = {}
+    for language in ("C", "C++"):
+        objs, module, code = compile_forms(
+            list(forms.values()),
+            options={"scalar_type": dtype, "language": language},
+            cffi_extra_compile_args=compile_args,
+        )
+        assert ("std::complex" in code[1]) == (is_complex and language == "C++")
+        results[language] = [
+            tabulate(obj.form_integrals[0], module, dtype, (6,) * obj.rank) for obj in objs
+        ]
+    for A, B in zip(results["C"], results["C++"], strict=True):
+        assert_close(A, B)
+
+
+@pytest.mark.parametrize("dtype", dtypes)
+def test_expression(dtype, compile_args):
+    """Expression kernels generated as C and C++ compute the same values."""
+    points = np.array([[0.2, 0.3], [0.5, 0.1]])
+    results = []
+    for language in ("C", "C++"):
+        objs, module, _ = compile_expressions(
+            [(k * ufl.exp(f) * ufl.grad(f), points)],
+            options={"scalar_type": dtype, "language": language},
+            cffi_extra_compile_args=compile_args,
+        )
+        results.append(tabulate(objs[0], module, dtype, (2, 2)))
+    assert_close(*results)
+
+
+def test_cache(tmp_path, compile_args, monkeypatch):
+    """C and C++ kernels, and those of different C++ compilers, share a cache."""
+
+    def name(language):
+        options = {"language": language}
+        args = {"cache_dir": tmp_path, "cffi_extra_compile_args": compile_args}
+        first = compile_forms([f * v * ufl.dx], options=options, **args)
+        # The second call is a cache hit, which returns no code
+        second = compile_forms([f * v * ufl.dx], options=options, **args)
+        assert second[1] is first[1] and second[2] == (None, None)
+        return first[1].__name__
+
+    c, cpp = name("C"), name("C++")
+    assert c != cpp
+    assert (tmp_path / f"{cpp}.cpp").stat().st_size > 0
+
+    from ffcx.codegeneration.jit import _compilation_signature
+
+    signatures = {"C": set(), "C++": set()}
+    for cxx in ("g++", "clang++"):
+        monkeypatch.setenv("CXX", cxx)
+        for language, s in signatures.items():
+            s.add(_compilation_signature([], False, get_options({"language": language})))
+    assert len(signatures["C"]) == 1
+    assert len(signatures["C++"]) == 2
+
+
+def test_jit_unsupported_language():
+    """The JIT rejects languages that it cannot compile."""
+    with pytest.raises(ValueError, match="numba"):
+        compile_forms([f * v * ufl.dx], options={"language": "numba"})
+
+
+def test_kernel_declaration():
+    """A named complex kernel is declared with the type it is defined with."""
+    form = f * ufl.conj(v) * ufl.dx(metadata={"ffcx_kernel_name": "my_kernel"})
+    options = get_options({"scalar_type": "complex128", "language": "C++"})
+    (header, source), suffixes = compile_ufl_objects([form], options=options, namespace="ns")
+    assert suffixes == (".h", ".cpp")
+    assert "void my_kernel(std::complex<double>* A," in header
+    assert "void my_kernel(std::complex<double>* restrict A," in source
+
+
+def test_formatter_integers():
+    """Integers are made real only where combined with a real or complex number."""
+    format = Formatter(np.complex64)
+    w = L.Symbol("w", L.DataType.SCALAR)
+    i = L.Symbol("i", L.DataType.INT)
+    assert format(L.LiteralInt(1) / w) == "1.0f / w"
+    assert format(L.Mul(i, w)) == "static_cast<float>(i) * w"
+    assert format(L.Mul(L.LiteralInt(3), i)) == "3 * i"
+    assert format(L.LiteralFloat(1 + 2j)) == "std::complex<float>(1.0f, 2.0f)"

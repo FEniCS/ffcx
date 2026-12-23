@@ -1,0 +1,133 @@
+# Copyright (C) 2026 Garth N. Wells
+#
+# This file is part of FFCx. (https://www.fenicsproject.org)
+#
+# SPDX-License-Identifier:    LGPL-3.0-or-later
+"""C++ formatter."""
+
+import sys
+
+import numpy as np
+
+import ffcx.codegeneration.lnodes as L
+from ffcx.codegeneration.C.formatter import Formatter as CFormatter
+
+if sys.version_info >= (3, 12):
+    from typing import override
+else:
+    from typing_extensions import override
+
+# Functions with std:: overloads for real and complex arguments
+_std_functions = {
+    "sqrt": "sqrt",
+    "abs": "abs",
+    "cos": "cos",
+    "sin": "sin",
+    "tan": "tan",
+    "acos": "acos",
+    "asin": "asin",
+    "atan": "atan",
+    "cosh": "cosh",
+    "sinh": "sinh",
+    "tanh": "tanh",
+    "acosh": "acosh",
+    "asinh": "asinh",
+    "atanh": "atanh",
+    "power": "pow",
+    "exp": "exp",
+    "ln": "log",
+    "real": "real",
+    "imag": "imag",
+    "conj": "conj",
+}
+
+# Functions of real arguments only. The Bessel functions are POSIX, not
+# C++, so are not in std::.
+_real_functions = {
+    "erf": "std::erf",
+    "atan2": "std::atan2",
+    "min_value": "std::fmin",
+    "max_value": "std::fmax",
+    "bessel_y": "yn",
+    "bessel_j": "jn",
+}
+
+
+class Formatter(CFormatter):
+    """C++ formatter.
+
+    Formats as C, except that complex numbers are ``std::complex``.
+    Unlike C's complex types, it has no operators that mix it with
+    integers and does not convert to a real number.
+    """
+
+    @property
+    def _is_complex(self) -> bool:
+        return np.issubdtype(self.scalar_type, np.complexfloating)
+
+    @property
+    @override
+    def scalar_name(self) -> str:
+        """Name of the scalar type in generated code."""
+        return f"std::complex<{self.real_name}>" if self._is_complex else super().scalar_name
+
+    @override
+    def kernel_declaration(self, name: str) -> str:
+        """Declare a kernel."""
+        if not self._is_complex:
+            return super().kernel_declaration(name)
+        # The kernel type in ufcx.h is in terms of _Complex
+        T, U = self.scalar_name, self.real_name
+        return (
+            f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
+            "    const int* entity_local_index, const uint8_t* quadrature_permutation,\n"
+            "    void* custom_data);"
+        )
+
+    @override
+    def kernel_pointer(self, name: str) -> str:
+        """Pointer to a kernel, of the type held by the UFCx structs."""
+        if not self._is_complex:
+            return super().kernel_pointer(name)
+        # std::complex<T> and T _Complex have the same layout
+        return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({name})"
+
+    @override
+    def _format_complex(self, real: str, imag: str) -> str:
+        """Format a complex literal from its formatted parts."""
+        return f"{self.scalar_name}({real}, {imag})"
+
+    @override
+    def _format_operands(self, *operands: L.LExpr) -> list[str]:
+        """Format operands, making integers real if any other is not an integer."""
+        if any(o.dtype in (L.DataType.REAL, L.DataType.SCALAR) for o in operands):
+            return [self._format_real(o) for o in operands]
+        return super()._format_operands(*operands)
+
+    def _format_real(self, operand: L.LExpr) -> str:
+        """Format an operand, converting it to the real type if an integer."""
+        if isinstance(operand, L.LiteralInt):
+            return self._format_number(float(operand.value))
+        if operand.dtype == L.DataType.INT:
+            return f"static_cast<{self.real_name}>({self(operand)})"
+        return self(operand)
+
+    @override
+    def _format_math_function(self, c: L.MathFunction) -> str:
+        """Format a call to a mathematical function."""
+        if c.function in ("bessel_y", "bessel_j"):
+            # The order is an integer
+            order, x = c.args
+            args = [self(order), self._format_real(x)]
+        else:
+            args = [self._format_real(arg) for arg in c.args]
+
+        if c.function in _std_functions:
+            return f"std::{_std_functions[c.function]}({', '.join(args)})"
+
+        if self._is_complex:
+            args = [
+                f"std::real({arg})" if a.dtype == L.DataType.SCALAR else arg
+                for a, arg in zip(c.args, args)
+            ]
+        return f"{_real_functions[c.function]}({', '.join(args)})"

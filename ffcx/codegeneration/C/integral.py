@@ -16,20 +16,25 @@ from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import integral_template as ufcx_integrals
 from ffcx.codegeneration.C.formatter import Formatter
 from ffcx.codegeneration.integral_generator import IntegralGenerator
-from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.ir.representation import IntegralIR
 from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple[str, str]:
+def generator(
+    ir: IntegralIR,
+    domain: basix.CellType,
+    options: Options,
+    formatter: type[Formatter] = Formatter,
+) -> tuple[str, str]:
     """Generate C code for an integral.
 
     Args:
         ir: IR of the integral
         domain: basix cell type
         options: dict of kernel generation options
+        formatter: Formatter for the C dialect to generate
 
     Returns:
         Tuple of declaration (header) and implementation (source) strings.
@@ -48,12 +53,11 @@ def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple
     else:
         kernel_name = f"tabulate_tensor_{ir.kernel_name}_{domain.name}"
     np_scalar_type = np.dtype(options["scalar_type"]).name
+    format = formatter(options["scalar_type"])
 
     # Format declaration
     kernel_declaration = (
-        f"extern ufcx_tabulate_tensor_{np_scalar_type} {kernel_name};"
-        if ir.kernel_name is not None
-        else ""
+        format.kernel_declaration(kernel_name) if ir.kernel_name is not None else ""
     )
     declaration = ufcx_integrals.declaration.format(
         factory_name=factory_name, kernel_declaration=kernel_declaration
@@ -69,7 +73,6 @@ def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple
     parts = ig.generate(domain)
 
     # Format code as string
-    format = Formatter(options["scalar_type"])
     body = textwrap.indent(format(parts), "  ")
 
     # Generate generic FFCx code snippets and add specific parts
@@ -97,14 +100,13 @@ def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple
     code["tabulate_tensor_complex64"] = ".tabulate_tensor_complex64 = NULL,"
     code["tabulate_tensor_complex128"] = ".tabulate_tensor_complex128 = NULL,"
     code[f"tabulate_tensor_{np_scalar_type}"] = (
-        f".tabulate_tensor_{np_scalar_type} = {kernel_name},"
+        f".tabulate_tensor_{np_scalar_type} = {format.kernel_pointer(kernel_name)},"
     )
 
     if kernel_name == hashed_kernel_name:
         kernel_alias = ""
     else:
-        scalar_type = dtype_to_c_type(options["scalar_type"])
-        geom_type = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
+        scalar_type, geom_type = format.scalar_name, format.real_name
         kernel_alias = f"""void {hashed_kernel_name}({scalar_type}* restrict A,
                                     const {scalar_type}* restrict w,
                                     const {scalar_type}* restrict c,
@@ -124,8 +126,8 @@ def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple
         enabled_coefficients_init=code["enabled_coefficients_init"],
         tabulate_tensor=code["tabulate_tensor"],
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
-        scalar_type=dtype_to_c_type(options["scalar_type"]),
-        geom_type=dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"])),
+        scalar_type=format.scalar_name,
+        geom_type=format.real_name,
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
         tabulate_tensor_float32=code["tabulate_tensor_float32"],
         tabulate_tensor_float64=code["tabulate_tensor_float64"],

@@ -38,7 +38,7 @@ void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
 
 ufcx_expression {factory_name} =
 {{
-  .tabulate_tensor_{np_scalar_type} = tabulate_tensor_{factory_name},
+  .tabulate_tensor_{np_scalar_type} = {kernel_pointer},
   .num_coefficients = {num_coefficients},
   .num_constants = {num_constants},
   .original_coefficient_positions = {original_coefficient_positions},

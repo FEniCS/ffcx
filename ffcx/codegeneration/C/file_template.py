@@ -16,7 +16,7 @@ declaration_pre = """
 
 #pragma once
 #include <ufcx.h>
-
+{extra_h_includes}
 #ifdef __cplusplus
 extern "C" {{
 #endif

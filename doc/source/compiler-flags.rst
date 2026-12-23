@@ -84,6 +84,8 @@ different cached module. Use ``cffi_verbose=True`` to see the compiler
 invocation. Select the C compiler through the build environment, for
 example by setting ``CC=clang`` before starting Python.
 
+To compile the kernels as C++, see :doc:`cpp-kernels`.
+
 C compiler arguments are separate from FFCx code-generation options such
 as ``scalar_type`` and ``sum_factorization``, which belong in the
 ``options`` dictionary. :doc:`sum-factorisation` is used by default

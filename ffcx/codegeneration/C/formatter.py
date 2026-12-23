@@ -155,12 +155,30 @@ class Formatter(FormatterInterface):
         self.scalar_type = np.dtype(dtype)
         self.real_type = dtype_to_scalar_dtype(dtype)
 
+    @property
+    def scalar_name(self) -> str:
+        """Name of the scalar type in generated code."""
+        return dtype_to_c_type(self.scalar_type)
+
+    @property
+    def real_name(self) -> str:
+        """Name of the real (geometry) type in generated code."""
+        return dtype_to_c_type(self.real_type)
+
+    def kernel_declaration(self, name: str) -> str:
+        """Declare a kernel."""
+        return f"extern ufcx_tabulate_tensor_{self.scalar_type.name} {name};"
+
+    def kernel_pointer(self, name: str) -> str:
+        """Pointer to a kernel, of the type held by the UFCx structs."""
+        return name
+
     def _dtype_to_name(self, dtype: L.DataType) -> str:
         """Convert dtype to C name."""
         if dtype == L.DataType.SCALAR:
-            return dtype_to_c_type(self.scalar_type)
+            return self.scalar_name
         if dtype == L.DataType.REAL:
-            return dtype_to_c_type(self.real_type)
+            return self.real_name
         if dtype == L.DataType.INT:
             return "int"
         if dtype == L.DataType.BOOL:
@@ -176,10 +194,18 @@ class Formatter(FormatterInterface):
         suffix = "f" if self.real_type == np.float32 else ""
         # Use 16sf for precision (good for float64 or less)
         if isinstance(x, complex):
-            return f"({x.real:.16}{suffix}+I*{x.imag:.16}{suffix})"
+            return self._format_complex(f"{x.real:.16}{suffix}", f"{x.imag:.16}{suffix}")
         elif isinstance(x, float):
             return f"{x:.16}{suffix}"
         return str(x)
+
+    def _format_complex(self, real: str, imag: str) -> str:
+        """Format a complex literal from its formatted parts."""
+        return f"({real}+I*{imag})"
+
+    def _format_operands(self, *operands: L.LExpr) -> list[str]:
+        """Format the operands of an operation, without parentheses."""
+        return [self(operand) for operand in operands]
 
     def _build_initializer_lists(self, values: npt.NDArray[np.generic]) -> str:
         """Build initializer lists."""
@@ -278,7 +304,7 @@ class Formatter(FormatterInterface):
     def _(self, oper: L.NaryOp) -> str:
         """Format an n-ary operation."""
         # Format children
-        args = [self(arg) for arg in oper.args]
+        args = self._format_operands(*oper.args)
 
         # Apply parentheses
         for i in range(len(args)):
@@ -292,8 +318,7 @@ class Formatter(FormatterInterface):
     def _(self, oper: L.BinOp) -> str:
         """Format a binary operation."""
         # Format children
-        lhs = self(oper.lhs)
-        rhs = self(oper.rhs)
+        lhs, rhs = self._format_operands(oper.lhs, oper.rhs)
 
         # Apply parentheses
         if oper.lhs.precedence >= oper.precedence:
@@ -368,8 +393,7 @@ class Formatter(FormatterInterface):
         """Format a conditional."""
         # Format children
         c = self(s.condition)
-        t = self(s.true)
-        f = self(s.false)
+        t, f = self._format_operands(s.true, s.false)
 
         # Apply parentheses
         if s.condition.precedence >= s.precedence:
@@ -395,6 +419,10 @@ class Formatter(FormatterInterface):
     @__call__.register
     def _(self, c: L.MathFunction) -> str:
         """Format a mathematical function."""
+        return self._format_math_function(c)
+
+    def _format_math_function(self, c: L.MathFunction) -> str:
+        """Format a call to a mathematical function."""
         # Get a table of functions for this type, if available
         arg_type = self.scalar_type
         if hasattr(c.args[0], "dtype"):
