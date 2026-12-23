@@ -247,17 +247,16 @@ def interpolation_arguments(interpolation: ufl.Interpolate) -> tuple[ufl.Argumen
 
 
 def interpolated_argument(interpolation: ufl.Interpolate) -> ufl.Argument | None:
-    """Get the argument that an analysed interpolation maps directly, if it maps one.
+    """Get the argument `v` if an analysed interpolation is `Interpolate(v, V)`.
 
-    The analysis rewrites the operand of each interpolation of an argument
-    itself into the argument's reference value, see `_classify_interpolation`,
-    so after it this is an exact comparison.
+    The analysis replaces the operand of each `Interpolate(v, V)` by the
+    reference value of `v`, see `_classify_interpolation`.
 
     Args:
         interpolation: A `ufl.Interpolate`, from an analysed form or expression.
 
     Returns:
-        The argument, or None if the operand is not its reference value.
+        The argument, or None if the interpolation is of anything else.
     """
     arguments = interpolation_arguments(interpolation)
     if len(arguments) != 1:
@@ -340,37 +339,51 @@ def _processed_argument(
 def _classify_interpolation(
     interpolation: ufl.Interpolate, processing: _Processing | None
 ) -> ufl.Argument | None:
-    """Get the argument that a processed interpolation maps directly, if it maps one.
+    """Get the argument `v` if an interpolation is `Interpolate(v, V)`.
 
-    After processing, the operand of an interpolation of an argument itself is
-    the argument mapped by its own pull back and the inverse of the target
-    element's, with the geometry lowered, so it is compared against an
-    interpolation of the argument processed the same way. Cancelling Jacobian
-    products in a form reduces it to the argument's reference value when the
-    two pull backs are the same, which is compared against directly.
+    The table of `Interpolate(v, V)` is known at compile time. Any other
+    interpolation linear in `v` has a table built for each cell, as its operand
+    varies between cells: through a coefficient in `Interpolate(f * v, V)`, or
+    through the Jacobian in `Interpolate(grad(v), V)` and
+    `Interpolate(v.dx(0), V)`.
+
+    Processing has rewritten the operand with pull backs and lowered geometry,
+    so it is no longer `v`. It is compared with `Interpolate(v, V)` processed
+    the same way.
 
     Args:
         interpolation: A `ufl.Interpolate` from a processed expression.
         processing: How the expression has been processed, or None if its
             interpolations have already been classified.
+
+    Returns:
+        The argument, or None if the interpolation is of anything else.
     """
-    argument = interpolated_argument(interpolation)
-    if argument is not None or processing is None:
-        return argument
     arguments = interpolation_arguments(interpolation)
     if len(arguments) != 1:
         return None
     (argument,) = arguments
     source = argument.ufl_function_space()
     target = interpolation_target_space(interpolation)
-    # The table of an argument itself maps between the reference elements,
-    # which needs them on the same cells and with the same value shape. Only
-    # then can the interpolation of the argument be built to compare against.
-    if source.ufl_domain() != target.ufl_domain() or source.value_shape != target.value_shape:
+    # A table known at compile time maps between the reference elements, so
+    # they need the same cells, value shape, pull back and block size.
+    source_element, target_element = source.ufl_element(), target.ufl_element()
+    if (
+        source.ufl_domain() != target.ufl_domain()
+        or source.value_shape != target.value_shape
+        or source_element.pullback != target_element.pullback
+        or source_element.block_size != target_element.block_size
+    ):
+        return None
+    operand = interpolated_expression(interpolation)
+    # Already classified, or reduced to it by cancelled Jacobian products
+    if operand == ufl.classes.ReferenceValue(argument):
+        return argument
+    if processing is None:
         return None
     built, processed = _processed_argument(source, argument.part(), target, processing)
-    operand = renumber_indices(interpolated_expression(interpolation))
-    return argument if operand == ufl.replace(processed, {built: argument}) else None
+    processed = ufl.replace(processed, {built: argument})
+    return argument if renumber_indices(operand) == processed else None
 
 
 def interpolation_has_runtime_table(interpolation: ufl.Interpolate) -> bool:
@@ -388,82 +401,45 @@ def interpolation_has_runtime_table(interpolation: ufl.Interpolate) -> bool:
     return interpolated_argument(interpolation) is None
 
 
-def check_interpolation(interpolation: ufl.Interpolate, argument: ufl.Argument | None) -> None:
-    """Check that an interpolation holding an argument can be turned into a table.
-
-    Args:
-        interpolation: A `ufl.Interpolate`.
-        argument: The argument it maps directly, or None if it interpolates an
-            expression merely linear in its arguments.
-    """
-    target = interpolation_target_space(interpolation).ufl_element()
-    if argument is not None:
-        # The argument's reference basis is pushed straight through the
-        # interpolation, so the table is known at compile time. That needs the
-        # Jacobian factors of the two pull backs to cancel and the block
-        # structures to line up.
-        source = argument.ufl_function_space().ufl_element()
-        if source.pullback != target.pullback:
-            raise NotImplementedError(
-                f"Interpolation of an argument from {source.pullback} to "
-                f"{target.pullback} is not supported."
-            )
-        if source.block_size != target.block_size:
-            raise NotImplementedError(
-                f"Interpolation of an argument from a block size {source.block_size} "
-                f"space into a block size {target.block_size} space is not supported."
-            )
-    else:
-        # The table has to be built for each cell from an expression kernel, see
-        # `ffcx.codegeneration.integral_generator.IntegralGenerator`.
-        _check_target_element(target)
-        if target.pullback != ufl.pullback.identity_pullback:
-            raise NotImplementedError(
-                f"Interpolating an expression into a {target.pullback} space is "
-                "only supported when the expression is the argument itself."
-            )
-        if target.block_size != target.reference_value_size:
-            raise NotImplementedError(
-                "Interpolating an expression into a non-blocked vector valued "
-                "space is only supported when the expression is the argument itself."
-            )
-
-
 def interpolation_points(element: basix.ufl._ElementBase) -> npt.NDArray[np.floating]:
     """Get the points that an expression is evaluated at to interpolate it into an element.
 
     The degrees of freedom of a quadrature element are the values at its own
-    points.
+    points. A mixed element interpolates each sub-element at its own points,
+    which follow one another: the sub-kernel of a table built for each cell
+    evaluates them all, while a proxy coefficient has a sub-kernel for each
+    sub-element, see `proxy_blocks`.
 
     Args:
-        element: The element interpolated into, which is not mixed: each
-            sub-element of a mixed element has a sub-kernel of its own, see
-            `proxy_blocks`.
+        element: The element interpolated into.
     """
-    assert not isinstance(element, basix.ufl._MixedElement)
+    if isinstance(element, basix.ufl._MixedElement):
+        return np.vstack([interpolation_points(e) for e in element.sub_elements])
     if element.has_custom_quadrature:
         return element.custom_quadrature()[0]
     return element.basix_element.points
 
 
-def _check_target_element(element: ufl.AbstractFiniteElement) -> None:
-    """Check that the table of an interpolation linear in an argument can be built per cell.
+def interpolation_block(element: basix.ufl._ElementBase, flat_component: int) -> tuple[int, int]:
+    """Get the first point and component of the sub-element holding a component.
 
-    The table contracts the target element table with the interpolation matrix
-    of a single basix element, see `ffcx.ir.elementtables`, which a mixed,
-    symmetric, quadrature or real space lacks.
+    That is, where the values of the sub-element start among the values of an
+    expression at the interpolation points of the element, see
+    `interpolation_points`. Both are zero unless the element is mixed.
 
     Args:
-        element: The element of the target space.
+        element: The element interpolated into.
+        flat_component: A component of its reference value.
     """
-    if (
-        not isinstance(element, (basix.ufl._BasixElement, basix.ufl._BlockedElement))
-        or element.is_symmetric
-        or element.has_custom_quadrature
-    ):
-        raise NotImplementedError(
-            f"Interpolating an expression into a {element} space is not supported."
-        )
+    point, component = 0, 0
+    while isinstance(element, basix.ufl._MixedElement):
+        for sub_element in element.sub_elements:
+            if flat_component < component + sub_element.reference_value_size:
+                element = sub_element
+                break
+            point += interpolation_points(sub_element).shape[0]
+            component += sub_element.reference_value_size
+    return point, component
 
 
 def check_interpolation_targets(o: ufl.Form | ufl.core.expr.Expr) -> None:
@@ -813,8 +789,9 @@ def _analyze_form(
 
             # If form contains a quadrature element, use the custom
             # quadrature scheme. That includes the target of an interpolation
-            # of an argument, whose table is tabulated at the points of the rule,
-            # but not those nested in it, which its sub-kernel evaluates.
+            # of an argument, whose table, known at compile time or built for
+            # each cell, is read at the points of the rule, but not those nested
+            # in it, which its sub-kernel evaluates.
             cutoff = [False] * len(ufl.core.expr.Expr._ufl_all_classes_)
             cutoff[ufl.Interpolate._ufl_typecode_] = True
             targets = [
@@ -996,7 +973,6 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         # is classified along with it, from the same processing.
         o = typing.cast(ufl.Interpolate, self.reuse_if_untouched(o))
         argument = _classify_interpolation(o, self._processing)
-        check_interpolation(o, argument)
         if argument is None:
             return o
         # Interpolating the argument itself is a fixed map between the
