@@ -63,7 +63,8 @@ else:
 # double_Complex / float_Complex names, preceded by struct typedefs that
 # tell CFFI the layout of those types.
 if sys.platform.startswith("win32"):
-    _ufcx_h_cx = open(file_dir + "/ufcx.h").read()
+    with open(file_dir + "/ufcx.h") as _f:
+        _ufcx_h_cx = _f.read()
     _ufcx_h_cx = _ufcx_h_cx.replace("#ifndef UFCX_NO_COMPLEX", "")
     _ufcx_h_cx = _ufcx_h_cx.replace("#endif // UFCX_NO_COMPLEX", "")
     _ufcx_h_cx = _ufcx_h_cx.replace("double _Complex", "double_Complex")
