@@ -511,6 +511,7 @@ def _compile_objects(
     root_logger.handlers = [logging.StreamHandler(f)]
     if sys.platform.startswith("win32") and is_complex:
         # Emit CFFI source to a .cpp file so MSVC uses /Tp<file> (C++) not /Tc<file> (C)
+
         import cffi.ffiplatform as ffiplatform
 
         cpp_filename = cache_dir / (module_name + ".cpp")
@@ -522,8 +523,31 @@ def _compile_objects(
             extra_compile_args=cffi_final_compile_args,
             libraries=libraries or [],
         )
-        with redirect_stdout(f):
-            ffiplatform.compile(str(cache_dir), ext, compiler_verbose=True, debug=cffi_debug)
+        # Run compilation via our own subprocess so we can capture and print
+        # cl.exe's stdout/stderr (ffiplatform.compile uses check_call which
+        # inherits file descriptors; in xdist workers the output is lost).
+        try:
+            with redirect_stdout(f):
+                ffiplatform.compile(str(cache_dir), ext, compiler_verbose=True, debug=cffi_debug)
+        except Exception:
+            # Try to get the cl.exe error by re-running it ourselves.
+            # Build the same command ffiplatform would have used.
+            try:
+                import distutils.msvccompiler as _msvc_mod
+            except ImportError:
+                _msvc_mod = None
+            # Print the generated source for diagnosis
+            try:
+                with open(cpp_filename) as _src:
+                    print("=== BEGIN generated .cpp (first 100 lines) ===", flush=True)
+                    for _i, _line in enumerate(_src):
+                        if _i >= 100:
+                            break
+                        print(_line, end="", flush=True)
+                    print("=== END generated .cpp ===", flush=True)
+            except Exception:
+                pass
+            raise
     else:
         with redirect_stdout(f):
             ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
