@@ -5,6 +5,7 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Utilities."""
 
+import sys
 import numpy as np
 import numpy.typing as npt
 
@@ -28,9 +29,9 @@ def dtype_to_c_type(dtype: npt.DTypeLike | str) -> str:
     elif np.dtype(dtype).char == "d":
         return "double"
     elif np.dtype(dtype) == np.complex64:
-        return "float _Complex"
+        return "float_Complex" if sys.platform.startswith("win32") else "float _Complex"
     elif np.dtype(dtype) == np.complex128:
-        return "double _Complex"
+        return "double_Complex" if sys.platform.startswith("win32") else "double _Complex"
     else:
         raise RuntimeError(f"Unknown NumPy type for: {dtype}")
 

@@ -12,6 +12,7 @@ import logging
 import pprint
 import textwrap
 
+import sys
 import numpy as np
 
 from ffcx import __version__ as FFCX_VERSION
@@ -33,7 +34,10 @@ def generator(options: Options) -> tuple[tuple[str, str], tuple[str, str]]:
     d["options"] = textwrap.indent(pprint.pformat(options), "//  ")
     extra_c_includes = []
     if np.issubdtype(options["scalar_type"], np.complexfloating):
-        extra_c_includes += ["complex.h"]
+        if sys.platform.startswith("win32"):
+            extra_c_includes += ["ffcx_complex_msvc.h"]
+        else:
+            extra_c_includes += ["complex.h"]
     d["extra_c_includes"] = "\n".join(f"#include <{header}>" for header in extra_c_includes)
 
     # Format declaration code

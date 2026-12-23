@@ -42,18 +42,9 @@ with open(file_dir + "/ufcx.h") as f:
     ufcx_h = "".join(f.readlines())
 
 # Emulate C preprocessor on UFCX_NO_COMPLEX
-if sys.platform.startswith("win32"):
-    # Remove macro statements and content
-    ufcx_h = re.sub(
-        r"\#ifndef UFCX_NO_COMPLEX.*?\#endif // UFCX_NO_COMPLEX",
-        "",
-        ufcx_h,
-        flags=re.DOTALL,
-    )
-else:
-    # Remove only macros keeping content
-    ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
-    ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
+# Remove only the guard macros, keeping complex content on all platforms
+ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
+ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
 
 header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
 header = header.replace("{", "{{").replace("}", "}}")
@@ -402,18 +393,12 @@ def _compile_objects(
     )
     code_body = code[1]
 
-    # Raise error immediately prior to compilation if no support for C99
-    # _Complex. Doing this here allows FFCx to be used for complex codegen on
-    # Windows.
+    # Compile in C17 mode; use C++ mode on win32 for complex number support
     if sys.platform.startswith("win32"):
-        if np.issubdtype(options["scalar_type"], np.complexfloating):
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-        elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-
-    # Compile in C17 mode
-    if sys.platform.startswith("win32"):
-        cffi_base_compile_args = ["-std:c17"]
+        is_complex = np.issubdtype(options["scalar_type"], np.complexfloating) or (
+            isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]
+        )
+        cffi_base_compile_args = ["/TP"] if is_complex else ["-std:c17"]
     else:
         cffi_base_compile_args = ["-std=c17"]
 
