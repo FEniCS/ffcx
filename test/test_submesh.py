@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 
 import basix.ufl
@@ -60,14 +59,7 @@ def compute_tensor(forms: list[ufl.form.Form], dtype: str, compile_args: list[st
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_multiple_mesh_codim0(dtype, compile_args):
@@ -154,14 +146,7 @@ def _call_scalar_kernel(
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_multiple_mesh_codim1_facet_gradient(dtype, compile_args):
@@ -207,14 +192,7 @@ def test_multiple_mesh_codim1_facet_gradient(dtype, compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_multiple_mesh_codim1_facet_rt(dtype, compile_args):
@@ -263,14 +241,7 @@ def test_multiple_mesh_codim1_facet_rt(dtype, compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_multiple_mesh_codim2_ridge_gradient(dtype, compile_args):
@@ -536,14 +507,7 @@ _POINT_SUBMESH_COORDS = [0.3, 0.2, 0.0, 2.0, 0.7, 0.0, 0.6, 3.0, 0.0]
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 def test_multiple_mesh_codim2_point_spatial_coordinate(dtype, compile_args, measure):
@@ -729,14 +693,7 @@ def test_multiple_mesh_codim1_interior_facet_restriction_offset(compile_args):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        "complex128",
     ],
 )
 @pytest.mark.parametrize("point_number", [0, 1])

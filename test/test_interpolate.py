@@ -5,7 +5,6 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 import itertools
 import re
-import sys
 
 import basix.ufl
 import numpy as np
@@ -1588,13 +1587,7 @@ def test_interpolation_on_cell_entities(compile_args, measure):
     "dtype",
     [
         "float64",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.skipif(
-                sys.platform.startswith("win32"),
-                reason="win32 platform does not support C99 _Complex numbers",
-            ),
-        ),
+        "complex128",
     ],
 )
 @pytest.mark.parametrize(

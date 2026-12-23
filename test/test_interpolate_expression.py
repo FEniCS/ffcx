@@ -3,7 +3,6 @@
 # This file is part of FFCx. (https://www.fenicsproject.org)
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
-import sys
 
 import basix
 import basix.ufl
@@ -115,13 +114,7 @@ def coefficient_values(element, seed=0):
     [
         "float64",
         "float32",
-        pytest.param(
-            "complex128",
-            marks=pytest.mark.skipif(
-                sys.platform.startswith("win32"),
-                reason="win32 platform does not support C99 _Complex numbers",
-            ),
-        ),
+        "complex128",
     ],
 )
 @pytest.mark.parametrize("target", [("Lagrange", 1, {}), ("Lagrange", 2, {})])

@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from ffcx.codegeneration.jit import ComplexKernelsUnsupportedError
+
 
 @pytest.fixture(autouse=True, scope="session")
 def add_cwd_to_syspath():
@@ -32,3 +34,28 @@ def compile_args():
         return ["-Od"]
     else:
         return ["-O1", "-Wall", "-Werror"]
+
+
+def _skip_without_complex_kernels():
+    """Run a test phase, skipping the test if it needs a complex kernel on Windows."""
+    try:
+        return (yield)
+    except ComplexKernelsUnsupportedError as error:
+        pytest.skip(str(error))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    """Skip a test whose fixtures compile a complex kernel on Windows."""
+    return (yield from _skip_without_complex_kernels())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """Skip a test that compiles a complex kernel on Windows.
+
+    Complex scalar types need no marker: a test is skipped exactly when FFCx
+    refuses to compile one of its kernels, so a test that only generates code
+    for a complex type still runs.
+    """
+    return (yield from _skip_without_complex_kernels())

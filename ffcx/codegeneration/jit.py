@@ -36,6 +36,11 @@ from ffcx.options import Options, _OptionValue
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
 
+
+class ComplexKernelsUnsupportedError(NotImplementedError):
+    """Complex kernels cannot be compiled: the platform lacks C99 ``_Complex``."""
+
+
 # Get declarations directly from ufcx.h
 file_dir = os.path.dirname(os.path.abspath(__file__))
 with open(file_dir + "/ufcx.h") as f:
@@ -407,9 +412,13 @@ def _compile_objects(
     # Windows.
     if sys.platform.startswith("win32"):
         if np.issubdtype(options["scalar_type"], np.complexfloating):
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
+            raise ComplexKernelsUnsupportedError(
+                "win32 platform does not support C99 _Complex numbers"
+            )
         elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
+            raise ComplexKernelsUnsupportedError(
+                "win32 platform does not support C99 _Complex numbers"
+            )
 
     # Compile in C17 mode
     if sys.platform.startswith("win32"):
