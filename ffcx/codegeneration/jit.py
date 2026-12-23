@@ -57,6 +57,15 @@ if sys.platform.startswith("win32"):
 else:
     ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
     ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
+    # Strip the MSVC branch (#else ... #endif), keeping only the C99
+    # (float _Complex) typedef so CFFI's regex only finds one declaration.
+    ufcx_h = re.sub(
+        r"#else  // UFCX_MSVC_COMPLEX_SUPPORT.*?#endif // UFCX_MSVC_COMPLEX_SUPPORT\n",
+        "",
+        ufcx_h,
+        flags=re.DOTALL,
+    )
+    ufcx_h = ufcx_h.replace("#if !defined(UFCX_MSVC_COMPLEX_SUPPORT)\n", "")
 
 # Build win32-safe complex declarations for use in CFFI cdef when compiling
 # a complex kernel: same content as the full ufcx.h but with MSVC-compatible
