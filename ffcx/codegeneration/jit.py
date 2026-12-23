@@ -41,19 +41,85 @@ file_dir = os.path.dirname(os.path.abspath(__file__))
 with open(file_dir + "/ufcx.h") as f:
     ufcx_h = "".join(f.readlines())
 
-# Emulate C preprocessor on UFCX_NO_COMPLEX
+# Emulate C preprocessor on UFCX_NO_COMPLEX.
+# On win32, strip complex declarations so that CFFI's generated C wrapper
+# does not contain "double _Complex" which MSVC cannot compile in C17 mode.
+# Complex win32 kernels add their own declarations (using double_Complex)
+# inside _compile_objects.
 if sys.platform.startswith("win32"):
-    # Remove macro statements and content
-    ufcx_h = re.sub(
+    ufcx_h_no_complex = re.sub(
         r"\#ifndef UFCX_NO_COMPLEX.*?\#endif // UFCX_NO_COMPLEX",
         "",
         ufcx_h,
         flags=re.DOTALL,
     )
+    ufcx_h = ufcx_h_no_complex
 else:
-    # Remove only macros keeping content
     ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
     ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
+    # Strip the MSVC branch (#else ... #endif), keeping only the C99
+    # (float _Complex) typedef so CFFI's regex only finds one declaration.
+    ufcx_h = re.sub(
+        r"#else  // UFCX_MSVC_COMPLEX_SUPPORT.*?#endif // UFCX_MSVC_COMPLEX_SUPPORT\n",
+        "",
+        ufcx_h,
+        flags=re.DOTALL,
+    )
+    ufcx_h = ufcx_h.replace("#if !defined(UFCX_MSVC_COMPLEX_SUPPORT)\n", "")
+
+# Build win32-safe complex declarations for use in CFFI cdef when compiling
+# a complex kernel: same content as the full ufcx.h but with MSVC-compatible
+# double_Complex / float_Complex names, preceded by struct typedefs that
+# tell CFFI the layout of those types.
+if sys.platform.startswith("win32"):
+    with open(file_dir + "/ufcx.h") as _f:
+        _ufcx_h_cx = _f.read()
+    _ufcx_h_cx = _ufcx_h_cx.replace("#ifndef UFCX_NO_COMPLEX", "")
+    _ufcx_h_cx = _ufcx_h_cx.replace("#endif // UFCX_NO_COMPLEX", "")
+    # Strip the C99 branch (#if !defined(UFCX_MSVC_COMPLEX_SUPPORT) ... #else)
+    # from the cdef copy of ufcx.h, keeping the MSVC float_Complex branch.
+    import re as _re
+
+    _ufcx_h_cx = _re.sub(
+        r"#if !defined\(UFCX_MSVC_COMPLEX_SUPPORT\).*?#else  // UFCX_MSVC_COMPLEX_SUPPORT\n",
+        "",
+        _ufcx_h_cx,
+        flags=_re.DOTALL,
+    )
+    _ufcx_h_cx = _ufcx_h_cx.replace("#endif // UFCX_MSVC_COMPLEX_SUPPORT\n", "")
+    _ufcx_h_cx = _ufcx_h_cx.replace("double _Complex", "double_Complex")
+    _ufcx_h_cx = _ufcx_h_cx.replace("float _Complex", "float_Complex")
+    # Layout-compatible struct definitions so CFFI understands the types
+    _cx_type_decls = (
+        "typedef struct { float real; float imag; } float_Complex;\n"
+        "typedef struct { double real; double imag; } double_Complex;\n"
+    )
+    UFC_INTEGRAL_DECL_WIN32_COMPLEX = (
+        _cx_type_decls
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_float32\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_float64\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_complex64\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_complex128\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(r"typedef struct ufcx_integral.*?ufcx_integral;", _ufcx_h_cx, re.DOTALL)
+        )
+    )
 
 header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
 header = header.replace("{", "{{").replace("}", "}}")
@@ -258,10 +324,16 @@ def compile_forms(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
+        _is_complex = np.issubdtype(p["scalar_type"], np.complexfloating) or (
+            isinstance(p["scalar_type"], str) and "complex" in p["scalar_type"]
+        )
+        _integral_decl = (
+            UFC_INTEGRAL_DECL_WIN32_COMPLEX
+            if sys.platform.startswith("win32") and _is_complex
+            else UFC_INTEGRAL_DECL
+        )
         decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + UFC_INTEGRAL_DECL
-            + UFC_FORM_DECL
+            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name) + _integral_decl + UFC_FORM_DECL
         )
 
         form_template = "extern ufcx_form {name};\n"
@@ -341,9 +413,17 @@ def compile_expressions(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
+        _is_complex = np.issubdtype(p["scalar_type"], np.complexfloating) or (
+            isinstance(p["scalar_type"], str) and "complex" in p["scalar_type"]
+        )
+        _integral_decl = (
+            UFC_INTEGRAL_DECL_WIN32_COMPLEX
+            if sys.platform.startswith("win32") and _is_complex
+            else UFC_INTEGRAL_DECL
+        )
         decl = (
             UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + UFC_INTEGRAL_DECL
+            + _integral_decl
             + UFC_FORM_DECL
             + UFC_EXPRESSION_DECL
         )
@@ -402,19 +482,21 @@ def _compile_objects(
     )
     code_body = code[1]
 
-    # Raise error immediately prior to compilation if no support for C99
-    # _Complex. Doing this here allows FFCx to be used for complex codegen on
-    # Windows.
+    # Compile in C17 mode.  On win32 with complex types, the kernel must be
+    # compiled as C++ because MSVC does not support _Complex in C mode and
+    # std::complex<double> operator overloading requires C++.  CFFI always
+    # generates a .c source file and passes /Tc<file> (compile-as-C) which
+    # overrides the /TP global flag.  To force C++, we emit the CFFI source
+    # to a .cpp file so distutils uses /Tp<file> (compile-as-C++) instead.
     if sys.platform.startswith("win32"):
-        if np.issubdtype(options["scalar_type"], np.complexfloating):
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-        elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-
-    # Compile in C17 mode
-    if sys.platform.startswith("win32"):
-        cffi_base_compile_args = ["-std:c17"]
+        is_complex = np.issubdtype(options["scalar_type"], np.complexfloating) or (
+            isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]
+        )
+        # Complex kernels are compiled as C++ (.cpp); use C++20 mode.
+        # Non-complex kernels stay in C17 mode.
+        cffi_base_compile_args = ["/std:c++20"] if is_complex else ["-std:c17"]
     else:
+        is_complex = False
         cffi_base_compile_args = ["-std=c17"]
 
     cffi_final_compile_args = cffi_base_compile_args + cffi_extra_compile_args
@@ -447,11 +529,41 @@ def _compile_objects(
     # since CFFI logs into root logger
     old_handlers = root_logger.handlers.copy()
     root_logger.handlers = [logging.StreamHandler(f)]
-    with redirect_stdout(f):
-        ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
+    if sys.platform.startswith("win32") and is_complex:
+        # Emit CFFI source to a .cpp file so MSVC uses /Tp<file> (C++) not /Tc<file> (C)
+
+        import shutil
+        import tempfile
+
+        import cffi.ffiplatform as ffiplatform
+
+        # Use a short OS temp dir for the .cpp and .obj so the total path
+        # length stays below Windows MAX_PATH (260 chars). The resulting
+        # DLL is then moved into cache_dir for caching.
+        with tempfile.TemporaryDirectory() as _short_build:
+            cpp_filename = Path(_short_build) / (module_name + ".cpp")
+            ffibuilder.emit_c_code(str(cpp_filename))
+            ext = ffiplatform.get_extension(
+                str(cpp_filename),
+                module_name,
+                include_dirs=[get_include_path()],
+                extra_compile_args=cffi_final_compile_args,
+                libraries=libraries or [],
+            )
+            with redirect_stdout(f):
+                sofilename = ffiplatform.compile(
+                    _short_build, ext, compiler_verbose=True, debug=cffi_debug
+                )
+            # Move the DLL into cache_dir
+            cache_dir.mkdir(exist_ok=True, parents=True)
+            dest = cache_dir / Path(sofilename).name
+            shutil.move(sofilename, str(dest))
+    else:
+        with redirect_stdout(f):
+            ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
     s = f.getvalue()
-    if cffi_verbose:
-        print(s)
+    if cffi_verbose or sys.platform.startswith("win32"):
+        print(s, flush=True)
 
     logger.info(f"JIT C compiler finished in {time.time() - t0:.4f}")
 

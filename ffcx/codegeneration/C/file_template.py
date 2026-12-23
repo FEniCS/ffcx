@@ -49,8 +49,8 @@ implementation_pre = """
 #include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ufcx.h>
 {extra_c_includes}
+#include <ufcx.h>
 
 // MSVC's CRT spells the integer-order Bessel functions with a leading
 // underscore and deprecates the POSIX names, so calling jn/yn directly

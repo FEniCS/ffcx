@@ -116,10 +116,21 @@ jobs:
         with:
           arch: x64
 
+      - name: Run failing complex Windows tests (single-process for visible output)
+        if: runner.os == 'Windows'
+        run: >
+          python -m pytest -vs
+          "test/test_add_mode.py::test_additive_facet_integral[complex64]"
+          "test/test_tensor_product.py::test_sum_factorisation_short_rules_low_precision[1-2-linear_gradient-complex64-CellType.quadrilateral]"
+          -n 0
+          -W error
+        continue-on-error: true
+
       - name: Run unit tests
         run: >
           python -m pytest -vs test/
           -n auto
+          -x
           -W error
           --cov=ffcx/
           --junitxml=junit/test-results-${{ matrix.os }}-${{ matrix.python-version }}.xml
