@@ -101,8 +101,34 @@ implementation_pre = """
 #endif
 #endif
 
+// Allow this file to be compiled as C++, e.g. so that the kernels can be
+// inlined into C++ code. `restrict` is not a C++ keyword; map it to the
+// compiler extension, unless the includer already has. This follows the
+// system includes, as MSVC's <stdlib.h> uses `__declspec(restrict)`.
+#ifdef __cplusplus
+#ifndef restrict
+#define FFCX_UNDEF_RESTRICT
+#if defined(__clang__) || defined(_MSC_VER)
+#define restrict __restrict
+#elif defined(__GNUG__)
+#define restrict __restrict__
+#else
+#define restrict
+#endif
+#endif
+extern "C" {{
+#endif
+
 """
 
 
 libraries: list[str] = [] if sys.platform.startswith("win32") else ["m"]
-implementation_post = ""
+implementation_post = """
+#ifdef __cplusplus
+}}
+#ifdef FFCX_UNDEF_RESTRICT
+#undef restrict
+#undef FFCX_UNDEF_RESTRICT
+#endif
+#endif
+"""
