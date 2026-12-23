@@ -462,13 +462,19 @@ def _compile_objects(
     )
     code_body = code[1]
 
-    # Compile in C17 mode; use C++ mode on win32 for complex number support
+    # Compile in C17 mode.  On win32 with complex types, the kernel must be
+    # compiled as C++ because MSVC does not support _Complex in C mode and
+    # std::complex<double> operator overloading requires C++.  CFFI always
+    # generates a .c source file and passes /Tc<file> (compile-as-C) which
+    # overrides the /TP global flag.  To force C++, we emit the CFFI source
+    # to a .cpp file so distutils uses /Tp<file> (compile-as-C++) instead.
     if sys.platform.startswith("win32"):
         is_complex = np.issubdtype(options["scalar_type"], np.complexfloating) or (
             isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]
         )
-        cffi_base_compile_args = ["/TP"] if is_complex else ["-std:c17"]
+        cffi_base_compile_args = ["-std:c17"]
     else:
+        is_complex = False
         cffi_base_compile_args = ["-std=c17"]
 
     cffi_final_compile_args = cffi_base_compile_args + cffi_extra_compile_args
@@ -501,8 +507,24 @@ def _compile_objects(
     # since CFFI logs into root logger
     old_handlers = root_logger.handlers.copy()
     root_logger.handlers = [logging.StreamHandler(f)]
-    with redirect_stdout(f):
-        ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
+    if sys.platform.startswith("win32") and is_complex:
+        # Emit CFFI source to a .cpp file so MSVC uses /Tp<file> (C++) not /Tc<file> (C)
+        import cffi.ffiplatform as ffiplatform
+
+        cpp_filename = cache_dir / (module_name + ".cpp")
+        ffibuilder.emit_c_code(str(cpp_filename))
+        ext = ffiplatform.get_extension(
+            str(cpp_filename),
+            module_name,
+            include_dirs=[get_include_path()],
+            extra_compile_args=cffi_final_compile_args,
+            libraries=libraries or [],
+        )
+        with redirect_stdout(f):
+            ffiplatform._build(str(cache_dir), ext, compiler_verbose=True, debug=cffi_debug)
+    else:
+        with redirect_stdout(f):
+            ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
     s = f.getvalue()
     if cffi_verbose or sys.platform.startswith("win32"):
         print(s, flush=True)
