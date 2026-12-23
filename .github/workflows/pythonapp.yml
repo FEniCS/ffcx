@@ -120,6 +120,7 @@ jobs:
         run: >
           python -m pytest -vs test/
           -n auto
+          -x
           -W error
           --cov=ffcx/
           --junitxml=junit/test-results-${{ matrix.os }}-${{ matrix.python-version }}.xml

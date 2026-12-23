@@ -497,8 +497,8 @@ def _compile_objects(
     with redirect_stdout(f):
         ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
     s = f.getvalue()
-    if cffi_verbose:
-        print(s)
+    if cffi_verbose or sys.platform.startswith("win32"):
+        print(s, flush=True)
 
     logger.info(f"JIT C compiler finished in {time.time() - t0:.4f}")
 
