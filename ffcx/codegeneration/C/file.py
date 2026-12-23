@@ -35,7 +35,7 @@ def generator(options: Options) -> tuple[tuple[str, str], tuple[str, str]]:
     extra_c_includes = []
     if np.issubdtype(options["scalar_type"], np.complexfloating):
         if sys.platform.startswith("win32"):
-            extra_c_includes += ["ffcx_complex_msvc.h"]
+            extra_c_includes += ["complex_msvc.h"]
         else:
             extra_c_includes += ["complex.h"]
     d["extra_c_includes"] = "\n".join(f"#include <{header}>" for header in extra_c_includes)
