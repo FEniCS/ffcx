@@ -457,31 +457,44 @@ def _contraction_nest(
     return position, indices, ranges, updates
 
 
-def _evaluate_index(node: object, values: dict[str, int]) -> int:
-    """Evaluate an integer index expression for given loop index values."""
-    if isinstance(node, (list, tuple)):
-        if len(node) != 1:
-            raise ValueError("Expecting a flattened index.")
-        return _evaluate_index(node[0], values)
-    if isinstance(node, L.LiteralInt):
-        return node.value
-    if isinstance(node, L.Symbol):
-        return values[node.name]
-    if isinstance(node, L.MultiIndex):
-        return _evaluate_index(node.global_index, values)
-    if isinstance(node, L.Sum):
-        return sum(_evaluate_index(a, values) for a in node.args)
-    if isinstance(node, L.Product):
-        return math.prod(_evaluate_index(a, values) for a in node.args)
-    if isinstance(node, L.Add):
-        return _evaluate_index(node.lhs, values) + _evaluate_index(node.rhs, values)
-    if isinstance(node, L.Sub):
-        return _evaluate_index(node.lhs, values) - _evaluate_index(node.rhs, values)
-    if isinstance(node, L.Mul):
-        return _evaluate_index(node.lhs, values) * _evaluate_index(node.rhs, values)
-    if isinstance(node, L.Neg):
-        return -_evaluate_index(node.arg, values)
-    raise ValueError(f"Cannot evaluate index {node!r}.")
+def _evaluate_index(
+    node: object, values: dict[str, typing.Any], tables: dict[str, np.ndarray] | None = None
+) -> typing.Any:
+    """Evaluate an integer index expression for given loop index values.
+
+    Loop index values are integers, or integer arrays to evaluate the
+    expression at many points at once. ``tables`` maps names of constant
+    integer arrays that the expression may index to their values.
+    """
+
+    def evaluate(node: object) -> typing.Any:
+        if isinstance(node, (list, tuple)):
+            if len(node) != 1:
+                raise ValueError("Expecting a flattened index.")
+            return evaluate(node[0])
+        if isinstance(node, L.LiteralInt):
+            return node.value
+        if isinstance(node, L.Symbol):
+            return values[node.name]
+        if isinstance(node, L.MultiIndex):
+            return evaluate(node.global_index)
+        if isinstance(node, L.Sum):
+            return sum(evaluate(a) for a in node.args)
+        if isinstance(node, L.Product):
+            return math.prod(evaluate(a) for a in node.args)
+        if isinstance(node, L.Add):
+            return evaluate(node.lhs) + evaluate(node.rhs)
+        if isinstance(node, L.Sub):
+            return evaluate(node.lhs) - evaluate(node.rhs)
+        if isinstance(node, L.Mul):
+            return evaluate(node.lhs) * evaluate(node.rhs)
+        if isinstance(node, L.Neg):
+            return -evaluate(node.arg)
+        if isinstance(node, L.ArrayAccess) and tables and node.array.name in tables:
+            return tables[node.array.name].ravel()[evaluate(node.indices)]
+        raise ValueError(f"Cannot evaluate index {node!r}.")
+
+    return evaluate(node)
 
 
 def _signed_column(values: Iterable[float]) -> tuple[int, tuple[float, ...]]:
@@ -600,6 +613,139 @@ def _arithmetic_work(node: object) -> int:
             _arithmetic_work(node.true), _arithmetic_work(node.false)
         )
     return 0
+
+
+# Most separate runs of element tensor entries zeroed by a kernel
+_MAX_ZERO_RUNS = 4
+
+
+def _integer_tables(node: object) -> dict[str, np.ndarray]:
+    """Return the values of the constant integer arrays declared in a code tree."""
+    if isinstance(node, L.ArrayDecl):
+        values = node.values
+        if node.const and isinstance(values, np.ndarray) and values.dtype.kind in "iu":
+            return {node.symbol.name: values}
+        return {}
+    return {k: v for child in children(node) for k, v in _integer_tables(child).items()}
+
+
+def _tensor_entries(
+    node: L.LNode, A: L.Symbol, tables: dict[str, np.ndarray]
+) -> list[tuple[L.Statement, np.ndarray]] | None:
+    """Return the entries of ``A`` each update in a statement writes.
+
+    Returns, for each ``A[...] += expr`` or ``A[...] = expr`` statement in
+    ``node``, the flat entries it writes over all iterations of the
+    enclosing loops. Returns ``None`` if ``node`` refers to ``A`` other than
+    through such statements, inside loops with constant bounds, with indices
+    that depend only on the loop indices and the constant integer arrays
+    ``tables``.
+    """
+    ranges: dict[str, np.ndarray] = {}
+    found: list[tuple[L.Statement, np.ndarray]] = []
+
+    def visit(node: L.LNode) -> bool:
+        if isinstance(node, L.StatementList):
+            return all(visit(s) for s in node.statements)
+        if isinstance(node, L.ForRange):
+            if not (
+                isinstance(node.index, L.Symbol)
+                and isinstance(node.begin, L.LiteralInt)
+                and isinstance(node.end, L.LiteralInt)
+            ):
+                return False
+            name = node.index.name
+            ranges[name] = np.arange(node.begin.value, node.end.value)
+            ok = all(visit(s) for s in node.body.statements)
+            del ranges[name]
+            return ok
+        if not _references(node, A):
+            return True
+        if not (type(node) is L.Statement and isinstance(node.expr, (L.Assign, L.AssignAdd))):
+            return False
+        lhs, rhs = node.expr.lhs, node.expr.rhs
+        if not (isinstance(lhs, L.ArrayAccess) and lhs.array == A) or _references(rhs, A):
+            return False
+        names = list(ranges)
+        grids = np.meshgrid(*(ranges[n] for n in names), indexing="ij", sparse=True)
+        try:
+            entries = _evaluate_index(lhs.indices, dict(zip(names, grids)), tables)
+        except (IndexError, KeyError, TypeError, ValueError):
+            return False
+        shape = tuple(len(ranges[n]) for n in names)
+        found.append((node, np.broadcast_to(entries, shape).ravel()))
+        return True
+
+    return found if visit(node) else None
+
+
+def set_element_tensor(parts: list[L.LNode], A: L.Symbol, size: int) -> list[L.LNode]:
+    """Make a kernel body set ``A`` rather than add into it.
+
+    Kernels are called with ``A`` uninitialised. The first update of an
+    entry becomes an assignment where every entry a statement updates is
+    first written by it, once. Other entries that are added into, and those
+    never written, are zeroed at the start of the kernel. Code this cannot
+    analyse is preceded by zeroing all entries not yet written.
+    """
+    written = np.zeros(size, dtype=bool)
+    zero = np.zeros(size, dtype=bool)
+    tables = _integer_tables(parts)
+
+    def to_assign(node: L.LNode, updates: set[int]) -> L.LNode:
+        if id(node) in updates:
+            assert isinstance(node, L.Statement) and isinstance(node.expr, L.AssignOp)
+            return L.Statement(L.Assign(node.expr.lhs, node.expr.rhs))
+        if isinstance(node, (L.StatementList, L.Section)):
+            node = copy.copy(node)
+            node.statements = [to_assign(s, updates) for s in node.statements]
+        elif isinstance(node, L.ForRange):
+            node = copy.copy(node)
+            node.body = copy.copy(node.body)
+            node.body.statements = [to_assign(s, updates) for s in node.body.statements]
+        return node
+
+    def visit(node: L.LNode) -> L.LNode:
+        if isinstance(node, (L.Section, L.StatementList)):
+            node = copy.copy(node)
+            node.statements = [visit(s) for s in node.statements]
+            return node
+        if not _references(node, A):
+            return node
+        updates = _tensor_entries(node, A, tables)
+        entries = np.concatenate([e for _, e in updates or []] or [np.zeros(0, int)])
+        if updates is None or (entries.size and (entries.min() < 0 or entries.max() >= size)):
+            zero[~written] = True
+            written[:] = True
+            return node
+        counts = np.bincount(entries, minlength=size)
+        if not written[entries].any() and counts.max(initial=0) <= 1:
+            written[entries] = True
+            return to_assign(node, {id(s) for s, e in updates if e.size})
+        assigned = np.concatenate(
+            [e for s, e in updates if isinstance(s.expr, L.Assign)] or [np.zeros(0, int)]
+        )
+        added = np.setdiff1d(entries, assigned)
+        zero[added[~written[added]]] = True
+        written[entries] = True
+        return node
+
+    first = next((n for n, p in enumerate(parts) if _references(p, A)), len(parts))
+    body = [visit(p) for p in parts]
+    zero |= ~written
+    # One loop per run of entries to zero, or one over their span if there
+    # are many runs: entries set later are then overwritten.
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], zero.astype(np.int8), [0]))))
+    if len(edges) > 2 * _MAX_ZERO_RUNS:
+        edges = edges[[0, -1]]
+    i = L.Symbol("i_zero", L.DataType.INT)
+    init: list[L.LNode] = [
+        L.ForRange(i, int(begin), int(end), [L.Assign(A[i], 0.0)])
+        if end - begin > 1
+        else L.Statement(L.Assign(A[int(begin)], 0.0))
+        for begin, end in zip(edges[::2], edges[1::2])
+    ]
+    return body[:first] + init + body[first:]
 
 
 class IntegralGenerator:
@@ -757,7 +903,7 @@ class IntegralGenerator:
                 all_quadparts += self.generate_quadrature_loop(rule, cell)
 
         parts: list[L.LNode] = [
-            L.Comment("Accumulate this integral into A; existing tensor entries are incremented.")
+            L.Comment("Set A to this integral; its entries on entry are not read.")
         ]
 
         # Generate the tables of quadrature points and weights
@@ -795,6 +941,11 @@ class IntegralGenerator:
             self.backend.symbols.element_tensor.name,
         )
         parts = self._annotate_weighted_tables(domain, parts)
+        parts = set_element_tensor(
+            parts,
+            self.backend.symbols.element_tensor,
+            math.prod(self.ir.expression.tensor_shape),
+        )
 
         return L.StatementList(parts)
 
