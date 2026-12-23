@@ -39,13 +39,16 @@ from ufl.sorting import sorted_expr_sum
 
 from ffcx import naming
 from ffcx.analysis import (
+    ProxyBlock,
     ProxyCoefficient,
     UFLData,
     integral_sub_kernel_targets,
+    interpolation_points,
     required_coefficients,
     required_constants,
     sub_kernel_coefficients,
     sub_kernel_constants,
+    sub_kernel_element,
     sub_kernel_targets,
 )
 from ffcx.definitions import entity_types, supported_integral_types
@@ -124,9 +127,9 @@ class SubKernelIR(typing.NamedTuple):
     argument the expression is linear in.
     """
 
-    #: What the sub-kernel builds: the degrees of freedom of a proxy
-    #: coefficient, or the table of an interpolation built for each cell
-    target: ProxyCoefficient | ufl.Interpolate
+    #: What the sub-kernel builds: the degrees of freedom of a block of a
+    #: proxy coefficient, or the table of an interpolation built for each cell
+    target: ProxyBlock | ufl.Interpolate
     #: Name of the sub-kernel, which each backend names its function from
     name: str
     #: The coefficients the kernel reads, in the order it reads them
@@ -407,7 +410,7 @@ def _compute_integral_ir(
     form_index: int,
     unique_elements: typing.Iterable[basix.ufl._ElementBase],
     integral_names: dict[tuple[int, int], str],
-    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+    kernel_names: dict[ProxyBlock | ufl.Interpolate, str],
     object_names: dict[int, str],
     prefix: str,
     options: Options,
@@ -603,7 +606,8 @@ def _compute_integral_ir(
         proxy_coefficient_numbering: dict[ProxyCoefficient, int] = {}
         proxy_coefficient_offsets: dict[ProxyCoefficient, int] = {}
         _offset = 0
-        for i, proxy in enumerate(t for t in targets if isinstance(t, ProxyCoefficient)):
+        proxies = dict.fromkeys(t.proxy for t in targets if isinstance(t, ProxyBlock))
+        for i, proxy in enumerate(proxies):
             proxy_coefficient_numbering[proxy] = i
             proxy_coefficient_offsets[proxy] = _offset
             _offset += width * element_dimensions[proxy.ufl_element()]
@@ -659,23 +663,22 @@ def _compute_integral_ir(
 
 
 def _compute_sub_kernel_irs(
-    targets: typing.Iterable[ProxyCoefficient | ufl.Interpolate],
-    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+    targets: typing.Iterable[ProxyBlock | ufl.Interpolate],
+    kernel_names: dict[ProxyBlock | ufl.Interpolate, str],
 ) -> list[SubKernelIR]:
     """Compute intermediate representation of the sub-kernels a kernel calls.
 
     Args:
-        targets: The proxy coefficients and the interpolations whose table is
-            built for each cell.
+        targets: The blocks of the proxy coefficients and the interpolations
+            whose table is built for each cell.
         kernel_names: Map from a target to the name of its sub-kernel.
     """
     sub_kernels: list[SubKernelIR] = []
     for target in targets:
-        element = target.ufl_element()
-        assert isinstance(element, basix.ufl._ElementBase)
+        element = sub_kernel_element(target)
         # The values of the expression at the points of the target element
         shape: tuple[int, ...] = (
-            element.basix_element.points.shape[0],
+            interpolation_points(element).shape[0],
             element.reference_value_size,
         )
         if isinstance(target, ufl.Interpolate):
@@ -783,7 +786,7 @@ def _compute_expression_ir(
     options: Options,
     visualise: str | None,
     object_names: dict[int, str],
-    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+    kernel_names: dict[ProxyBlock | ufl.Interpolate, str],
 ) -> ExpressionIR:
     """Compute intermediate representation of an Expression.
 
@@ -847,7 +850,7 @@ def _compute_expression_ir(
     original_coefficients = required_coefficients(original_expr)
     coefficients = original_coefficients if is_sub_kernel else required_coefficients(expr)
     targets = sub_kernel_targets([expr])
-    proxies = [c for c in targets if isinstance(c, ProxyCoefficient)]
+    proxies = dict.fromkeys(t.proxy for t in targets if isinstance(t, ProxyBlock))
 
     coefficient_numbering: dict[ufl.Coefficient, int] = {}
     coefficient_offsets: dict[ufl.Coefficient, int] = {}

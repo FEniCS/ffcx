@@ -30,8 +30,10 @@ from ufl.algorithms.apply_derivatives import apply_derivatives
 from ufl.algorithms.apply_geometry_lowering import apply_geometry_lowering
 from ufl.algorithms.renumbering import renumber_indices
 from ufl.corealg.dag_traverser import DAGTraverser
-from ufl.corealg.traversal import unique_pre_traversal
+from ufl.corealg.traversal import cutoff_unique_post_traversal, unique_pre_traversal
 from ufl.utils.sorting import sorted_by_count
+
+from ffcx.ir.representationutils import integral_type_to_entity_dim
 
 logger = logging.getLogger("ffcx")
 
@@ -49,18 +51,20 @@ class UFLData(typing.NamedTuple):
     unique_coordinate_elements: list[basix.ufl._ElementBase]
     #: List of all expressions after post-processing, with evaluation points and original expression
     expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating], ufl.core.expr.Expr]]
-    #: The sub-kernel of each proxy coefficient, and of each interpolation whose
-    #: table is built for each cell, as an index into `expressions`
-    sub_kernels: dict[ProxyCoefficient | ufl.Interpolate, int]
+    #: The sub-kernel of each block of a proxy coefficient, and of each
+    #: interpolation whose table is built for each cell, as an index into
+    #: `expressions`
+    sub_kernels: dict[ProxyBlock | ufl.Interpolate, int]
 
 
 def sub_kernel_targets(
     expressions: typing.Iterable[ufl.core.expr.Expr],
-) -> list[ProxyCoefficient | ufl.Interpolate]:
+) -> list[ProxyBlock | ufl.Interpolate]:
     """Collect what needs a sub-kernel called in the kernel of some expressions.
 
-    A proxy coefficient always needs one: its degrees of freedom are built per
-    cell by evaluating the interpolated expression. An interpolation that
+    A proxy coefficient always needs one for each of its blocks, see
+    `proxy_blocks`: its degrees of freedom are built per cell by evaluating the
+    interpolated expression. An interpolation that
     survived into the expressions, which is one holding an argument, needs one
     too, unless its expression is the argument itself and the table is known at
     compile time. Whatever is nested in the expression of such an interpolation
@@ -70,8 +74,9 @@ def sub_kernel_targets(
         expressions: Processed expressions, such as the integrands of a form.
 
     Returns:
-        The proxy coefficients, ordered by count, followed by the interpolations
-        whose table is built for each cell, in the order they are met.
+        The blocks of the proxy coefficients, ordered by the count of the proxy,
+        followed by the interpolations whose table is built for each cell, in the
+        order they are met.
     """
     proxies: set[ProxyCoefficient] = set()
     tables: list[ufl.Interpolate] = []
@@ -91,18 +96,61 @@ def sub_kernel_targets(
             if operand not in visited:
                 lifo.append(operand)
                 visited.add(operand)
-    collected: list[ProxyCoefficient | ufl.Interpolate] = list(sorted_by_count(proxies))
+    collected: list[ProxyBlock | ufl.Interpolate] = [
+        block for proxy in sorted_by_count(proxies) for block in proxy_blocks(proxy)
+    ]
     collected.extend(tables)
     return collected
 
 
+def proxy_blocks(proxy: ProxyCoefficient) -> list[ProxyBlock]:
+    """Split a proxy coefficient into the sub-elements of its target, one block each.
+
+    Each block has a sub-kernel of its own, which evaluates the components of
+    the interpolated expression that its sub-element takes, at the
+    interpolation points of that sub-element only. A target that is not mixed
+    is a single block.
+
+    Args:
+        proxy: The proxy coefficient.
+    """
+    blocks: list[ProxyBlock] = []
+
+    def add(element: basix.ufl._ElementBase, dof_offset: int, component_offset: int) -> None:
+        if not isinstance(element, basix.ufl._MixedElement):
+            blocks.append(ProxyBlock(proxy, element, dof_offset, component_offset))
+            return
+        for sub_element in element.sub_elements:
+            add(sub_element, dof_offset, component_offset)
+            dof_offset += sub_element.dim
+            component_offset += sub_element.reference_value_size
+
+    element = proxy.ufl_element()
+    assert isinstance(element, basix.ufl._ElementBase)
+    add(element, 0, 0)
+    return blocks
+
+
+def sub_kernel_element(target: ProxyBlock | ufl.Interpolate) -> basix.ufl._ElementBase:
+    """Get the element whose interpolation points a sub-kernel evaluates at.
+
+    Args:
+        target: A block of a proxy coefficient, or a `ufl.Interpolate` whose
+            table is built for each cell.
+    """
+    element = target.element if isinstance(target, ProxyBlock) else target.ufl_element()
+    assert isinstance(element, basix.ufl._ElementBase)
+    return element
+
+
 def integral_sub_kernel_targets(
     itg_data: ufl.algorithms.domain_analysis.IntegralData,
-) -> list[ProxyCoefficient | ufl.Interpolate]:
+) -> list[ProxyBlock | ufl.Interpolate]:
     """Collect what needs a sub-kernel called in an integral.
 
-    See `sub_kernel_targets`. The proxy coefficients come first, ordered by
-    count, which is also the order they are numbered in within the kernel.
+    See `sub_kernel_targets`. The blocks of the proxy coefficients come first,
+    ordered by the count of the proxy, which is also the order the proxies are
+    numbered in within the kernel.
 
     Args:
         itg_data: The integral data of a form analysed by `_analyze_form`,
@@ -142,22 +190,22 @@ def required_constants(expression: ufl.core.expr.Expr) -> list[ufl.Constant]:
     return typing.cast(list[ufl.Constant], sorted_by_count(constants))
 
 
-def sub_kernel_coefficients(target: ProxyCoefficient | ufl.Interpolate) -> list[ufl.Coefficient]:
-    """Get the coefficients that the sub-kernel of a proxy coefficient or an interpolation reads.
+def sub_kernel_coefficients(target: ProxyBlock | ufl.Interpolate) -> list[ufl.Coefficient]:
+    """Get the coefficients that the sub-kernel of a proxy block or an interpolation reads.
 
     They are passed to the kernel in this order. They are taken from the
     expression as given rather than as compiled, which may have lost some, so
     that two proxies that differ only in their coefficients share one kernel.
 
     Args:
-        target: A `ProxyCoefficient`, or a `ufl.Interpolate` whose table is
-            built for each cell.
+        target: A block of a proxy coefficient, or a `ufl.Interpolate` whose
+            table is built for each cell.
     """
     return required_coefficients(interpolated_expression(target))
 
 
-def sub_kernel_constants(target: ProxyCoefficient | ufl.Interpolate) -> list[ufl.Constant]:
-    """Get the constants that the sub-kernel of a proxy coefficient or an interpolation reads.
+def sub_kernel_constants(target: ProxyBlock | ufl.Interpolate) -> list[ufl.Constant]:
+    """Get the constants that the sub-kernel of a proxy block or an interpolation reads.
 
     They are passed to the kernel in this order, see `sub_kernel_coefficients`.
 
@@ -168,26 +216,31 @@ def sub_kernel_constants(target: ProxyCoefficient | ufl.Interpolate) -> list[ufl
 
 
 def interpolated_expression(
-    interpolation: ProxyCoefficient | ufl.Interpolate,
+    interpolation: ProxyBlock | ufl.Interpolate,
 ) -> ufl.core.expr.Expr:
-    """Get the expression that an interpolation or proxy coefficient evaluates.
+    """Get the expression that an interpolation or a block of a proxy coefficient evaluates.
 
     Args:
-        interpolation: A `ProxyCoefficient` or a `ufl.Interpolate`.
+        interpolation: A `ProxyBlock` or a `ufl.Interpolate`.
     """
-    if isinstance(interpolation, ProxyCoefficient):
-        return interpolation.operand
-    (operand,) = interpolation.ufl_operands
-    return operand
+    if not isinstance(interpolation, ProxyBlock):
+        (operand,) = interpolation.ufl_operands
+        return operand
+    operand = interpolation.proxy.operand
+    if not isinstance(interpolation.proxy.ufl_element(), basix.ufl._MixedElement):
+        return operand
+    # The reference value of a mixed element is those of its sub-elements, one
+    # after the other
+    start = interpolation.component_offset
+    stop = start + interpolation.element.reference_value_size
+    return ufl.as_vector([operand[c] for c in range(start, stop)])
 
 
-def interpolation_arguments(
-    interpolation: ProxyCoefficient | ufl.Interpolate,
-) -> tuple[ufl.Argument, ...]:
+def interpolation_arguments(interpolation: ufl.Interpolate) -> tuple[ufl.Argument, ...]:
     """Get the arguments that an interpolated expression is linear in, by number.
 
     Args:
-        interpolation: A `ProxyCoefficient` or a `ufl.Interpolate`.
+        interpolation: The interpolation.
     """
     arguments = ufl.algorithms.extract_arguments(interpolated_expression(interpolation))
     return tuple(sorted(arguments, key=lambda argument: argument.number()))
@@ -376,13 +429,29 @@ def check_interpolation(interpolation: ufl.Interpolate, argument: ufl.Argument |
             )
 
 
-def _check_target_element(element: ufl.AbstractFiniteElement) -> None:
-    """Check that an expression can be interpolated into an element.
+def interpolation_points(element: basix.ufl._ElementBase) -> npt.NDArray[np.floating]:
+    """Get the points that an expression is evaluated at to interpolate it into an element.
 
-    The expression is evaluated at the interpolation points of the element by
-    a kernel that `ffcx.codegeneration.interpolation` builds from a single
-    basix element without symmetry, which a mixed, symmetric, quadrature or
-    real space lacks.
+    The degrees of freedom of a quadrature element are the values at its own
+    points.
+
+    Args:
+        element: The element interpolated into, which is not mixed: each
+            sub-element of a mixed element has a sub-kernel of its own, see
+            `proxy_blocks`.
+    """
+    assert not isinstance(element, basix.ufl._MixedElement)
+    if element.has_custom_quadrature:
+        return element.custom_quadrature()[0]
+    return element.basix_element.points
+
+
+def _check_target_element(element: ufl.AbstractFiniteElement) -> None:
+    """Check that the table of an interpolation linear in an argument can be built per cell.
+
+    The table contracts the target element table with the interpolation matrix
+    of a single basix element, see `ffcx.ir.elementtables`, which a mixed,
+    symmetric, quadrature or real space lacks.
 
     Args:
         element: The element of the target space.
@@ -390,19 +459,20 @@ def _check_target_element(element: ufl.AbstractFiniteElement) -> None:
     if (
         not isinstance(element, (basix.ufl._BasixElement, basix.ufl._BlockedElement))
         or element.is_symmetric
+        or element.has_custom_quadrature
     ):
         raise NotImplementedError(
             f"Interpolating an expression into a {element} space is not supported."
         )
 
 
-def check_proxy_targets(o: ufl.Form | ufl.core.expr.Expr) -> None:
-    """Check that each interpolation of an expression lands in a supported space.
+def check_interpolation_targets(o: ufl.Form | ufl.core.expr.Expr) -> None:
+    """Check that UFL can map each interpolation onto the reference cell of its target.
 
-    Such an interpolation becomes a `ProxyCoefficient`, whose dofs are built by
-    `ffcx.codegeneration.interpolation`. This is checked before UFL maps the
-    interpolations onto their reference cells. An interpolation holding an
-    argument is checked by `check_interpolation` once it is classified.
+    UFL's inverse pull back of a symmetric element fills a reference value with
+    one entry per independent component, while basix reports one with the shape
+    of the block, see https://github.com/FEniCS/basix/issues/1124. This is
+    checked before UFL maps the interpolations.
 
     Args:
         o: A form or an expression, as given.
@@ -410,8 +480,21 @@ def check_proxy_targets(o: ufl.Form | ufl.core.expr.Expr) -> None:
     expressions = [itg.integrand() for itg in o.integrals()] if isinstance(o, ufl.Form) else [o]
     for expression in expressions:
         for node in unique_pre_traversal(expression):
-            if isinstance(node, ufl.Interpolate) and not interpolation_arguments(node):
-                _check_target_element(node.ufl_element())
+            if isinstance(node, ufl.Interpolate):
+                _check_symmetric_reference_value(interpolation_target_space(node).ufl_element())
+
+
+def _check_symmetric_reference_value(element: ufl.AbstractFiniteElement) -> None:
+    """Check that a symmetric element, or sub-element, stores its whole reference value."""
+    if any(
+        e.is_symmetric and e.reference_value_size != e.block_size
+        for e in ufl.algorithms.analysis.extract_sub_elements([element])
+    ):
+        raise NotImplementedError(
+            "Interpolating into a symmetric space is not supported while basix reports its "
+            "reference value with the shape of the block, see "
+            "https://github.com/FEniCS/basix/issues/1124."
+        )
 
 
 def interpolation_target_space(
@@ -487,22 +570,22 @@ def analyze_ufl_objects(
         elements += data.unique_sub_elements
         coordinate_elements += data.coordinate_elements
 
-    # Each proxy coefficient, and each interpolation whose table is built for
-    # each cell, has its sub-kernel compiled as an expression of its own. A
-    # sub-kernel is added before the kernels that call it, including those of
-    # the targets nested in its own expression, so that it is generated first.
-    sub_kernels: dict[ProxyCoefficient | ufl.Interpolate, int] = {}
+    # Each block of a proxy coefficient, and each interpolation whose table is
+    # built for each cell, has its sub-kernel compiled as an expression of its
+    # own. A sub-kernel is added before the kernels that call it, including
+    # those of the targets nested in its own expression, so that it is
+    # generated first.
+    sub_kernels: dict[ProxyBlock | ufl.Interpolate, int] = {}
 
-    def add_sub_kernels(targets: typing.Iterable[ProxyCoefficient | ufl.Interpolate]) -> None:
+    def add_sub_kernels(targets: typing.Iterable[ProxyBlock | ufl.Interpolate]) -> None:
         for target in targets:
             if target in sub_kernels:
                 continue
             processed, points, mapped = _analyze_interpolation(target, scalar_type)
             # A proxy coefficient is not a coefficient of the form, so its
             # element is not among those of the form data.
-            element = target.ufl_element()
-            assert isinstance(element, basix.ufl._ElementBase)
-            elements.append(element)
+            element = target.proxy if isinstance(target, ProxyBlock) else target
+            elements.append(element.ufl_element())
             elements.extend(ufl.algorithms.extract_elements(mapped))
             elements.extend(ufl.algorithms.extract_elements(processed))
             add_sub_kernels(sub_kernel_targets([processed]))
@@ -547,12 +630,12 @@ def analyze_ufl_objects(
 
 
 def _analyze_interpolation(
-    interpolation: ProxyCoefficient | ufl.Interpolate, scalar_type: npt.DTypeLike
+    interpolation: ProxyBlock | ufl.Interpolate, scalar_type: npt.DTypeLike
 ) -> tuple[ufl.core.expr.Expr, npt.NDArray[np.floating], ufl.core.expr.Expr]:
     """Analyze the expression that an interpolation evaluates at interpolation points.
 
     Args:
-        interpolation: A `ProxyCoefficient` or a `ufl.Interpolate`.
+        interpolation: A block of a proxy coefficient or a `ufl.Interpolate`.
         scalar_type: The scalar type to compile for.
 
     Returns:
@@ -564,9 +647,7 @@ def _analyze_interpolation(
     # represented what it holds in reference value.
     expression = interpolated_expression(interpolation)
     processed = _analyze_expression(expression, scalar_type, do_apply_function_pullbacks=False)
-    element = interpolation.ufl_element()
-    assert isinstance(element, basix.ufl._ElementBase)
-    return processed, element.basix_element.points, expression
+    return processed, interpolation_points(sub_kernel_element(interpolation)), expression
 
 
 def _analyze_expression(
@@ -612,7 +693,7 @@ def _process_expression(
     # pushes a derivative into it.
     expression = apply_derivatives(lowered)
     if do_apply_function_pullbacks:
-        check_proxy_targets(expression)
+        check_interpolation_targets(expression)
         # The same passes, in the same order, as `ufl.algorithms.compute_form_data`
         expression = ufl.algorithms.apply_function_pullbacks.apply_function_pullbacks(expression)
     expression = apply_geometry_lowering(expression, preserve_geometry_types)
@@ -682,8 +763,8 @@ def _analyze_form(
 
     # Interpolations of an expression are left in the form for UFL to process,
     # so that it accounts for the coefficients they read, and replaced by proxy
-    # coefficients below. Fail early for the ones that cannot be.
-    check_proxy_targets(form)
+    # coefficients below.
+    check_interpolation_targets(form)
 
     # Compute form metadata
     form_data = _compute_form_data(form, complex_mode, do_cancel_jacobian_products)
@@ -731,9 +812,18 @@ def _analyze_form(
                     raise TypeError("Vertex integrals not supported for discontinuous elements.")
 
             # If form contains a quadrature element, use the custom
-            # quadrature scheme
+            # quadrature scheme. That includes the target of an interpolation
+            # of an argument, whose table is tabulated at the points of the rule,
+            # but not those nested in it, which its sub-kernel evaluates.
+            cutoff = [False] * len(ufl.core.expr.Expr._ufl_all_classes_)
+            cutoff[ufl.Interpolate._ufl_typecode_] = True
+            targets = [
+                node.ufl_element()
+                for node in cutoff_unique_post_traversal(integrand, cutoff)
+                if isinstance(node, ufl.Interpolate)
+            ]
             custom_q = None
-            for e in elements:
+            for e in [*elements, *targets]:
                 if e.has_custom_quadrature:
                     if custom_q is None:
                         custom_q = e.custom_quadrature()
@@ -741,6 +831,15 @@ def _analyze_form(
                         p, w = e.custom_quadrature()
                         assert np.allclose(p, custom_q[0])
                         assert np.allclose(w, custom_q[1])
+            if custom_q is not None:
+                tdim = integral.ufl_domain().topological_dimension
+                entity_dim = integral_type_to_entity_dim(integral.integral_type(), tdim)
+                if custom_q[0].shape[1] != entity_dim:
+                    raise ValueError(
+                        f"A function in a quadrature space has values at its own points only, "
+                        f"so it cannot be integrated over entities of dimension {entity_dim} "
+                        f"in a {integral.integral_type()} integral."
+                    )
 
             if custom_q is None:
                 # Extract quadrature degree
@@ -842,6 +941,19 @@ class ProxyCoefficient(ufl.Coefficient):
     def operator(self) -> ufl.Interpolate:
         """The interpolation that this proxy coefficient stands for."""
         return self._operator
+
+
+class ProxyBlock(typing.NamedTuple):
+    """A sub-element of the target of a proxy coefficient, see `proxy_blocks`."""
+
+    #: The proxy coefficient
+    proxy: ProxyCoefficient
+    #: The sub-element, which is not mixed
+    element: basix.ufl._ElementBase
+    #: Where the degrees of freedom of the sub-element start in those of the proxy
+    dof_offset: int
+    #: Where the reference value of the sub-element starts in that of the proxy
+    component_offset: int
 
 
 class IntermediateCoefficientReplacer(DAGTraverser):
