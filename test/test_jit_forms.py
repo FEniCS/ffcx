@@ -3458,7 +3458,6 @@ def test_macro_element_quadrature(dtype, compile_args):
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=xdtype)
     f_values = np.random.default_rng(0).random(iso.dim).astype(dtype)
-    no_coefficients = np.zeros(0, dtype=dtype)
     constants = np.zeros(0, dtype=dtype)
     ctype, xctype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
 
@@ -3494,7 +3493,7 @@ def test_macro_element_quadrature(dtype, compile_args):
     mixed_stiffness = area * np.einsum("dki,dkj->ij", p1_gradients, iso_gradients)
 
     tol = 50 * np.finfo(xdtype).eps
-    A = tabulate(compiled[0], (iso.dim, iso.dim), no_coefficients)
+    A = tabulate(compiled[0], (iso.dim, iso.dim), f_values)
     np.testing.assert_allclose(A, stiffness, atol=tol)
     b = tabulate(compiled[1], (p1.dim,), f_values)
     np.testing.assert_allclose(b, mixed_stiffness @ f_values, atol=tol)

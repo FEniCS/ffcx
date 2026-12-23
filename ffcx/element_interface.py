@@ -30,11 +30,6 @@ def create_quadrature(
         polyset_type = basix.PolysetType.standard
         for e in elements:
             polyset_type = basix.polyset_superset(celltype, polyset_type, e.polyset_type)
-        if polyset_type != basix.PolysetType.standard:
-            # A degree 0 macro rule is one point, which cannot integrate a
-            # function that is piecewise constant on the sub-cells, e.g. the
-            # gradient of a degree 1 macro element
-            degree = max(degree, 1)
         return basix.make_quadrature(
             celltype, degree, rule=basix.quadrature.string_to_type(rule), polyset_type=polyset_type
         )
