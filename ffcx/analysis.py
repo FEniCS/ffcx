@@ -861,10 +861,12 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         Args:
             processing: How the expressions to replace in have been
                 processed, to classify their interpolations by, or None if
-                they have already been classified.
+                they have already been classified, and the tables built for
+                each cell conjugated.
         """
         super().__init__()
         self._processing = processing
+        self._conjugator = _RuntimeTableConjugator()
 
     @singledispatchmethod
     def process(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
@@ -891,6 +893,57 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         # reference elements, by the same pull back.
         return typing.cast(
             ufl.core.expr.Expr, o._ufl_expr_reconstruct_(ufl.classes.ReferenceValue(argument))
+        )
+
+    @process.register(ufl.classes.Conj)
+    @DAGTraverser.postorder
+    def _(self, o: ufl.classes.Conj, operand: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Conjugate the expressions of the tables built for each cell under a conjugate.
+
+        FFCx treats an argument's table as real and conjugates only the
+        coefficients multiplying it. A table built for each cell holds
+        coefficients, so the conjugate moves into its expression. Interpolation
+        matrices are real, so the two commute.
+
+        Only the classifying pass rewrites: a second rewrite, for the
+        sub-kernel, would cancel the first.
+        """
+        if self._processing is not None:
+            operand = typing.cast(ufl.core.expr.Expr, self._conjugator(operand))
+        if operand is o.ufl_operands[0]:
+            return o
+        return ufl.classes.Conj(operand)
+
+    @process.register(ufl.core.expr.Expr)
+    def _(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Handle anything else."""
+        return self.reuse_if_untouched(o)
+
+
+class _RuntimeTableConjugator(DAGTraverser):
+    """Conjugate the expressions of the tables built for each cell in an expression.
+
+    A table built for each cell nested in the expression of another is
+    conjugated too, as the conjugate of the outer expression covers it.
+    """
+
+    @singledispatchmethod
+    def process(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Conjugate the tables built for each cell in an expression.
+
+        Args:
+            o: The expression.
+        """
+        return typing.cast(ufl.core.expr.Expr, super().process(o))
+
+    @process.register(ufl.Interpolate)
+    @DAGTraverser.postorder
+    def _(self, o: ufl.Interpolate, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+        """Handle an interpolation."""
+        if not interpolation_arguments(o) or not interpolation_has_runtime_table(o):
+            return o
+        return typing.cast(
+            ufl.core.expr.Expr, o._ufl_expr_reconstruct_(ufl.classes.Conj(expression))
         )
 
     @process.register(ufl.core.expr.Expr)
