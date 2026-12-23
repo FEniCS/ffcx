@@ -472,7 +472,9 @@ def _compile_objects(
         is_complex = np.issubdtype(options["scalar_type"], np.complexfloating) or (
             isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]
         )
-        cffi_base_compile_args = ["-std:c17"]
+        # Complex kernels are compiled as C++ (.cpp); no C-standard flag is needed.
+        # Non-complex kernels stay in C17 mode.
+        cffi_base_compile_args = [] if is_complex else ["-std:c17"]
     else:
         is_complex = False
         cffi_base_compile_args = ["-std=c17"]
