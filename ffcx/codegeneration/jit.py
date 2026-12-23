@@ -75,21 +75,29 @@ if sys.platform.startswith("win32"):
     )
     UFC_INTEGRAL_DECL_WIN32_COMPLEX = (
         _cx_type_decls
-        + "\n".join(re.findall(
-            r"typedef void ?\(ufcx_tabulate_tensor_float32\).*?\);",
-            _ufcx_h_cx, re.DOTALL))
-        + "\n".join(re.findall(
-            r"typedef void ?\(ufcx_tabulate_tensor_float64\).*?\);",
-            _ufcx_h_cx, re.DOTALL))
-        + "\n".join(re.findall(
-            r"typedef void ?\(ufcx_tabulate_tensor_complex64\).*?\);",
-            _ufcx_h_cx, re.DOTALL))
-        + "\n".join(re.findall(
-            r"typedef void ?\(ufcx_tabulate_tensor_complex128\).*?\);",
-            _ufcx_h_cx, re.DOTALL))
-        + "\n".join(re.findall(
-            r"typedef struct ufcx_integral.*?ufcx_integral;",
-            _ufcx_h_cx, re.DOTALL))
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_float32\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_float64\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_complex64\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(
+                r"typedef void ?\(ufcx_tabulate_tensor_complex128\).*?\);", _ufcx_h_cx, re.DOTALL
+            )
+        )
+        + "\n".join(
+            re.findall(r"typedef struct ufcx_integral.*?ufcx_integral;", _ufcx_h_cx, re.DOTALL)
+        )
     )
 
 header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
@@ -304,9 +312,7 @@ def compile_forms(
             else UFC_INTEGRAL_DECL
         )
         decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + _integral_decl
-            + UFC_FORM_DECL
+            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name) + _integral_decl + UFC_FORM_DECL
         )
 
         form_template = "extern ufcx_form {name};\n"
