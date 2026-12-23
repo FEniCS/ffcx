@@ -532,19 +532,32 @@ def _compile_objects(
     if sys.platform.startswith("win32") and is_complex:
         # Emit CFFI source to a .cpp file so MSVC uses /Tp<file> (C++) not /Tc<file> (C)
 
+        import shutil
+        import tempfile
+
         import cffi.ffiplatform as ffiplatform
 
-        cpp_filename = cache_dir / (module_name + ".cpp")
-        ffibuilder.emit_c_code(str(cpp_filename))
-        ext = ffiplatform.get_extension(
-            str(cpp_filename),
-            module_name,
-            include_dirs=[get_include_path()],
-            extra_compile_args=cffi_final_compile_args,
-            libraries=libraries or [],
-        )
-        with redirect_stdout(f):
-            ffiplatform.compile(str(cache_dir), ext, compiler_verbose=True, debug=cffi_debug)
+        # Use a short OS temp dir for the .cpp and .obj so the total path
+        # length stays below Windows MAX_PATH (260 chars). The resulting
+        # DLL is then moved into cache_dir for caching.
+        with tempfile.TemporaryDirectory() as _short_build:
+            cpp_filename = Path(_short_build) / (module_name + ".cpp")
+            ffibuilder.emit_c_code(str(cpp_filename))
+            ext = ffiplatform.get_extension(
+                str(cpp_filename),
+                module_name,
+                include_dirs=[get_include_path()],
+                extra_compile_args=cffi_final_compile_args,
+                libraries=libraries or [],
+            )
+            with redirect_stdout(f):
+                sofilename = ffiplatform.compile(
+                    _short_build, ext, compiler_verbose=True, debug=cffi_debug
+                )
+            # Move the DLL into cache_dir
+            cache_dir.mkdir(exist_ok=True, parents=True)
+            dest = cache_dir / Path(sofilename).name
+            shutil.move(sofilename, str(dest))
     else:
         with redirect_stdout(f):
             ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
