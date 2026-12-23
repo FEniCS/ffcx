@@ -10,9 +10,9 @@
 
 import logging
 import pprint
+import sys
 import textwrap
 
-import sys
 import numpy as np
 
 from ffcx import __version__ as FFCX_VERSION
