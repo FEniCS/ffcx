@@ -21,6 +21,10 @@
 
 #include <cmath>
 
+// Signal to ufcx.h that we provide float_Complex/double_Complex replacements
+// for C99 _Complex, so it should NOT define UFCX_NO_COMPLEX.
+#define UFCX_MSVC_COMPLEX_SUPPORT
+
 struct float_Complex
 {
   float real, imag;

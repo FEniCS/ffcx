@@ -42,9 +42,12 @@ extern "C"
 #endif // restrict
 #endif // __cplusplus
 
-// No complex kernels without C99 _Complex or with MSVC-compatible compilers,
-// as in DOLFINx. Generated code tests this macro, so it stays defined.
-#if defined(__STDC_NO_COMPLEX__) || defined(_MSC_VER)
+// No complex kernels without C99 _Complex.  On MSVC, C99 _Complex is
+// unavailable in C mode, but can be replaced by float_Complex/double_Complex
+// defined in complex_msvc.h (which must be included before this header).
+// When UFCX_MSVC_COMPLEX_SUPPORT is defined (by complex_msvc.h), MSVC
+// kernels with complex scalars are still generated.
+#if defined(__STDC_NO_COMPLEX__) || (defined(_MSC_VER) && !defined(UFCX_MSVC_COMPLEX_SUPPORT))
 #define UFCX_NO_COMPLEX
 #endif
 
@@ -117,11 +120,19 @@ extern "C"
   /// quadrature rule and complex single precision
   ///
   /// @see ufcx_tabulate_tensor_single
+#if defined(_MSC_VER) && defined(__cplusplus) && defined(UFCX_MSVC_COMPLEX_SUPPORT)
+  typedef void(ufcx_tabulate_tensor_complex64)(
+      float_Complex* restrict A, const float_Complex* restrict w,
+      const float_Complex* restrict c, const float* restrict coordinate_dofs,
+      const int* restrict entity_local_index,
+      const uint8_t* restrict quadrature_permutation, void* custom_data);
+#else
   typedef void(ufcx_tabulate_tensor_complex64)(
       float _Complex* restrict A, const float _Complex* restrict w,
       const float _Complex* restrict c, const float* restrict coordinate_dofs,
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
+#endif
 #endif // UFCX_NO_COMPLEX
 
 #ifndef UFCX_NO_COMPLEX
@@ -129,11 +140,19 @@ extern "C"
   /// quadrature rule and complex double precision
   ///
   /// @see ufcx_tabulate_tensor_single
+#if defined(_MSC_VER) && defined(__cplusplus) && defined(UFCX_MSVC_COMPLEX_SUPPORT)
+  typedef void(ufcx_tabulate_tensor_complex128)(
+      double_Complex* restrict A, const double_Complex* restrict w,
+      const double_Complex* restrict c, const double* restrict coordinate_dofs,
+      const int* restrict entity_local_index,
+      const uint8_t* restrict quadrature_permutation, void* custom_data);
+#else
   typedef void(ufcx_tabulate_tensor_complex128)(
       double _Complex* restrict A, const double _Complex* restrict w,
       const double _Complex* restrict c, const double* restrict coordinate_dofs,
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
+#endif
 #endif // UFCX_NO_COMPLEX
 
   typedef struct ufcx_integral

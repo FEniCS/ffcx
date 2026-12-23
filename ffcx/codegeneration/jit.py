@@ -67,6 +67,17 @@ if sys.platform.startswith("win32"):
         _ufcx_h_cx = _f.read()
     _ufcx_h_cx = _ufcx_h_cx.replace("#ifndef UFCX_NO_COMPLEX", "")
     _ufcx_h_cx = _ufcx_h_cx.replace("#endif // UFCX_NO_COMPLEX", "")
+    # Remove the MSVC-specific ifdef branches added to ufcx.h; keep the
+    # float_Complex / double_Complex variant (the first branch).
+    import re as _re
+
+    _ufcx_h_cx = _re.sub(
+        r"#if defined\(_MSC_VER\).*?#else",
+        "",
+        _ufcx_h_cx,
+        flags=_re.DOTALL,
+    )
+    _ufcx_h_cx = _re.sub(r"#endif\s*$", "", _ufcx_h_cx, flags=_re.MULTILINE)
     _ufcx_h_cx = _ufcx_h_cx.replace("double _Complex", "double_Complex")
     _ufcx_h_cx = _ufcx_h_cx.replace("float _Complex", "float_Complex")
     # Layout-compatible struct definitions so CFFI understands the types
