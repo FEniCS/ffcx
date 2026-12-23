@@ -521,7 +521,7 @@ def _compile_objects(
             libraries=libraries or [],
         )
         with redirect_stdout(f):
-            ffiplatform._build(str(cache_dir), ext, compiler_verbose=True, debug=cffi_debug)
+            ffiplatform.compile(str(cache_dir), ext, compiler_verbose=True, debug=cffi_debug)
     else:
         with redirect_stdout(f):
             ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
