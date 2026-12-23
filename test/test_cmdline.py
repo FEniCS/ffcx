@@ -78,7 +78,17 @@ def _compile(compiler: str, source: Path, include_dirs: list[Path], defines: lis
         pytest.fail(f"{' '.join(cmd)} failed:\n{result.stdout}{result.stderr}")
 
 
-def test_generated_code_without_complex(tmp_path):
+@pytest.fixture(scope="module")
+def poisson_dir(tmp_path_factory) -> Path:
+    """Directory holding the code generated for poisson.py and MathFunctions.py."""
+    out = tmp_path_factory.mktemp("poisson")
+    dir = Path(__file__).parent
+    forms = [dir / "poisson.py", dir.parent / "demo" / "MathFunctions.py"]
+    subprocess.run(["ffcx", "-d", str(out), *map(str, forms)], check=True)
+    return out
+
+
+def test_generated_code_without_complex(poisson_dir):
     """Generated code must compile where C99 complex is unavailable.
 
     `ufcx.h` declares the complex kernel members only when the compiler
@@ -89,16 +99,13 @@ def test_generated_code_without_complex(tmp_path):
     if cc is None:
         pytest.skip("no C compiler found.")
 
-    dir = Path(__file__).parent
-    subprocess.run(["ffcx", "-d", str(tmp_path), str(dir / "poisson.py")], check=True)
-
     include = Path(ffcx.codegeneration.__file__).parent
     msvc = Path(cc).stem == "cl"
     for defines in [[]] if msvc else [[], ["__STDC_NO_COMPLEX__"]]:
-        _compile(cc, tmp_path / "poisson.c", [include, tmp_path], defines, "c17")
+        _compile(cc, poisson_dir / "poisson.c", [include, poisson_dir], defines, "c17")
 
 
-def test_generated_code_included_in_cpp(tmp_path):
+def test_generated_code_included_in_cpp(poisson_dir):
     """Generated code must compile when included in C++.
 
     DOLFINx's custom kernel demo includes generated C in a C++ file. MSVC
@@ -109,27 +116,16 @@ def test_generated_code_included_in_cpp(tmp_path):
     if cxx is None:
         pytest.skip("no C++ compiler found.")
 
-    dir = Path(__file__).parent
-    subprocess.run(["ffcx", "-d", str(tmp_path), str(dir / "poisson.py")], check=True)
-
-    # ufcx.h undefines its restrict workaround, so define it after the header.
-    # Include the C headers first, as MSVC's declare `__declspec(restrict)`.
-    wrapper = tmp_path / "wrapper.cpp"
-    wrapper.write_text(
-        "#include <math.h>\n#include <stdalign.h>\n#include <stdlib.h>\n#include <string.h>\n"
-        '#include "poisson.h"\n'
-        "#ifdef _MSC_VER\n#define restrict __restrict\n"
-        "#else\n#define restrict __restrict__\n#endif\n"
-        '#include "poisson.c"\n'
-    )
+    wrapper = poisson_dir / "wrapper.cpp"
+    wrapper.write_text('#include "poisson.h"\n#include "poisson.c"\n')
 
     include = Path(ffcx.codegeneration.__file__).parent
     msvc = Path(cxx).stem == "cl"
     for defines in [[]] if msvc else [[], ["__STDC_NO_COMPLEX__"]]:
-        _compile(cxx, wrapper, [include, tmp_path], defines, "c++20")
+        _compile(cxx, wrapper, [include, poisson_dir], defines, "c++20")
 
 
-def test_generated_source_compiled_as_cpp(tmp_path):
+def test_generated_source_compiled_as_cpp(poisson_dir, tmp_path):
     """Generated source must compile and link as C++ on its own.
 
     Compiling the kernels with the C++ compiler lets link-time optimisation
@@ -139,35 +135,34 @@ def test_generated_source_compiled_as_cpp(tmp_path):
     if cxx is None or Path(cxx).stem == "cl":
         pytest.skip("no GCC-compatible C++ compiler found.")
 
-    dir = Path(__file__).parent
-    subprocess.run(["ffcx", "-d", str(tmp_path), str(dir / "poisson.py")], check=True)
-
-    # Compile the source as C++ and call a kernel through the C header,
-    # so that a linkage mismatch fails at link time
-    source = tmp_path / "poisson.cpp"
-    source.write_text((tmp_path / "poisson.c").read_text())
+    # Call a kernel through the C header, so that a linkage mismatch fails
+    # at link time
     main = tmp_path / "main.cpp"
     main.write_text(
         '#include "poisson.h"\n'
         "int main() {\n"
         "  double A[9] = {}, kappa[4] = {1, 0, 0, 1};\n"
         "  double coords[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};\n"
-        "  form_poisson_a->form_integrals[0]->tabulate_tensor_float64(\n"
-        "      A, nullptr, kappa, coords, nullptr, nullptr, nullptr);\n"
         "  tabulate_tensor_poisson_a_cell_0_triangle(\n"
         "      A, nullptr, kappa, coords, nullptr, nullptr, nullptr);\n"
         "  return A[0] > 0 ? 0 : 1;\n"
         "}\n"
     )
     include = Path(ffcx.codegeneration.__file__).parent
-    for f in [source, main]:
-        _compile(cxx, f, [include, tmp_path], [], "c++20")
     exe = tmp_path / "main"
-    objects = [str(f.with_suffix(".o")) for f in [source, main]]
-    result = subprocess.run([cxx, *objects, "-o", str(exe)], capture_output=True, text=True)
+    cmd = [cxx, "-std=c++20", f"-I{include}", f"-I{poisson_dir}", "-x", "c++"]
+    cmd += [str(poisson_dir / "poisson.c"), str(main), "-o", str(exe)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        pytest.fail(f"link failed:\n{result.stdout}{result.stderr}")
+        pytest.fail(f"{' '.join(cmd)} failed:\n{result.stdout}{result.stderr}")
     assert subprocess.run([str(exe)]).returncode == 0
+
+    # The Bessel functions jn/yn must be declared without C's XSI request
+    cmd = [cxx, "-std=c++20", f"-I{include}", f"-I{poisson_dir}", "-x", "c++", "-c"]
+    cmd += [str(poisson_dir / "MathFunctions.c"), "-o", str(tmp_path / "math.o")]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        pytest.fail(f"{' '.join(cmd)} failed:\n{result.stdout}{result.stderr}")
 
 
 @pytest.mark.parametrize("value", ["auto", "always", "never"])

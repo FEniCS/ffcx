@@ -38,8 +38,10 @@ implementation_pre = """
 
 // The integer-order Bessel functions jn/yn are XSI extensions rather than ISO
 // C, and glibc's <math.h> hides them in strict ISO mode (e.g. -std=c17). Ask
-// for the XSI declarations before any system header is included.
-#ifndef _XOPEN_SOURCE
+// for the XSI declarations before any system header is included. Not for
+// C++: g++ and clang++ define _GNU_SOURCE on glibc, and on macOS the macro
+// hides C11 declarations (e.g. quick_exit) that GCC's <cstdlib> requires.
+#if !defined(_XOPEN_SOURCE) && !defined(__cplusplus)
 #define _XOPEN_SOURCE 700
 #endif
 
@@ -108,10 +110,8 @@ implementation_pre = """
 #ifdef __cplusplus
 #ifndef restrict
 #define FFCX_UNDEF_RESTRICT
-#if defined(__clang__) || defined(_MSC_VER)
+#if defined(__GNUC__) || defined(_MSC_VER)
 #define restrict __restrict
-#elif defined(__GNUG__)
-#define restrict __restrict__
 #else
 #define restrict
 #endif
