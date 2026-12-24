@@ -1,4 +1,5 @@
 import importlib
+import sys
 
 import basix.ufl
 import numpy as np
@@ -10,7 +11,7 @@ import ffcx.codegeneration.jit
 from ffcx.codegeneration import lnodes as L
 from ffcx.codegeneration.C import Formatter
 from ffcx.codegeneration.integral_generator import _library_calls
-from ffcx.codegeneration.utils import dtype_to_c_type
+from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 
 
 def _power_lnode(exponent):
@@ -45,6 +46,37 @@ def test_power_expansion_falls_back_to_pow_outside_small_range(exponent):
     result = _power_lnode(exponent)
     assert isinstance(result, L.MathFunction)
     assert result.function == "power"
+
+
+@pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
+@pytest.mark.parametrize("dtype", ["complex64", "complex128"])
+def test_power_real_base_complex_exponent(dtype, compile_args):
+    """A real base raised to a complex exponent is a complex power."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    x, k = ufl.SpatialCoordinate(domain), ufl.Constant(domain)
+    points = np.array([[0.25, 0.5]])
+    (expression,), module, _ = ffcx.codegeneration.jit.compile_expressions(
+        [(x[0] ** k, points)],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+
+    xtype = dtype_to_scalar_dtype(dtype)
+    T, U = dtype_to_c_type(dtype), dtype_to_c_type(xtype)
+    A = np.zeros(1, dtype=dtype)
+    c = np.array([1.5 + 2.0j], dtype=dtype)
+    coords = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0], dtype=xtype)
+    ffi = module.ffi
+    getattr(expression, f"tabulate_tensor_{dtype}")(
+        ffi.cast(f"{T}*", A.ctypes.data),
+        ffi.NULL,
+        ffi.cast(f"{T}*", c.ctypes.data),
+        ffi.cast(f"{U}*", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+    assert np.isclose(A[0], 0.25 ** c[0])
 
 
 def test_squared_coefficient_generates_no_pow_call(compile_args):
