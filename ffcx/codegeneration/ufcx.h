@@ -8,9 +8,17 @@
 /// DOLFINx C++ library. Changes here must be reflected both in the FFCx
 /// code generation and in the DOLFINx library calls.
 ///
-/// Arrays are contiguous and multi-dimensional arrays are row-major,
-/// unless stated otherwise. Array dimensions are given in brackets, e.g.
-/// [num_points][3]. Pointers to arrays of length zero are null.
+/// - ufcx_form describes a form and holds its integrals.
+/// - ufcx_integral describes one integral and holds its kernels.
+/// - ufcx_expression describes an expression that is evaluated at points,
+///   and holds its kernels.
+/// - ufcx_tabulate_tensor_float32, and its equivalents for other scalar
+///   types, is the signature of a kernel, which computes on one entity.
+///
+/// Array dimensions are given in brackets, e.g. [num_points][3].
+/// Multi-dimensional arrays are contiguous and row-major. A pointer to an
+/// array of length zero is null. The number of degrees of freedom (dofs) of
+/// an element, num_dofs, counts all components of a blocked element.
 
 // Note for maintainers: ffcx/codegeneration/jit.py extracts declarations
 // from this file by pattern matching. Preserve the header declaration
@@ -66,61 +74,81 @@ extern "C"
 #define UFCX_NO_COMPLEX
 #endif
 
-  /// Integral types. The values index ufcx_form::form_integral_offsets.
+  /// Type of an integral, i.e. the mesh entities that it is over. The values
+  /// are indices into ufcx_form::form_integral_offsets.
 
   // <HEADER_DECL>
 
   typedef enum
   {
-    cell = 0,
-    exterior_facet = 1,
-    interior_facet = 2,
-    vertex = 3,
-    ridge = 4,
+    cell = 0,           ///< Cells
+    exterior_facet = 1, ///< Facets, using data from one attached cell
+    interior_facet = 2, ///< Facets, using data from two attached cells
+    vertex = 3,         ///< Vertices, using data from one attached cell
+    ridge = 4,          ///< Entities of codimension 2, using data from one
+                        ///< attached cell
   } ufcx_integral_type;
 
   // </HEADER_DECL>
 
-  /// Tabulate the element tensor of an integral, or the values of an
-  /// expression, and add the result to A.
+  /// Kernel that computes the element tensor of an integral over one entity,
+  /// or the values of an expression on one entity, and adds the result to A.
   ///
-  /// In the array dimensions, num_cells is 2 for interior facet integrals
-  /// and 1 otherwise. Data for the '+' cell precedes data for the '-' cell.
+  /// num_cells is the number of cells that data is passed for. It is 2 for
+  /// an interior facet integral, with the data for the '+' cell first, and 1
+  /// otherwise.
   ///
   /// @param[in,out] A Tensor that the result is added to. The caller must
-  /// initialise it. For an integral it has one dimension of size num_cells *
-  /// num_dofs for each argument, where num_dofs is the dimension of the
-  /// argument's element, and has length 1 if there are no arguments. If only
-  /// the diagonal of a bilinear form is generated, it has a single such
-  /// dimension. For the dimensions for an expression, see ufcx_expression.
-  /// @param[in] w Coefficient degrees of freedom, packed by coefficient. The
-  /// data for each coefficient has dimensions [num_cells][num_dofs], where
-  /// num_dofs is the dimension of that coefficient's element. The length is
-  /// num_cells times the sum of num_dofs over the num_coefficients
-  /// coefficients of the form or expression, including any that the integral
-  /// does not use (see ufcx_integral::enabled_coefficients).
-  /// @param[in] c Constant values, packed by constant. The length is the sum
-  /// of the number of components (1 for a scalar) over the num_constants
-  /// constants of the form or expression.
-  /// @param[in] coordinate_dofs Coordinate element degrees of freedom, which
-  /// define the cell geometry. Dimensions: [num_cells][num_dofs][3], where
-  /// num_dofs is the number of coordinate element nodes per cell. There are
-  /// three components for any geometric dimension.
-  /// @param[in] entity_local_index Local index, relative to each cell, of the
-  /// facet, ridge or vertex to tabulate on. Dimension: [num_cells]. Not used,
-  /// and can be null, when tabulating on cells.
-  /// @param[in] quadrature_permutation Orientation of the facet or ridge
-  /// relative to each cell, used to match the points seen from different
-  /// cells. Dimension: [num_cells]. For a value N the reference points are
-  /// rotated N / 2 (integer division) times and then reflected N % 2 times.
-  /// For an integral, the values can be zero if
-  /// ufcx_integral::needs_facet_permutations is false, and the pointer can
-  /// then also be null unless it is an interior facet integral. Expressions
-  /// evaluated on facets or ridges can require the values. Not used, and can
-  /// be null, when tabulating on cells or vertices.
-  /// @param[in,out] custom_data Pointer to data for user-supplied kernels,
-  /// with a layout defined by the kernel. Not used, and can be null, for
-  /// kernels generated by FFCx.
+  /// initialise it, usually to zero. For an integral, the dimensions are:
+  ///
+  ///  - no arguments: [1]
+  ///  - linear form: [num_cells * num_dofs_0]
+  ///  - bilinear form: [num_cells * num_dofs_0][num_cells * num_dofs_1]
+  ///  - diagonal of a bilinear form: [num_cells * num_dofs_0]
+  ///
+  /// where num_dofs_i is num_dofs for the element of argument i. For an
+  /// interior facet, the first num_dofs_i entries in a dimension are for the
+  /// '+' cell. For an expression, see ufcx_expression.
+  ///
+  /// @param[in] w Coefficient dofs. The data for each coefficient, with
+  /// dimensions [num_cells][num_dofs], is stored one coefficient after the
+  /// other in the order of original_coefficient_positions. Space is required
+  /// for every coefficient of the form, but the values are not used if
+  /// ufcx_integral::enabled_coefficients is false. The length is num_cells
+  /// times the sum of num_dofs over the coefficients.
+  ///
+  /// @param[in] c Values of the constants, stored one constant after the
+  /// other in the order of the constant names, with each constant row-major.
+  /// The length is the sum of the number of components over the constants,
+  /// where a scalar has one component.
+  ///
+  /// @param[in] coordinate_dofs Coordinates of the nodes of the cell
+  /// geometry. Dimensions: [num_cells][num_nodes][3], where num_nodes is the
+  /// number of nodes of the (scalar) coordinate element. There are always
+  /// three components, whatever the geometric dimension. The values are real
+  /// for complex kernels too.
+  ///
+  /// @param[in] entity_local_index Index of the facet, ridge or vertex
+  /// within each cell. Dimension: [num_cells]. Not used, and can be null, if
+  /// the entity is a cell.
+  ///
+  /// @param[in] quadrature_permutation Orientation of the facet or ridge as
+  /// seen from each cell. It is used to evaluate at the same physical points
+  /// from different cells. Dimension: [num_cells]. For a value N, the
+  /// reference points are rotated N / 2 times (integer division) and then
+  /// reflected N % 2 times. What to pass depends on the kernel:
+  ///
+  ///  - Integral with ufcx_integral::needs_facet_permutations true: the
+  ///    orientations.
+  ///  - Other interior facet integrals: an array of zeros is sufficient, but
+  ///    the pointer must not be null.
+  ///  - Other integrals: not used, can be null.
+  ///  - Expression on facets or ridges: the orientations.
+  ///  - Expression on cells or vertices: not used, can be null.
+  ///
+  /// @param[in,out] custom_data Data for user-supplied kernels, with a layout
+  /// defined by the kernel. Kernels generated by FFCx do not use it, and it
+  /// can be null.
   typedef void(ufcx_tabulate_tensor_float32)(
       float* restrict A, const float* restrict w, const float* restrict c,
       const float* restrict coordinate_dofs,
@@ -152,11 +180,13 @@ extern "C"
       const uint8_t* restrict quadrature_permutation, void* custom_data);
 #endif // UFCX_NO_COMPLEX
 
-  /// Integral over one type of mesh entity, for one or more subdomains.
+  /// Integral over one type of mesh entity. The integral type and subdomain ID
+  /// are not stored here, but in the form, see ufcx_form::form_integrals.
   typedef struct ufcx_integral
   {
-    /// Whether the integral depends on each coefficient of the form.
-    /// Dimension: [ufcx_form::num_coefficients].
+    /// Whether the integral depends on each coefficient of the form. If false,
+    /// the values of the coefficient do not need to be passed to the kernel,
+    /// but space for them does. Dimension: [ufcx_form::num_coefficients].
     const bool* enabled_coefficients;
 
     /// Kernels. Only the kernel for the scalar type that the form was
@@ -168,25 +198,31 @@ extern "C"
     ufcx_tabulate_tensor_complex128* tabulate_tensor_complex128;
 #endif // UFCX_NO_COMPLEX
 
-    /// Whether the kernel requires the entity orientations to be passed as
-    /// quadrature_permutation. See ufcx_tabulate_tensor_float32.
+    /// Whether facet or ridge orientations must be passed to the kernel, see
+    /// quadrature_permutation in ufcx_tabulate_tensor_float32.
     bool needs_facet_permutations;
 
     /// Basix hash of the coordinate element of the mesh.
     uint64_t coordinate_element_hash;
 
-    /// Cell type of the integration entity, e.g. the facet type for a facet
-    /// integral, as a basix::cell::type value. For an integral with a custom
-    /// quadrature rule it is the type of the mesh cell.
+    /// Shape of the integration entity, as a basix::cell::type value. This
+    /// identifies the facets that a kernel is for when a cell has facets of
+    /// different shapes, e.g. a prism. For an integral with a custom
+    /// quadrature rule it is the shape of the mesh cell.
     uint8_t domain;
   } ufcx_integral;
 
-  /// Expression evaluated at a fixed set of reference points.
+  /// Expression evaluated at a fixed set of points on a reference entity.
   ///
-  /// The kernels add to a tensor A with dimensions
-  /// [num_points][value_size][num_dofs_0]...[num_dofs_{rank - 1}], where
-  /// value_size is the product of the entries of value_shape (1 for a scalar)
-  /// and num_dofs_i is the dimension of the element of argument i.
+  /// The tensor A that a kernel adds to has the dimensions:
+  ///
+  ///  - no arguments: [num_points][value_size]
+  ///  - one argument: [num_points][value_size][num_dofs_0]
+  ///  - two arguments: [num_points][value_size][num_dofs_0][num_dofs_1]
+  ///
+  /// where value_size is the number of components of the expression, i.e. the
+  /// product of the entries of value_shape (1 for a scalar), and num_dofs_i
+  /// is num_dofs for the element of argument i.
   typedef struct ufcx_expression
   {
     /// Kernels. Only the kernel for the scalar type that the expression was
@@ -220,7 +256,9 @@ extern "C"
     /// Number of evaluation points
     int num_points;
 
-    /// Topological dimension of the reference entity that the points are on
+    /// Topological dimension of the reference entity that the points are on.
+    /// The entity is a cell if this is equal to the topological dimension of
+    /// the mesh, a facet if it is one less, and a ridge if it is two less.
     int entity_dimension;
 
     /// Reference coordinates of the evaluation points.
@@ -243,19 +281,19 @@ extern "C"
     uint64_t coordinate_element_hash;
   } ufcx_expression;
 
-  /// Form with r arguments, n coefficients and any number of constants. It is
-  /// linear in each argument, and defines a global tensor of rank r.
+  /// Form, which is a sum of integrals. It is linear in each of its arguments,
+  /// and can also depend on coefficients and constants.
   typedef struct ufcx_form
   {
     /// Signature that identifies the form, as a null-terminated string
     const char* signature;
 
-    /// Rank of the global tensor (r). This is 1 if only the diagonal of a
-    /// bilinear form is generated.
+    /// Rank of the global tensor. This is the number of arguments, or 1 if
+    /// only the diagonal of a bilinear form is generated.
     int rank;
 
-    /// Number of coefficients (n), excluding those eliminated from the UFL
-    /// form during compilation
+    /// Number of coefficients, excluding those eliminated from the UFL form
+    /// during compilation
     int num_coefficients;
 
     /// Position of each coefficient in the list of coefficients of the UFL
@@ -286,22 +324,39 @@ extern "C"
     /// the diagonal of a bilinear form is generated.
     uint64_t* finite_element_hashes;
 
-    /// Integrals, grouped by type in the order of ufcx_integral_type and
-    /// sorted by subdomain ID within each type. An integral over several
-    /// subdomains is repeated for each ID, and there is one entry for each
-    /// type of integration entity, e.g. two for a facet integral on a prism.
+    /// Integrals, grouped by type and sorted by subdomain ID within each
+    /// type. The type of an integral is given by its position, see
+    /// form_integral_offsets.
+    ///
+    /// An integral over several subdomains is repeated for each ID. An
+    /// integral over entities of different shapes has an entry for each shape,
+    /// see ufcx_integral::domain.
+    ///
     /// Dimension: [num_integrals], where num_integrals is the last entry of
     /// form_integral_offsets.
     ufcx_integral** form_integrals;
 
-    /// Subdomain ID of each entry of form_integrals, or -1 for an integral
-    /// over the default domain. Dimension: [num_integrals].
+    /// Subdomain ID of each entry of form_integrals. It is -1 for an integral
+    /// that is not restricted to a subdomain, i.e. a UFL measure with no ID.
+    /// Dimension: [num_integrals].
     int* form_integral_ids;
 
-    /// Offsets into form_integrals and form_integral_ids for each integral
-    /// type. Integrals of type t are in the range form_integral_offsets[t] to
-    /// form_integral_offsets[t + 1] - 1. Dimension: [6], which is the number
-    /// of integral types plus one.
+    /// Start of each integral type in form_integrals and form_integral_ids.
+    ///
+    /// The integrals of ufcx_integral_type t are the entries i with
+    /// form_integral_offsets[t] <= i < form_integral_offsets[t + 1]. There are
+    /// none if the two offsets are equal. For example, the interior facet
+    /// integrals of a form are:
+    ///
+    ///     for (int i = form->form_integral_offsets[interior_facet];
+    ///          i < form->form_integral_offsets[interior_facet + 1]; ++i)
+    ///     {
+    ///       const ufcx_integral* integral = form->form_integrals[i];
+    ///       int id = form->form_integral_ids[i];
+    ///     }
+    ///
+    /// Dimension: [6], one entry for each ufcx_integral_type followed by the
+    /// total number of integrals.
     int* form_integral_offsets;
 
   } ufcx_form;
