@@ -159,7 +159,7 @@ def _num_coordinate_dofs(kernel: SubKernelIR, backend: FFCXBackend) -> int:
         assert isinstance(domain, ufl.Mesh)
         element = domain.ufl_coordinate_element()
     assert isinstance(element, basix.ufl._ElementBase)
-    return 3 * int(element.basix_element.dim)
+    return 3 * element.basix_element.dim
 
 
 def _proxy_coefficients(kernels: list[SubKernelIR], backend: FFCXBackend) -> list[L.LNode]:
@@ -232,10 +232,10 @@ def _interpolate(
     declarations.append(L.ArrayDecl(M, values=matrix, const=True))
 
     k = L.Symbol("ak", dtype=L.DataType.INT)
+    b = L.Symbol("ab", dtype=L.DataType.INT)
     if block_size == 1:
         dof, value = dofs[offset + j], values[k]
     else:
-        b = L.Symbol("ab", dtype=L.DataType.INT)
         dof, value = dofs[offset + j * block_size + b], values[k * block_size + b]
     body: list[L.LNode] = [
         L.Assign(dof, 0.0),

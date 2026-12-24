@@ -155,7 +155,7 @@ class Formatter(FormatterInterface):
         self.scalar_type = np.dtype(dtype)
         self.real_type = dtype_to_scalar_dtype(dtype)
 
-    def _dtype_to_name(self, dtype) -> str:
+    def _dtype_to_name(self, dtype: L.DataType) -> str:
         """Convert dtype to C name."""
         if dtype == L.DataType.SCALAR:
             return dtype_to_c_type(self.scalar_type)
@@ -167,7 +167,7 @@ class Formatter(FormatterInterface):
             return "bool"
         raise ValueError(f"Invalid dtype: {dtype}")
 
-    def _format_number(self, x):
+    def _format_number(self, x: np.generic | int | float | complex) -> str:
         """Format a number."""
         # Floating point literals are 'double' in C unless suffixed. In a
         # float32 kernel every one of them is then a narrowing conversion
@@ -181,7 +181,7 @@ class Formatter(FormatterInterface):
             return f"{x:.16}{suffix}"
         return str(x)
 
-    def _build_initializer_lists(self, values):
+    def _build_initializer_lists(self, values: npt.NDArray[np.generic]) -> str:
         """Build initializer lists."""
         arr = "{"
         if len(values.shape) == 1:
@@ -223,12 +223,17 @@ class Formatter(FormatterInterface):
             body = body[:-2] + "}\n"
 
         body += "// ------------------------ \n"
-        return str(comments + declarations + body)
+        return comments + declarations + body
 
     @__call__.register
     def _(self, c: L.Comment) -> str:
         """Format a comment."""
         return f"// {c.comment}\n"
+
+    @__call__.register
+    def _(self, c: L.CompilerBarrier) -> str:
+        """Format a comment and a compiler barrier."""
+        return f"// {c.comment}\nFFCX_COMPILER_BARRIER;\n"
 
     @__call__.register
     def _(self, arr: L.ArrayDecl) -> str:

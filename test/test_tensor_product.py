@@ -4,6 +4,7 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
+import itertools
 import math
 import re
 import sys
@@ -16,10 +17,21 @@ import ufl
 import ffcx.analysis
 import ffcx.codegeneration.jit
 import ffcx.compiler
+import ffcx.ir.elementtables
 import ffcx.ir.representation
 import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
+from ffcx.element_interface import basix_index
+from ffcx.ir.elementtables import (
+    TensorProductTablePlaceholder,
+    analyse_table_type,
+    analyse_tensor_product_table_type,
+    clamp_table_small_numbers,
+)
+
+# Defaults of the table_rtol and table_atol options
+TABLE_TOL = {"rtol": 1e-6, "atol": 1e-9}
 
 
 def cell_to_gdim(cell_type):
@@ -35,12 +47,14 @@ def cell_to_gdim(cell_type):
 def create_tensor_product_element(cell_type, degree, variant, shape=None):
     """Create tensor product element."""
     family = basix.ElementFamily.P
-    element = basix.create_tp_element(family, cell_type, degree, variant)
-    uflelement = basix.ufl.wrap_element(element)
-    if shape is None:
-        return uflelement
-    else:
-        return basix.ufl.blocked_element(uflelement, shape=shape)
+    return basix.ufl.element(
+        family,
+        cell_type,
+        degree,
+        variant,
+        shape=shape,
+        dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
+    )
 
 
 # Sum factorise whenever possible, however few the dofs, to test the contraction
@@ -431,6 +445,84 @@ def test_sum_factorisation_min_speedup(name, P, expected):
     assert sum_factorised(form, "float64", sum_factorization="always")
 
 
+@pytest.mark.parametrize("cell_type", [basix.CellType.quadrilateral, basix.CellType.hexahedron])
+@pytest.mark.parametrize("entity_ordered", [False, True])
+@pytest.mark.parametrize("scales,transposed", [((2.0, 2.0), True), ((2.0, 3.0), False)])
+def test_sum_factorisation_transposed_rows(
+    cell_type, entity_ordered, scales, transposed, compile_args, tmp_path
+):
+    """A block equal to the transpose of another is updated from that block's sums.
+
+    The blocks coupling components 0 and 1 have exchanged tables. With equal
+    scales they are transposes of each other; with different scales they
+    are not, and each is contracted.
+    """
+    form, _ = sum_factorisation_forms(cell_type, 2, entity_ordered)["vector_laplace"]
+    uw, vw = form.arguments()[::-1]
+    a, b = scales
+    form = (
+        ufl.inner(ufl.grad(uw), ufl.grad(vw))
+        + a * uw[0].dx(1) * vw[1].dx(0)
+        + b * uw[1].dx(0) * vw[0].dx(1)
+    ) * ufl.dx
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("row also gives blocks equal to its transpose" in source) == transposed
+    args = (form, 0, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "name,cell_type,P,halved",
+    [
+        ("laplace", basix.CellType.hexahedron, 2, True),
+        ("laplace", basix.CellType.hexahedron, 3, True),
+        ("coefficient_mass", basix.CellType.hexahedron, 2, False),
+        # Halving saves one of four terms, too little for the transposed updates
+        ("laplace", basix.CellType.quadrilateral, 3, False),
+        ("laplace", basix.CellType.quadrilateral, 4, False),
+        # The row updates three blocks
+        ("vector_laplace", basix.CellType.hexahedron, 2, False),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_symmetric_rows(
+    name, cell_type, P, halved, entity_ordered, compile_args, tmp_path
+):
+    """A symmetric block sums half its terms and adds that and its transpose."""
+    form, num_coefficients = sum_factorisation_forms(cell_type, P, entity_ordered)[name]
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("the row sums half of each block" in source) == halved
+    args = (form, num_coefficients, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "cell_type,P,classes",
+    [
+        (basix.CellType.hexahedron, 1, True),
+        (basix.CellType.hexahedron, 2, True),
+        (basix.CellType.hexahedron, 3, True),
+        # Stages on quadrilaterals are too short to pay
+        (basix.CellType.quadrilateral, 2, False),
+    ],
+)
+@pytest.mark.parametrize("entity_ordered", [False, True])
+def test_sum_factorisation_row_classes(
+    cell_type, P, classes, entity_ordered, compile_args, tmp_path
+):
+    """Component blocks with the same tables share one loop nest over stacked factors."""
+    form, num_coefficients = sum_factorisation_forms(cell_type, P, entity_ordered)["elasticity"]
+    options = ffcx.options.get_options({"scalar_type": "float64", **FORCE_SUM_FACTORISATION})
+    (_, source), _ = ffcx.compiler.compile_ufl_objects([form], options=options)
+    assert ("rows with the same tables" in source) == classes
+    # Their stages begin at compiler barriers
+    assert ("FFCX_COMPILER_BARRIER;" in source) == classes
+    args = (form, num_coefficients, cell_type, "float64")
+    assert_matches_fused_loop(args, compile_args, tmp_path)
+
+
 @pytest.mark.parametrize(
     "name,cell_type,unrolled",
     [
@@ -792,3 +884,111 @@ def test_sum_factorised_interpolation(cell_type, compile_args, tmp_path):
         any(o.startswith("pw") for o in output) and any(o.startswith("w") for o in output)
         for output in outputs
     )
+
+
+@pytest.mark.parametrize("P", [1, 2, 3])
+@pytest.mark.parametrize("cell_type", [basix.CellType.quadrilateral, basix.CellType.hexahedron])
+def test_tensor_product_table_type(cell_type, P):
+    """The table type derived from the 1D factors matches the one of the full table."""
+    d = cell_to_gdim(cell_type)
+    element = create_tensor_product_element(
+        cell_type, P, basix.LagrangeVariant.gll_warped
+    ).basix_element
+    factor = element.get_tensor_product_representation()[0][0]
+    rules = [basix.make_quadrature(basix.CellType.interval, q)[0] for q in (0, 1, 2 * P)]
+    # Collocated with the dofs, giving quadrature tables
+    rules.append(basix.create_lattice(basix.CellType.interval, P, basix.LatticeType.gll, True))
+    for x in rules:
+        points = np.array(list(itertools.product(*[x[:, 0]] * d)))
+        for derivatives in itertools.product(range(3), repeat=d):
+            if sum(derivatives) > 2:
+                continue
+            table = element.tabulate(sum(derivatives), points)[basix_index(derivatives)][..., 0]
+            table = clamp_table_small_numbers(table.reshape(1, 1, *table.shape), **TABLE_TOL)
+            factors = [
+                factor.tabulate(n, x)[n][..., 0].reshape(1, 1, x.shape[0], -1) for n in derivatives
+            ]
+            assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == analyse_table_type(
+                table, **TABLE_TOL
+            )
+
+
+def test_tensor_product_table_type_clamped_to_zero():
+    """Factors whose products all clamp to zero give a zero table."""
+    rng = np.random.default_rng(0)
+    factors = [1e-5 * (1 + rng.random((1, 1, 3, 2))) for _ in range(2)]
+    full = np.einsum("pi,qj->pqij", factors[0][0, 0], factors[1][0, 0]).reshape(1, 1, 9, 4)
+    assert analyse_table_type(clamp_table_small_numbers(full, **TABLE_TOL), **TABLE_TOL) == "zeros"
+    assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == "zeros"
+
+
+def test_tensor_product_table_type_small_factor():
+    """A factor entry below the tolerance can give a product above it."""
+    factors = [np.full((1, 1, 2, 1), 1e-10), np.full((1, 1, 2, 1), 1e2)]
+    full = np.full((1, 1, 4, 1), 1e-8)
+    assert analyse_table_type(clamp_table_small_numbers(full, **TABLE_TOL), **TABLE_TOL) == "fixed"
+    assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == "fixed"
+
+
+def test_tensor_product_table_type_varying_factor():
+    """A factor varying within the tolerance can give a product varying beyond it."""
+    factors = [np.array([0.0, 1e-9]).reshape(1, 1, 2, 1), np.full((1, 1, 1, 1), 1e2)]
+    full = np.array([0.0, 1e-7]).reshape(1, 1, 2, 1)
+    assert (
+        analyse_table_type(clamp_table_small_numbers(full, **TABLE_TOL), **TABLE_TOL) == "uniform"
+    )
+    assert analyse_tensor_product_table_type(factors, **TABLE_TOL) == "uniform"
+
+
+def test_deferred_table_type_from_unclamped_factors(monkeypatch):
+    """Clamping the tensor factors leaves the factors the table type is derived from."""
+    form, _ = sum_factorisation_forms(basix.CellType.quadrilateral, 2)["coefficient_mass"]
+    clamp = ffcx.ir.elementtables.clamp_table_small_numbers
+    analyse = ffcx.ir.elementtables.analyse_tensor_product_table_type
+    clamped = []
+    analysed = []
+
+    def record_clamp(*args, **kwargs):
+        table = clamp(*args, **kwargs)
+        clamped.append(table)
+        return table
+
+    def record_analyse(factors, *args, **kwargs):
+        analysed.extend(factors)
+        return analyse(factors, *args, **kwargs)
+
+    monkeypatch.setattr(ffcx.ir.elementtables, "clamp_table_small_numbers", record_clamp)
+    monkeypatch.setattr(ffcx.ir.elementtables, "analyse_tensor_product_table_type", record_analyse)
+    assert sum_factorised(form, "float64")
+    assert analysed
+    assert not any(np.shares_memory(a, c) for a in analysed for c in clamped)
+
+
+def test_tensor_product_table_placeholder():
+    """The placeholder of a table that isn't formed has a shape but no values."""
+    table = TensorProductTablePlaceholder((1, 1, 9, 4), lambda: np.zeros((1, 1, 9, 4)))
+    assert table.shape == (1, 1, 9, 4)
+    with pytest.raises(RuntimeError):
+        np.asarray(table)
+    with pytest.raises(RuntimeError):
+        table[0]
+
+
+def test_sum_factorisation_defers_full_tables(monkeypatch):
+    """The tensor product basis is tabulated whole only for the fused-loop fallback."""
+    cell_type = basix.CellType.quadrilateral
+    form, _ = sum_factorisation_forms(cell_type, 3)["coefficient_mass"]
+    original_tabulation = ffcx.ir.elementtables.get_ffcx_table_values
+    tabulated_basis_points = []
+
+    def record_tabulation(points, cell, integral_type, element, *args):
+        if element == form.arguments()[0].ufl_element():
+            tabulated_basis_points.append(len(points))
+        return original_tabulation(points, cell, integral_type, element, *args)
+
+    monkeypatch.setattr(ffcx.ir.elementtables, "get_ffcx_table_values", record_tabulation)
+    assert sum_factorised(form, "float64")
+    assert not tabulated_basis_points
+
+    assert not sum_factorised(form, "float64", sum_factorization_stack_limit=1)
+    assert tabulated_basis_points and min(tabulated_basis_points) > 1

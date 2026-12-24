@@ -38,8 +38,10 @@ implementation_pre = """
 
 // The integer-order Bessel functions jn/yn are XSI extensions rather than ISO
 // C, and glibc's <math.h> hides them in strict ISO mode (e.g. -std=c17). Ask
-// for the XSI declarations before any system header is included.
-#ifndef _XOPEN_SOURCE
+// for the XSI declarations before any system header is included. Not for
+// C++: g++ and clang++ define _GNU_SOURCE on glibc, and on macOS the macro
+// hides C11 declarations (e.g. quick_exit) that GCC's <cstdlib> requires.
+#if !defined(_XOPEN_SOURCE) && !defined(__cplusplus)
 #define _XOPEN_SOURCE 700
 #endif
 
@@ -87,8 +89,46 @@ implementation_pre = """
 #endif
 #endif
 
+// Mark a point that no memory access is moved across. GCC's value
+// numbering walks back from each load over earlier stores, which in long
+// sum-factorised kernels costs more compile time than the rest of the
+// optimisation; a barrier ends the walk. Each contraction stage reads
+// only arrays the stages before it have finished writing, so nothing
+// across the barrier is lost. Other compilers need no barrier.
+#ifndef FFCX_COMPILER_BARRIER
+#if defined(__GNUC__)
+#define FFCX_COMPILER_BARRIER __asm__ volatile("" ::: "memory")
+#else
+#define FFCX_COMPILER_BARRIER
+#endif
+#endif
+
+// Allow this file to be compiled as C++, e.g. so that the kernels can be
+// inlined into C++ code. `restrict` is not a C++ keyword; map it to the
+// compiler extension, unless the includer already has. This follows the
+// system includes, as MSVC's <stdlib.h> uses `__declspec(restrict)`.
+#ifdef __cplusplus
+#ifndef restrict
+#define FFCX_UNDEF_RESTRICT
+#if defined(__GNUC__) || defined(_MSC_VER)
+#define restrict __restrict
+#else
+#define restrict
+#endif
+#endif
+extern "C" {{
+#endif
+
 """
 
 
 libraries: list[str] = [] if sys.platform.startswith("win32") else ["m"]
-implementation_post = ""
+implementation_post = """
+#ifdef __cplusplus
+}}
+#ifdef FFCX_UNDEF_RESTRICT
+#undef restrict
+#undef FFCX_UNDEF_RESTRICT
+#endif
+#endif
+"""

@@ -15,12 +15,15 @@ import ufl
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
+from ffcx.codegeneration.access import FFCXBackendAccess
 from ffcx.codegeneration.optimizer import expr_key, unroll_loop
+from ffcx.codegeneration.symbols import FFCXBackendSymbols
 from ffcx.definitions import entity_types
 from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
 from ffcx.ir.representationutils import QuadratureRule
 from ffcx.ir.sumfactorisation import evaluation_order
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -33,6 +36,9 @@ _MAX_UNROLLED_SPARSE_COEFFICIENT_DOFS = 20
 # Expose small 1D reductions and at most one Q2 hex's worth of stage entries.
 _MAX_UNROLLED_FACTOR_SIZE = 3
 _MAX_UNROLLED_EVALUATION_SIZE = 27
+
+
+_StageKey: typing.TypeAlias = tuple[str | int | tuple[object, ...], ...]
 
 
 def _should_unroll_coordinate_dofs(num_dofs: int, has_tensor_factorisation: bool) -> bool:
@@ -98,16 +104,19 @@ def _terminal_section(
     )
 
 
-def create_quadrature_index(quadrature_rule, quadrature_index_symbol):
+def create_quadrature_index(
+    quadrature_rule: QuadratureRule | None, quadrature_index_symbol: L.Symbol
+) -> L.MultiIndex:
     """Create a multi index for the quadrature loop."""
     ranges = [0]
     name = quadrature_index_symbol.name
     indices = [L.Symbol(name, dtype=L.DataType.INT)]
-    if quadrature_rule:
+    if quadrature_rule is not None:
         ranges = [quadrature_rule.weights.size]
-        if quadrature_rule.has_tensor_factors:
-            dim = len(quadrature_rule.tensor_factors)
-            ranges = [factor[1].size for factor in quadrature_rule.tensor_factors]
+        factors = quadrature_rule.tensor_factors
+        if factors is not None:
+            dim = len(factors)
+            ranges = [weights.size for _, weights in factors]
             indices = [L.Symbol(name + f"{i}", dtype=L.DataType.INT) for i in range(dim)]
 
     return L.MultiIndex(indices, ranges)
@@ -167,11 +176,18 @@ class FFCXBackendDefinitions:
     handler_lookup: dict[
         ufl.core.ufl_type.UFLType,
         typing.Callable[
-            [ModifiedTerminal, UniqueTableReferenceT, QuadratureRule, L.Symbol], list[L.Section]
+            [ModifiedTerminal, UniqueTableReferenceT | None, QuadratureRule | None, L.LExpr],
+            list[L.Section],
         ],
     ]
 
-    def __init__(self, entity_type: entity_types, integral_type: str, access, options):
+    def __init__(
+        self,
+        entity_type: entity_types,
+        integral_type: str,
+        access: FFCXBackendAccess,
+        options: Options,
+    ):
         """Initialise."""
         # Store ir and options
         self.integral_type = integral_type
@@ -181,7 +197,7 @@ class FFCXBackendDefinitions:
 
         # Stages of sum-factorised evaluations, by quadrature rule, dofs and
         # the 1D tables contracted with, shared by the terminals of a kernel
-        self._stages: dict[tuple, L.Symbol] = {}
+        self._stages: dict[_StageKey, L.Symbol] = {}
 
         # called, depending on the first argument type.
         self.handler_lookup = {
@@ -204,16 +220,16 @@ class FFCXBackendDefinitions:
         }
 
     @property
-    def symbols(self):
+    def symbols(self) -> FFCXBackendSymbols:
         """Return formatter."""
         return self.access.symbols
 
     def get(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return the sections defining a terminal."""
         # Call appropriate handler, depending on the type of terminal
@@ -236,11 +252,12 @@ class FFCXBackendDefinitions:
     def coefficient(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for coefficients."""
+        assert tabledata is not None
         # For applying tensor product to coefficients, we need to know
         # if the coefficient has a tensor factorisation and if the
         # quadrature rule has a tensor factorisation. If both are true,
@@ -258,7 +275,6 @@ class FFCXBackendDefinitions:
         bs = tabledata.block_size
         begin = tabledata.offset
         assert bs is not None
-        assert begin is not None
         end = begin + bs * (num_dofs - 1) + 1
 
         if ttype == "zeros":
@@ -271,8 +287,10 @@ class FFCXBackendDefinitions:
             return []
 
         assert begin < end
+        assert isinstance(access, L.Symbol)
 
         if tabledata.has_tensor_factorisation:
+            assert quadrature_rule is not None
             dofs = self.symbols.coefficient_dof_access(mt.terminal, begin)
             return self._sum_factorised_lincomb(
                 mt, tabledata, quadrature_rule, access, dofs, bs, L.DataType.SCALAR
@@ -287,7 +305,7 @@ class FFCXBackendDefinitions:
             not tabledata.has_tensor_factorisation
             and num_dofs <= _MAX_UNROLLED_SPARSE_COEFFICIENT_DOFS
         ):
-            active = np.flatnonzero(tabledata.values.any(axis=(0, 1, 2)))
+            active = np.flatnonzero(tabledata.array.any(axis=(0, 1, 2)))
             domain = ufl.domain.extract_unique_domain(mt.terminal)
             assert isinstance(domain, ufl.Mesh)
             unroll_dense = (
@@ -296,8 +314,8 @@ class FFCXBackendDefinitions:
             )
             constant = tabledata.is_piecewise and tabledata.is_uniform and not tabledata.is_permuted
             if len(active) < num_dofs or unroll_dense or constant:
-                terms = []
-                tables = []
+                terms: list[L.LExpr] = []
+                tables: list[L.Symbol] = []
                 for k in active:
                     ic_k = L.MultiIndex([L.LiteralInt(int(k))], [num_dofs])
                     FE, term_tables = self.access.table_access(
@@ -352,11 +370,14 @@ class FFCXBackendDefinitions:
     def _define_coordinate_dofs_lincomb(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Define x or J as a linear combination of coordinate dofs with given table data."""
+        assert tabledata is not None
+        assert isinstance(access, L.Symbol)
+
         # Get properties of domain
         domain = ufl.domain.extract_unique_domain(mt.terminal)
         assert isinstance(domain, ufl.Mesh)
@@ -365,7 +386,6 @@ class FFCXBackendDefinitions:
 
         num_dofs = tabledata.values.shape[3]
         begin = tabledata.offset
-        assert begin is not None
 
         assert num_scalar_dofs == num_dofs
 
@@ -426,6 +446,7 @@ class FFCXBackendDefinitions:
             closure_index = closure_table[perm][entity]
 
         if closure_table is None and tabledata.has_tensor_factorisation:
+            assert quadrature_rule is not None
             return self._sum_factorised_lincomb(
                 mt,
                 tabledata,
@@ -439,11 +460,11 @@ class FFCXBackendDefinitions:
         # Map a submesh-local scalar dof index to its coordinate_dofs index.
         if closure_table is None:
 
-            def _dof(local_index):
+            def _dof(local_index: L.LExpr | int) -> L.LExpr | int:
                 return local_index
         else:
 
-            def _dof(local_index):
+            def _dof(local_index: L.LExpr | int) -> L.LExpr | int:
                 return closure_index[local_index]
 
         code: list[L.LNode]
@@ -486,7 +507,7 @@ class FFCXBackendDefinitions:
             groups = (
                 [(k, [(k, 1.0)]) for k in range(num_dofs)]
                 if constant_table or num_dofs <= 4
-                else _coordinate_basis_groups(tabledata.values)
+                else _coordinate_basis_groups(tabledata.array)
             )
             for k, members in groups:
                 ic_k = L.MultiIndex([L.LiteralInt(k)], [num_dofs])
@@ -561,7 +582,9 @@ class FFCXBackendDefinitions:
             factor.values.shape[2] == n for factor, n in zip(tabledata.tensor_factors, iq.sizes)
         )
 
-        def loop(name: str, extent: int):
+        def loop(
+            name: str, extent: int
+        ) -> tuple[L.Symbol | L.LiteralInt, typing.Callable[[list[L.LNode]], list[L.LNode]]]:
             """Return a loop index and a function wrapping a body in its loop.
 
             A loop of one iteration is left out, its index being zero.
@@ -577,7 +600,7 @@ class FFCXBackendDefinitions:
         code: list[L.LNode] = []
         # Terminals reading the same dofs with the same 1D tables, such as x
         # and the derivatives of x, share their first stages
-        key: tuple = (quadrature_rule.id(), expr_key(dofs), stride)
+        key: _StageKey = (quadrature_rule.id(), expr_key(dofs), stride)
         code += [
             L.Comment(f"--- {type(mt.terminal).__name__} component: {access.name} ---"),
             L.Comment(
@@ -625,7 +648,8 @@ class FFCXBackendDefinitions:
             """Describe logical tensor axes before and after this dof contraction."""
 
             def layout(done: set[int]) -> str:
-                axes, shape = [], []
+                axes: list[str] = []
+                shape: list[int] = []
                 for d in range(dim):
                     if d in done:
                         if num_points[d] == 1:
@@ -712,7 +736,8 @@ class FFCXBackendDefinitions:
             point_code: list[L.LNode] = []
             for point_index in points:
                 i = L.Symbol("sfc_i", dtype=L.DataType.INT)
-                initial, updates = [], []
+                initial: list[L.LNode] = []
+                updates: list[L.LNode] = []
                 for lane in range(width):
                     point = b * width + lane
                     out = stage[(a * num_points[d] + point_index) * inner + point]
@@ -731,7 +756,7 @@ class FFCXBackendDefinitions:
                             assert isinstance(index, L.LiteralInt)
                             table = L.LiteralFloat(
                                 tabledata.tensor_factors[d].values[
-                                    0, 0, int(point_index.value), int(index.value)
+                                    0, 0, point_index.value, index.value
                                 ]
                             )
                             if L.is_zero_lexpr(table):
@@ -802,9 +827,9 @@ class FFCXBackendDefinitions:
     def spatial_coordinate(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for the physical spatial coordinates.
 
@@ -828,9 +853,9 @@ class FFCXBackendDefinitions:
     def jacobian(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for the Jacobian of x(X)."""
         return self._define_coordinate_dofs_lincomb(mt, tabledata, quadrature_rule, access)
@@ -838,9 +863,9 @@ class FFCXBackendDefinitions:
     def pass_through(
         self,
         mt: ModifiedTerminal,
-        tabledata: UniqueTableReferenceT,
-        quadrature_rule: QuadratureRule,
-        access: L.Symbol,
+        tabledata: UniqueTableReferenceT | None,
+        quadrature_rule: QuadratureRule | None,
+        access: L.LExpr,
     ) -> list[L.Section]:
         """Return definition code for pass through terminals."""
         return []

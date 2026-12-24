@@ -1,7 +1,9 @@
 """Optimizer."""
 
 import math
+import typing
 from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.ir.representationutils import QuadratureRule
@@ -73,12 +75,12 @@ def reciprocal_cse_statements(
     """
     # Keyed by the divisor's structural identity (`expr_key`), not the LExpr
     # itself: a literal divisor is a `LiteralFloat`, which has no `__hash__`.
-    divisor_counts: dict[tuple, int] = defaultdict(int)
+    divisor_counts: dict[_FactorKey, int] = defaultdict(int)
     for stmt in statements:
         if isinstance(stmt, L.VariableDecl) and isinstance(stmt.value, L.Div):
             divisor_counts[expr_key(stmt.value.rhs)] += 1
 
-    recip_symbols: dict[tuple, L.Symbol] = {}
+    recip_symbols: dict[_FactorKey, L.Symbol] = {}
     counter = 0
     new_statements: list[L.LNode] = []
     for stmt in statements:
@@ -109,7 +111,7 @@ def reciprocal_cse(section: L.Section) -> L.Section:
     return section
 
 
-def children(node) -> list:
+def children(node: object) -> list[L.LNode]:
     """Return the direct sub-nodes of a statement or expression."""
     if isinstance(node, list):
         return node
@@ -239,7 +241,7 @@ def power_of_two_cse_statements(
     return new_statements
 
 
-def _collect_referenced_names(node, out: set[str]) -> None:
+def _collect_referenced_names(node: object, out: set[str]) -> None:
     """Recursively collect every symbol name read anywhere in a code tree."""
     if isinstance(node, L.Symbol):
         out.add(node.name)
@@ -247,7 +249,15 @@ def _collect_referenced_names(node, out: set[str]) -> None:
         _collect_referenced_names(child, out)
 
 
-def _drop_unreferenced(node, dead: set[str]):
+@typing.overload
+def _drop_unreferenced(node: list[L.LNode], dead: set[str]) -> list[L.LNode]: ...
+
+
+@typing.overload
+def _drop_unreferenced(node: L.LNode, dead: set[str]) -> L.LNode: ...
+
+
+def _drop_unreferenced(node: L.LNode | list[L.LNode], dead: set[str]) -> L.LNode | list[L.LNode]:
     """Recursively rebuild a code tree, dropping VariableDecls named in `dead`."""
     if isinstance(node, list):
         return [
@@ -284,7 +294,7 @@ def scalar_declaration_names(code: list[L.LNode]) -> set[str]:
     """
     names: set[str] = set()
 
-    def visit(node) -> None:
+    def visit(node: object) -> None:
         if isinstance(node, list):
             for child in node:
                 visit(child)
@@ -437,12 +447,12 @@ def get_statements(statement: L.Statement | L.StatementList) -> list[L.LNode]:
         List of statements.
     """
     if isinstance(statement, L.StatementList):
-        return [statement.expr for statement in statement.statements]
+        return [typing.cast(L.Statement, child).expr for child in statement.statements]
     else:
         return [statement.expr]
 
 
-def check_dependency(statement: L.Statement, index: L.Symbol) -> bool:
+def check_dependency(statement: L.LExpr, index: L.LExpr) -> bool:
     """Check if a statement depends on a given index.
 
     Args:
@@ -470,7 +480,10 @@ def check_dependency(statement: L.Statement, index: L.Symbol) -> bool:
     return False
 
 
-def expr_key(expr) -> tuple:
+_FactorKey: typing.TypeAlias = tuple[object, ...]
+
+
+def expr_key(expr: object) -> _FactorKey:
     """Hashable identity of an expression, used to recognise equal factors.
 
     LNodes expressions are not generally hashable, so build a structural key
@@ -521,23 +534,25 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
 
     # Get statements in the inner loop
     outer_loop = section.statements[0]
+    assert isinstance(outer_loop, L.ForRange)
     inner_loop = outer_loop.body.statements[0]
+    assert isinstance(inner_loop, L.ForRange)
 
     # Collect all expressions in the inner loop by corresponding RHS
     expressions = defaultdict(list)
     for body in inner_loop.body.statements:
+        assert isinstance(body, (L.Statement, L.StatementList))
         statements = get_statements(body)
         assert isinstance(statements, list)
         for statement in statements:
             assert isinstance(statement, L.AssignAdd)  # Expecting AssignAdd
-            rhs = statement.rhs
-            assert isinstance(rhs, L.Product)  # Expecting Sum
             lhs = statement.lhs
             assert isinstance(lhs, L.ArrayAccess)  # Expecting ArrayAccess
-            expressions[lhs].append(rhs)
+            expressions[lhs].append(statement.rhs)
 
     pre_loop: list[L.LNode] = []
     inner_body: list[L.LNode] = []
+    assert isinstance(outer_loop.begin, L.LiteralInt) and isinstance(outer_loop.end, L.LiteralInt)
     size = outer_loop.end.value - outer_loop.begin.value
     # Every hoisted temp's assignment is collected here and emitted as one
     # shared loop below, rather than one ForRange per temp -- many small
@@ -546,17 +561,20 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
     # Structural key of an already-hoisted expression -> its temp symbol, so
     # identical hoisted expressions (e.g. vector Poisson's diagonal blocks)
     # are computed once instead of once per block entry.
-    seen_hoisted: dict[tuple, L.Symbol] = {}
+    seen_hoisted: dict[_FactorKey, L.Symbol] = {}
     for lhs, rhs in expressions.items():
         # Group terms by the factors that stay in the inner loop: terms
         # sharing them differ only in what's hoisted, so one temporary can
         # hold their sum and the entry needs a single update.
-        groups: dict[tuple, tuple[list, list]] = {}
+        groups: dict[tuple[_FactorKey, ...], tuple[list[L.LExpr], list[L.LExpr]]] = {}
         terms: list[L.LExpr] = []
         for r in rhs:
             hoist_candidates = []
             keep = []
-            for arg in r.args:
+            # A single factor (e.g. a constant point-cell table folded away)
+            # has nothing to hoist and is kept unchanged below
+            factors = r.args if isinstance(r, L.Product) else [r]
+            for arg in factors:
                 if check_dependency(arg, inner_loop.index):
                     keep.append(arg)
                 else:
@@ -605,6 +623,9 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
     return section
 
 
+_Polynomial: typing.TypeAlias = dict[tuple[_FactorKey, ...], complex | float | int]
+
+
 def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     """Factor bounded scalar polynomials and reuse equivalent expressions.
 
@@ -623,7 +644,7 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     max_factors = 8
     uses: Counter[str] = Counter()
 
-    def count(expr):
+    def count(expr: object) -> None:
         if isinstance(expr, L.Symbol):
             uses[expr.name] += 1
         for child in children(expr):
@@ -634,17 +655,17 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             count(stmt.value)
 
     # A polynomial maps a sorted tuple of atomic factor keys to a coefficient.
-    expanded: dict[str, dict[tuple, complex | float | int]] = {}
-    atoms: dict[tuple, L.LExpr] = {}
+    expanded: dict[str, _Polynomial] = {}
+    atoms: dict[_FactorKey, L.LExpr] = {}
     output: list[L.LNode] = []
-    seen: dict[tuple, L.Symbol] = {}
+    seen: dict[_FactorKey, L.Symbol] = {}
 
-    def atom(expr):
+    def atom(expr: L.LExpr) -> _Polynomial:
         key = expr_key(expr)
         atoms[key] = expr
         return {(key,): 1}
 
-    def polynomial(expr):
+    def polynomial(expr: L.LExpr) -> _Polynomial:
         if isinstance(expr, L.Symbol):
             return expanded[expr.name] if expr.name in expanded else atom(expr)
         if isinstance(expr, L.LiteralInt | L.LiteralFloat):
@@ -662,7 +683,7 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             lhs, rhs = polynomial(expr.lhs), polynomial(expr.rhs)
             if len(lhs) * len(rhs) > max_terms:
                 return atom(expr)
-            result = {}
+            result: _Polynomial = {}
             for lk, lv in lhs.items():
                 for rk, rv in rhs.items():
                     key = tuple(sorted(lk + rk, key=repr))
@@ -672,27 +693,26 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
             return {key: value / expr.rhs.value for key, value in polynomial(expr.lhs).items()}
         return atom(expr)
 
-    def literal(value):
+    def literal(value: complex | float | int) -> L.LExpr:
         return L.LiteralFloat(value) if isinstance(value, complex) else L.as_lexpr(value)
 
-    def product(args):
-        return L.as_lexpr(L.float_product(args))
-
-    def build(terms):
+    def build(terms: _Polynomial) -> L.LExpr:
         if not terms:
             return L.LiteralFloat(0.0)
         if len(terms) == 1:
             ((key, value),) = terms.items()
-            return product([literal(value), *[atoms[arg] for arg in key]])
+            return L.float_product([literal(value), *[atoms[arg] for arg in key]])
         counts = Counter(arg for key in terms for arg in sorted(set(key), key=repr))
 
-        def priority(key):
-            reuse = uses[atoms[key].name] if isinstance(atoms[key], L.Symbol) else 0
+        def priority(key: _FactorKey) -> tuple[int, int]:
+            factor = atoms[key]
+            reuse = uses[factor.name] if isinstance(factor, L.Symbol) else 0
             return counts[key], reuse
 
         best = max(counts, key=priority, default=None)
         if best is not None and counts[best] > 1:
-            group, rest = {}, {}
+            group: _Polynomial = {}
+            rest: _Polynomial = {}
             for key, value in terms.items():
                 if best in key:
                     factors = list(key)
@@ -700,11 +720,11 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
                     group[tuple(factors)] = value
                 else:
                     rest[key] = value
-            term = product([atoms[best], build(group)])
+            term = L.float_product([atoms[best], build(group)])
             return L.Sum([term, build(rest)]) if rest else term
         return L.Sum(
             [
-                product([literal(value), *[atoms[arg] for arg in key]])
+                L.float_product([literal(value), *[atoms[arg] for arg in key]])
                 for key, value in terms.items()
             ]
         )
@@ -730,35 +750,52 @@ def factor_scalar_sums(statements: list[L.LNode]) -> list[L.LNode]:
     return output
 
 
-def map_expressions(node, fn):
+@typing.overload
+def map_expressions(node: L.LExpr, fn: Callable[[L.LNode], L.LNode | None]) -> L.LExpr: ...
+
+
+@typing.overload
+def map_expressions(node: L.LNode, fn: Callable[[L.LNode], L.LNode | None]) -> L.LNode: ...
+
+
+@typing.overload
+def map_expressions(
+    node: Sequence[L.LNode], fn: Callable[[L.LNode], L.LNode | None]
+) -> list[L.LNode]: ...
+
+
+def map_expressions(
+    node: L.LNode | Sequence[L.LNode], fn: Callable[[L.LNode], L.LNode | None]
+) -> L.LNode | list[L.LNode]:
     """Rebuild a statement or expression tree, replacing nodes with ``fn``.
 
     ``fn`` returns a replacement for a node or ``None`` to keep it and
     rebuild its operands.
     """
-    if isinstance(node, list):
+    if isinstance(node, Sequence):
         return [map_expressions(n, fn) for n in node]
     replacement = fn(node)
     if replacement is not None:
+        assert not isinstance(node, L.LExpr) or isinstance(replacement, L.LExpr)
         return replacement
     if isinstance(node, L.Section):
         return L.Section(
             node.name,
-            map_expressions(list(node.statements), fn),
-            map_expressions(list(node.declarations), fn),
+            map_expressions(node.statements, fn),
+            typing.cast(list[L.Declaration], map_expressions(node.declarations, fn)),
             node.input,
             node.output,
             node.annotations,
             node.description,
         )
     if isinstance(node, L.StatementList):
-        return type(node)(map_expressions(list(node.statements), fn))
+        return type(node)(map_expressions(node.statements, fn))
     if isinstance(node, L.ForRange):
         return L.ForRange(
             node.index,
             node.begin,
             node.end,
-            map_expressions(list(node.body.statements), fn),
+            map_expressions(node.body.statements, fn),
             keep_rolled=node.keep_rolled,
             no_vectorize=node.no_vectorize,
             vectorize_across=node.vectorize_across,
@@ -791,7 +828,21 @@ def map_expressions(node, fn):
     return node
 
 
-def substitute(node, symbol: L.Symbol, value: L.LExpr):
+@typing.overload
+def substitute(node: L.LExpr, symbol: L.Symbol, value: L.LExpr) -> L.LExpr: ...
+
+
+@typing.overload
+def substitute(node: L.LNode, symbol: L.Symbol, value: L.LExpr) -> L.LNode: ...
+
+
+@typing.overload
+def substitute(node: Sequence[L.LNode], symbol: L.Symbol, value: L.LExpr) -> list[L.LNode]: ...
+
+
+def substitute(
+    node: L.LNode | Sequence[L.LNode], symbol: L.Symbol, value: L.LExpr
+) -> L.LNode | list[L.LNode]:
     """Replace every occurrence of ``symbol`` in a statement or expression tree."""
     return map_expressions(
         node, lambda n: value if isinstance(n, L.Symbol) and n == symbol else None

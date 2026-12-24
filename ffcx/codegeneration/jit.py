@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-import importlib
+import importlib.machinery
+import importlib.util
 import io
 import logging
 import os
@@ -16,8 +17,10 @@ import sys
 import sysconfig
 import tempfile
 import time
+from collections.abc import Sequence
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import ModuleType
 
 import cffi
 import numpy as np
@@ -26,7 +29,9 @@ import ufl
 
 import ffcx
 import ffcx.naming
+from ffcx.codegeneration import get_include_path
 from ffcx.codegeneration.C.file_template import libraries as _libraries
+from ffcx.options import Options, _OptionValue
 
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
@@ -78,7 +83,7 @@ UFC_EXPRESSION_DECL = "\n".join(
 )
 
 
-def _compute_option_signature(options):
+def _compute_option_signature(options: Options) -> str:
     """Return options signature (some options should not affect signature)."""
     return str(sorted(options.items()))
 
@@ -87,10 +92,13 @@ def _compute_option_signature(options):
 # A module name signs the forms, options and compilation flags, so a repeat
 # lookup is the same generated code. The extension stays mapped once
 # imported, so an entry costs only a dict slot.
-_loaded_modules: dict[tuple[str, str], tuple[list, object]] = {}
+_CompiledModule = tuple[list[object], ModuleType]
+_JitResult = tuple[list[object], ModuleType, tuple[str | None, str | None]]
+_Expression = tuple[ufl.core.expr.Expr, npt.NDArray[np.floating]]
+_loaded_modules: dict[tuple[str, str], _CompiledModule] = {}
 
 
-def _load_extension_module(module_name, cache_dir):
+def _load_extension_module(module_name: str, cache_dir: Path) -> ModuleType | None:
     """Import a compiled extension module from ``cache_dir`` by name.
 
     The file name follows from the module name, so probe the candidate
@@ -109,9 +117,8 @@ def _load_extension_module(module_name, cache_dir):
         path = cache_dir / (module_name + suffix)
         if not path.is_file():
             continue
-        loader = importlib.machinery.ExtensionFileLoader(module_name, str(path))
-        spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
-        if spec is None:
+        spec = importlib.util.spec_from_file_location(module_name, path)
+        if spec is None or spec.loader is None:
             continue
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -119,7 +126,9 @@ def _load_extension_module(module_name, cache_dir):
     return None
 
 
-def get_cached_module(module_name, object_names, cache_dir, timeout):
+def get_cached_module(
+    module_name: str, object_names: Sequence[str], cache_dir: str | os.PathLike[str], timeout: int
+) -> _CompiledModule | tuple[None, None]:
     """Look for an existing C file and wait for compilation, or if it does not exist, create it."""
     cache_dir = Path(cache_dir)
 
@@ -162,7 +171,7 @@ def get_cached_module(module_name, object_names, cache_dir, timeout):
         )
 
 
-def _compilation_signature(cffi_extra_compile_args, cffi_debug):
+def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool) -> str:
     """Compute the compilation-inputs part of the signature.
 
     Used to avoid cache conflicts across Python versions, architectures, installs.
@@ -182,7 +191,7 @@ def _compilation_signature(cffi_extra_compile_args, cffi_debug):
 
 def compile_forms(
     forms: list[ufl.Form],
-    options: dict = {},
+    options: Options | dict[str, _OptionValue] | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
     cffi_extra_compile_args: list[str] | None = None,
@@ -190,7 +199,7 @@ def compile_forms(
     cffi_debug: bool = False,
     cffi_libraries: list[str] | None = None,
     visualise: bool | str | None = False,
-):
+) -> _JitResult:
     """Compile a list of UFL forms into UFCx Python objects.
 
     Args:
@@ -228,7 +237,7 @@ def compile_forms(
                         diagonal_form += block
                 if diagonal_form == 0:
                     raise RuntimeError("Diagonal form seems to be zero.")
-                forms[i] = diagonal_form  # type: ignore
+                forms[i] = diagonal_form
 
     # Get a signature for these forms
     module_name = "libffcx_forms_" + ffcx.naming.compute_signature(
@@ -243,13 +252,14 @@ def compile_forms(
         cache_dir = Path(cache_dir)
         obj, mod = get_cached_module(module_name, form_names, cache_dir, timeout)
         if obj is not None:
+            assert mod is not None
             return obj, mod, (None, None)
     else:
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
         decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)  # type: ignore
+            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
             + UFC_INTEGRAL_DECL
             + UFC_FORM_DECL
         )
@@ -285,8 +295,8 @@ def compile_forms(
 
 
 def compile_expressions(
-    expressions: list[tuple[ufl.core.expr.Expr, npt.NDArray[np.floating]]],
-    options: dict | None = None,
+    expressions: list[_Expression],
+    options: Options | dict[str, _OptionValue] | None = None,
     cache_dir: Path | None = None,
     timeout: int = 10,
     cffi_extra_compile_args: list[str] | None = None,
@@ -294,7 +304,7 @@ def compile_expressions(
     cffi_debug: bool = False,
     cffi_libraries: list[str] = [],
     visualise: bool | str | None = False,
-):
+) -> _JitResult:
     """Compile a list of UFL expressions into UFCx Python objects.
 
     Args:
@@ -325,13 +335,14 @@ def compile_expressions(
         cache_dir = Path(cache_dir)
         obj, mod = get_cached_module(module_name, expr_names, cache_dir, timeout)
         if obj is not None:
+            assert mod is not None
             return obj, mod, (None, None)
     else:
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
         decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)  # type: ignore
+            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
             + UFC_INTEGRAL_DECL
             + UFC_FORM_DECL
             + UFC_EXPRESSION_DECL
@@ -368,18 +379,18 @@ def compile_expressions(
 
 
 def _compile_objects(
-    decl,
-    ufl_objects,
-    object_names,
-    module_name,
-    options,
-    cache_dir,
-    cffi_extra_compile_args,
-    cffi_verbose,
-    cffi_debug,
-    cffi_libraries,
+    decl: str,
+    ufl_objects: list[ufl.Form] | list[_Expression],
+    object_names: list[str],
+    module_name: str,
+    options: Options,
+    cache_dir: Path,
+    cffi_extra_compile_args: list[str],
+    cffi_verbose: bool,
+    cffi_debug: bool,
+    cffi_libraries: list[str] | None,
     visualise: bool | str | None = False,
-):
+) -> str:
     import ffcx.compiler
 
     libraries = _libraries + cffi_libraries if cffi_libraries is not None else _libraries
@@ -413,7 +424,7 @@ def _compile_objects(
     ffibuilder.set_source(
         module_name,
         code_body,
-        include_dirs=[ffcx.codegeneration.get_include_path()],
+        include_dirs=[get_include_path()],
         extra_compile_args=cffi_final_compile_args,
         libraries=libraries,
     )
@@ -437,7 +448,7 @@ def _compile_objects(
     old_handlers = root_logger.handlers.copy()
     root_logger.handlers = [logging.StreamHandler(f)]
     with redirect_stdout(f):
-        ffibuilder.compile(tmpdir=cache_dir, verbose=True, debug=cffi_debug)
+        ffibuilder.compile(tmpdir=os.fspath(cache_dir), verbose=True, debug=cffi_debug)
     s = f.getvalue()
     if cffi_verbose:
         print(s)
@@ -458,7 +469,12 @@ def _compile_objects(
     return code_body
 
 
-def _load_objects(cache_dir, module_name, object_names, memoise=False):
+def _load_objects(
+    cache_dir: str | os.PathLike[str],
+    module_name: str,
+    object_names: Sequence[str],
+    memoise: bool = False,
+) -> _CompiledModule:
     """Import a freshly compiled module and pull out its objects.
 
     Args:

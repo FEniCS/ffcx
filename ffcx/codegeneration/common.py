@@ -28,12 +28,14 @@ class IntegralData(NamedTuple):
     names: list[str]
     ids: list[int]
     offsets: list[int]
-    domains: list[list[basix.CellType]]
+    domains: list[set[basix.CellType]]
 
 
 def integral_data(ir: FormIR) -> IntegralData:
     """Extracts sorted integral data from form."""
-    names, ids, domains = [], [], []
+    names: list[str] = []
+    ids: list[int] = []
+    domains: list[set[basix.CellType]] = []
     offsets = [0]
     # Note: the order of this list is defined by the enum ufcx_integral_type in ufcx.h
     for itg_type in ("cell", "exterior_facet", "interior_facet", "vertex", "ridge"):

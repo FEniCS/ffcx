@@ -56,6 +56,7 @@ from ffcx.ir.representationutils import (
     QuadratureRule,
     create_quadrature_points_and_weights,
 )
+from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
@@ -101,7 +102,7 @@ class FormIR(typing.NamedTuple):
     constant_names: list[str]
     finite_element_hashes: list[int]
     integral_names: dict[str, list[str]]
-    integral_domains: dict[str, list[basix.CellType]]
+    integral_domains: dict[str, list[set[basix.CellType]]]
     subdomain_ids: dict[str, list[int]]
 
 
@@ -288,7 +289,7 @@ def compute_ir(
     analysis: UFLData,
     object_names: dict[int, str],
     prefix: str,
-    options: dict[str, npt.DTypeLike | int | float | bool],
+    options: Options,
     visualise: str | None,
 ) -> DataIR:
     """Compute intermediate representation."""
@@ -359,7 +360,7 @@ def compute_ir(
     integral_domains = {
         i.expression.name: set(j[0] for j in i.expression.integrand.keys()) for a in irs for i in a
     }
-    diagonalise = TensorPart.from_str(str(options["part"]))
+    diagonalise = TensorPart.from_str(options["part"])
     ir_forms = [
         _compute_form_ir(
             fd,
@@ -409,8 +410,8 @@ def _compute_integral_ir(
     kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
     object_names: dict[int, str],
     prefix: str,
-    options,
-    visualise,
+    options: Options,
+    visualise: str | None,
 ) -> list[IntegralIR]:
     """Compute intermediate representation for form integrals.
 
@@ -637,7 +638,7 @@ def _compute_integral_ir(
             integral_type,
             entity_type,
             integrand_map,
-            expression_ir["tensor_shape"],
+            tuple(expression_ir["tensor_shape"]),
             options,
             visualise,
             integral_names[(form_index, itg_data_index)],
@@ -651,7 +652,9 @@ def _compute_integral_ir(
 
         # Fetch name
         expression_ir["name"] = integral_names[(form_index, itg_data_index)]
+        # pyrefly: ignore
         ir["expression"] = CommonExpressionIR(**expression_ir)
+        # pyrefly: ignore[missing-argument]
         irs.append(IntegralIR(**ir))
 
     return irs
@@ -693,58 +696,30 @@ def _compute_sub_kernel_irs(
 
 
 def _compute_form_ir(
-    form_data,
-    form_id,
-    prefix,
-    form_names,
-    integral_names,
-    integral_domains,
-    object_names,
+    form_data: FormData,
+    form_id: int,
+    prefix: str,
+    form_names: dict[int, str],
+    integral_names: dict[tuple[int, int], str],
+    integral_domains: dict[str, set[basix.CellType]],
+    object_names: dict[int, str],
     tensor_part: TensorPart,
 ) -> FormIR:
     """Compute intermediate representation of form."""
     logger.info(f"Computing IR for form {form_id}")
 
-    # Store id
-    ir = {"id": form_id}
-
-    # Compute common data
-    ir["name"] = form_names[form_id]
-
-    ir["signature"] = form_data.original_form.signature()
-    args = form_data.original_form.arguments()
+    form = form_data.original_form
+    args = form.arguments()
     if tensor_part == TensorPart.diagonal and len(args) == 2:
         assert args[0].ufl_function_space() == args[1].ufl_function_space(), (
             "Can only diagonalise forms with identical arguments."
         )
-        ir["rank"] = 1
+        rank = 1
     else:
-        ir["rank"] = len(form_data.original_form.arguments())
+        rank = len(args)
 
-    ir["num_coefficients"] = len(form_data.original_coefficient_positions)
-
-    ir["coefficient_names"] = [
-        object_names.get(id(obj), f"w{j}") for j, obj in enumerate(form_data.reduced_coefficients)
-    ]
-
-    ir["num_constants"] = len(form_data.original_form.constants())
-    ir["constant_ranks"] = [len(obj.ufl_shape) for obj in form_data.original_form.constants()]
-    ir["constant_shapes"] = [obj.ufl_shape for obj in form_data.original_form.constants()]
-
-    ir["constant_names"] = [
-        object_names.get(id(obj), f"c{j}")
-        for j, obj in enumerate(form_data.original_form.constants())
-    ]
-
-    ir["original_coefficient_positions"] = form_data.original_coefficient_positions
-
-    ir["finite_element_hashes"] = [
-        e.basix_hash() for e in form_data.argument_elements + form_data.coefficient_elements
-    ]
-
-    form_name = object_names.get(id(form_data.original_form), form_id)
-
-    ir["name_from_uflfile"] = f"form_{prefix}_{form_name}"
+    constants = form.constants()
+    form_name = object_names.get(id(form), form_id)
 
     # Store names of integrals and subdomain_ids for this form, grouped
     # by integral types since form points to all integrals it contains,
@@ -756,9 +731,11 @@ def _compute_form_ir(
         "vertex",
         "ridge",
     )
-    ir["subdomain_ids"] = {itg_type: [] for itg_type in ufcx_integral_types}
-    ir["integral_names"] = {itg_type: [] for itg_type in ufcx_integral_types}
-    ir["integral_domains"] = {itg_type: [] for itg_type in ufcx_integral_types}
+    subdomain_ids_by_type: dict[str, list[int]] = {itg_type: [] for itg_type in ufcx_integral_types}
+    names_by_type: dict[str, list[str]] = {itg_type: [] for itg_type in ufcx_integral_types}
+    domains_by_type: dict[str, list[set[basix.CellType]]] = {
+        itg_type: [] for itg_type in ufcx_integral_types
+    }
     for itg_index, itg_data in enumerate(form_data.integral_data):
         # UFL is using "otherwise" for default integrals (over whole mesh)
         # but FFCx needs integers, so otherwise = -1
@@ -767,13 +744,35 @@ def _compute_form_ir(
 
         if min(subdomain_ids) < -1:
             raise ValueError("Integral subdomain IDs must be non-negative.")
-        ir["subdomain_ids"][integral_type] += subdomain_ids
+        subdomain_ids_by_type[integral_type] += subdomain_ids
         for _ in range(len(subdomain_ids)):
             iname = integral_names[(form_id, itg_index)]
-            ir["integral_names"][integral_type] += [iname]
-            ir["integral_domains"][integral_type] += [integral_domains[iname]]
+            names_by_type[integral_type].append(iname)
+            domains_by_type[integral_type].append(integral_domains[iname])
 
-    return FormIR(**ir)
+    return FormIR(
+        id=form_id,
+        name=form_names[form_id],
+        signature=form.signature(),
+        rank=rank,
+        num_coefficients=len(form_data.original_coefficient_positions),
+        coefficient_names=[
+            object_names.get(id(obj), f"w{j}")
+            for j, obj in enumerate(form_data.reduced_coefficients)
+        ],
+        num_constants=len(constants),
+        constant_ranks=[len(obj.ufl_shape) for obj in constants],
+        constant_shapes=[obj.ufl_shape for obj in constants],
+        constant_names=[object_names.get(id(obj), f"c{j}") for j, obj in enumerate(constants)],
+        original_coefficient_positions=form_data.original_coefficient_positions,
+        finite_element_hashes=[
+            e.basix_hash() for e in form_data.argument_elements + form_data.coefficient_elements
+        ],
+        name_from_uflfile=f"form_{prefix}_{form_name}",
+        integral_names=names_by_type,
+        integral_domains=domains_by_type,
+        subdomain_ids=subdomain_ids_by_type,
+    )
 
 
 def _compute_expression_ir(
@@ -783,11 +782,11 @@ def _compute_expression_ir(
     is_sub_kernel: bool,
     prefix: str,
     analysis: UFLData,
-    options: dict,
+    options: Options,
     visualise: str | None,
-    object_names,
+    object_names: dict[int, str],
     kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
-):
+) -> ExpressionIR:
     """Compute intermediate representation of an Expression.
 
     Args:

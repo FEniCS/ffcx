@@ -6,22 +6,26 @@
 """Finite element interface."""
 
 import typing
+from collections.abc import Sequence
 
 import basix
 import basix.ufl
 import numpy as np
 import numpy.typing as npt
 from basix import CellType as _CellType
+from basix.finite_element import FiniteElement
+
+_Factors = list[FiniteElement[np.float32]] | list[FiniteElement[np.float64]]
 
 
-def basix_index(indices: tuple[int]) -> int:
+def basix_index(indices: tuple[int, ...]) -> int:
     """Get the Basix index of a derivative."""
     return basix.index(*indices)
 
 
 def create_quadrature(
-    cellname: str, degree: int, rule: str, elements: list[basix.ufl._ElementBase]
-) -> tuple[npt.ArrayLike, npt.ArrayLike]:
+    cellname: str, degree: int, rule: str, elements: Sequence[basix.ufl._ElementBase]
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """Create a quadrature rule."""
     if cellname == "vertex":
         return (np.ones((1, 0), dtype=np.float64), np.ones(1, dtype=np.float64))
@@ -37,7 +41,7 @@ def create_quadrature(
 
 def tensor_product_factorisation(
     element: basix.ufl._ElementBase,
-) -> tuple[list[basix.finite_element.FiniteElement], npt.NDArray[np.int32] | None] | None:
+) -> tuple[_Factors, npt.NDArray[np.int32] | None] | None:
     """Get the 1D factors of an element's basis and the dofs they give.
 
     The factors are the elements whose basis functions, multiplied
@@ -56,16 +60,18 @@ def tensor_product_factorisation(
     return None
 
 
-_ordered_factorisations: dict[basix.ufl._BasixElement, tuple | None] = {}
+_ordered_factorisations: dict[
+    basix.ufl._BasixElement, tuple[list[FiniteElement[np.float64]], npt.NDArray[np.int32]] | None
+] = {}
 
 
 def _ordered_tensor_product_factorisation(
     element: basix.ufl._BasixElement,
-) -> tuple[list[basix.finite_element.FiniteElement], npt.NDArray[np.int32]] | None:
+) -> tuple[list[FiniteElement[np.float64]], npt.NDArray[np.int32]] | None:
     """Factorise an element numbering its dofs by entity, such as Lagrange.
 
-    The element with tensor product ordering of the same family and
-    variants supplies the factors. The dof of each product of factors is
+    Basix supplies the factors for the tensor product ordering of the
+    same family and variants. The dof of each product of factors is
     found by matching basis functions at points in the cell.
     """
     if element in _ordered_factorisations:
@@ -77,15 +83,11 @@ def _ordered_tensor_product_factorisation(
         and e.value_size == 1
         and len(e.dof_ordering) == 0
     ):
+        args = (e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous)
+        factors: list[list[FiniteElement[np.float64]]]
         try:
-            tp = basix.create_tp_element(
-                e.family, e.cell_type, e.degree, e.lagrange_variant, e.dpc_variant, e.discontinuous
-            )
-            factors = (
-                tp.get_tensor_product_representation()
-                if tp.has_tensor_product_factorisation
-                else []
-            )
+            dof_ordering = basix.finite_element.tp_dof_ordering(*args)
+            factors = basix.finite_element.tp_factors(*args, dof_ordering=dof_ordering) or []
         except (RuntimeError, ValueError):
             factors = []
         if len(factors) == 1:
@@ -98,9 +100,10 @@ def _ordered_tensor_product_factorisation(
                 product = (product[:, :, None] * f[:, None, :]).reshape(points.shape[0], -1)
             if product.shape == values.shape:
                 scale = np.abs(values).max()
-                match = np.isclose(
+                close = np.isclose(
                     product[:, :, None], values[:, None, :], rtol=0, atol=1e-10 * scale
-                ).all(axis=0)
+                )
+                match = np.asarray(close.all(axis=0))
                 dofs = np.flatnonzero(match.any(axis=1))
                 if len(dofs) == product.shape[1] and (match.sum(axis=1) == 1).all():
                     perm = match.argmax(axis=1).astype(np.int32)
@@ -119,9 +122,9 @@ def map_facet_points(
     points: npt.NDArray[np.float64], facet: int, cellname: str
 ) -> npt.NDArray[np.float64]:
     """Map points from a reference facet to a physical facet."""
-    geom = np.asarray(basix.geometry(_CellType[cellname]))
+    geom: npt.NDArray[np.float64] = np.asarray(basix.geometry(_CellType[cellname]))
     facet_vertices = [geom[i] for i in basix.topology(_CellType[cellname])[-2][facet]]
-    return np.asarray(
+    mapped: npt.NDArray[np.float64] = np.asarray(
         [
             facet_vertices[0]
             + sum((i - facet_vertices[0]) * j for i, j in zip(facet_vertices[1:], p))
@@ -129,18 +132,20 @@ def map_facet_points(
         ],
         dtype=np.float64,
     )
+    return mapped
 
 
 def map_edge_points(
     points: npt.NDArray[np.float64], edge: int, cellname: str
 ) -> npt.NDArray[np.float64]:
     """Map points from a reference edge to a physical edge."""
-    geom = np.asarray(basix.geometry(_CellType[cellname]))
+    geom: npt.NDArray[np.float64] = np.asarray(basix.geometry(_CellType[cellname]))
     edge_vertices = [geom[i] for i in basix.topology(_CellType[cellname])[-3][edge]]
-    return np.asarray(
+    mapped: npt.NDArray[np.float64] = np.asarray(
         [
             edge_vertices[0] + sum((i - edge_vertices[0]) * j for i, j in zip(edge_vertices[1:], p))
             for p in points
         ],
         dtype=np.float64,
     )
+    return mapped

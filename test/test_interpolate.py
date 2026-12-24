@@ -282,15 +282,15 @@ def test_interpolate_argument_tensor_product(compile_args, degrees, rank):
     dtype = "float64"
 
     def element(degree, shape=None):
-        e = basix.ufl.wrap_element(
-            basix.create_tp_element(
-                basix.ElementFamily.P,
-                basix.CellType.quadrilateral,
-                degree,
-                basix.LagrangeVariant.gll_warped,
-            )
+        family, cell_type = basix.ElementFamily.P, basix.CellType.quadrilateral
+        return basix.ufl.element(
+            family,
+            cell_type,
+            degree,
+            basix.LagrangeVariant.gll_warped,
+            shape=shape,
+            dof_ordering=basix.finite_element.tp_dof_ordering(family, cell_type, degree),
         )
-        return e if shape is None else basix.ufl.blocked_element(e, shape=shape)
 
     domain = ufl.Mesh(element(1, (2,)))
     element_a, element_t = element(degrees[0]), element(degrees[1])
