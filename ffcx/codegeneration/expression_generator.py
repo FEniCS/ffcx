@@ -15,6 +15,7 @@ import ufl
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import geometry
 from ffcx.codegeneration.backend import FFCXBackend
+from ffcx.codegeneration.integral_generator import set_element_tensor
 from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.optimizer import prune_unused_tables
 from ffcx.ir.analysis.graph import ExpressionGraph
@@ -65,6 +66,12 @@ class ExpressionGenerator:
         parts.extend(preparts)
         parts.extend(quadparts)
 
+        size = (
+            self.quadrature_rule[1].points.shape[0]
+            * ufl.product(self.ir.expression.shape)
+            * ufl.product(self.ir.expression.tensor_shape)
+        )
+        parts = set_element_tensor(parts, self.backend.symbols.element_tensor, size)
         return L.StatementList(prune_unused_tables(parts))
 
     def generate_element_tables(self) -> list[L.LNode]:
@@ -97,7 +104,7 @@ class ExpressionGenerator:
     def generate_quadrature_loop(self) -> tuple[list[L.LNode], list[L.LNode]]:
         """Generate quadrature loop for this quadrature rule.
 
-        In the context of expressions quadrature loop is not accumulated.
+        Each point sets its own entries of the tensor.
         """
         # Generate varying partition
         body = self.generate_varying_partition()

@@ -63,7 +63,9 @@ extern "C"
 
   /// Tabulate integral into tensor A with compiled quadrature rule
   ///
-  /// @param[out] A
+  /// @param[out] A Element tensor. Every entry is set; its values on
+  /// entry are not read, so A need not be initialised. A caller that
+  /// accumulates integrals adds A into its own storage.
   /// @param[in] w Coefficients attached to the form to which the
   /// tabulated integral belongs.
   ///

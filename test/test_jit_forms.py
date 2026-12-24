@@ -2959,9 +2959,8 @@ def test_nonaffine_cell_operators(dtype, cell, family, coefficient_degree, compi
         contraction = "q,qi,qj->ij" if table.ndim == 2 else "q,qic,qjc->ij"
         return np.einsum(contraction, weights * det * factor, table, table)
 
-    initial = 0.15 * np.eye(element.dim, dtype=dtype)
-    expected = initial + integrate(values, coefficient_values) + integrate(differentiated)
-    A = initial.copy()
+    expected = integrate(values, coefficient_values) + integrate(differentiated)
+    A = np.full((element.dim, element.dim), np.nan, dtype=dtype)
     ctype = dtype_to_c_type(dtype)
     getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
         module.ffi.cast(f"{ctype} *", A.ctypes.data),
@@ -3016,7 +3015,7 @@ def test_preintegrated_gradient_tensor(dtype, cell, blocked, rectangular, compil
         dtype=dtype_to_scalar_dtype(dtype),
     )[: dim + 1].copy()
     value = np.array([1.2 + 0.3j if "complex" in dtype else 1.2], dtype=dtype)
-    A = np.full((test_element.dim, trial_element.dim), 0.17, dtype=dtype)
+    A = np.full((test_element.dim, trial_element.dim), np.nan, dtype=dtype)
     ctype = dtype_to_c_type(dtype)
     real_ctype = dtype_to_c_type(dtype_to_scalar_dtype(dtype))
     getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
@@ -3039,7 +3038,7 @@ def test_preintegrated_gradient_tensor(dtype, cell, blocked, rectangular, compil
     if blocked:
         expected = np.kron(expected, np.array([[1, 0], [0.25, 1]]))
     tolerance = 3e-5 if dtype in ("float32", "complex64") else 1e-11
-    np.testing.assert_allclose(A, 0.17 + value[0] * expected, atol=tolerance, rtol=tolerance)
+    np.testing.assert_allclose(A, value[0] * expected, atol=tolerance, rtol=tolerance)
 
 
 @pytest.mark.filterwarnings("ignore:Explicitly selected vertex")
