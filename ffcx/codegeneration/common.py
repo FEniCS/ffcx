@@ -11,6 +11,7 @@ from functools import singledispatch
 from typing import NamedTuple
 
 import basix
+import basix.ufl
 import numpy as np
 
 from ffcx.ir.representation import ExpressionIR, FormIR, IntegralIR
@@ -71,7 +72,11 @@ def tensor_sizes(ir: IntegralIR | ExpressionIR) -> KernelTensorSizes:
 def _(ir: IntegralIR) -> KernelTensorSizes:
     """Compute tensor sizes of integral IR input data."""
     A = np.prod(ir.expression.tensor_shape, dtype=int)
-    w = sum(coeff.ufl_element().dim for coeff in ir.expression.coefficient_offsets.keys())
+    w = 0
+    for coeff in ir.expression.coefficient_offsets.keys():
+        element = coeff.ufl_element()
+        assert isinstance(element, basix.ufl._ElementBase)
+        w += element.dim
     c = sum(
         np.prod(constant.ufl_shape, dtype=int)
         for constant in ir.expression.original_constant_offsets.keys()
@@ -90,7 +95,11 @@ def _(ir: ExpressionIR) -> KernelTensorSizes:
     num_components = np.prod(ir.expression.shape, dtype=np.int32)
     num_argument_dofs = np.prod(ir.expression.tensor_shape, dtype=np.int32)
     A = num_points * num_components * num_argument_dofs  # ref. ufcx.h
-    w = sum(coeff.ufl_element().dim for coeff in ir.expression.coefficient_offsets.keys())
+    w = 0
+    for coeff in ir.expression.coefficient_offsets.keys():
+        element = coeff.ufl_element()
+        assert isinstance(element, basix.ufl._ElementBase)
+        w += element.dim
     c = sum(
         np.prod(constant.ufl_shape, dtype=int)
         for constant in ir.expression.original_constant_offsets.keys()
