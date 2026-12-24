@@ -3408,3 +3408,91 @@ def test_rules_do_not_share_values_at_their_points(
         [forms[0] + forms[1], *forms], backend, compile_args, tmp_path
     )
     np.testing.assert_allclose(combined, sum(separate), rtol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float32",
+        "float64",
+        pytest.param(
+            "complex64",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("cellname", ["triangle", "tetrahedron", "quadrilateral", "hexahedron"])
+def test_macro_element_quadrature(dtype, cellname, compile_args):
+    """Integrals of a P1-iso-P2 function use a macro rule that is exact for it.
+
+    The integrands are polynomials on each sub-cell, not on the cell. Both
+    the rule for the default degree and the rule for a form whose only iso
+    function is a coefficient must integrate them exactly.
+    """
+    cell = basix.CellType[cellname]
+    vertices = basix.cell.geometry(cell)
+    tdim = vertices.shape[1]
+    iso = basix.ufl.element("iso", cellname, 1)
+    p1 = basix.ufl.element("Lagrange", cellname, 1)
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cellname, 1, shape=(tdim,)))
+    V_iso, V_p1 = ufl.FunctionSpace(domain, iso), ufl.FunctionSpace(domain, p1)
+    u, v, f = ufl.TrialFunction(V_iso), ufl.TestFunction(V_iso), ufl.Coefficient(V_iso)
+    q = ufl.TestFunction(V_p1)
+    forms = [
+        ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx,
+        ufl.inner(ufl.grad(f), ufl.grad(q)) * ufl.dx,
+        ufl.inner(ufl.grad(f), ufl.grad(f)) * ufl.dx,
+        ufl.inner(ufl.grad(f), ufl.grad(f)) * ufl.dx(degree=14),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    xdtype = dtype_to_scalar_dtype(dtype)
+    # The reference cell, so that reference and physical gradients agree
+    coords = np.zeros((len(vertices), 3), dtype=xdtype)
+    coords[:, :tdim] = vertices
+    f_values = np.random.default_rng(0).random(iso.dim).astype(dtype)
+    constants = np.zeros(0, dtype=dtype)
+    ctype, xctype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
+
+    def tabulate(form, shape, w):
+        A = np.zeros(shape, dtype=dtype)
+        getattr(form.form_integrals[0], f"tabulate_tensor_{dtype}")(
+            module.ffi.cast(f"{ctype} *", A.ctypes.data),
+            module.ffi.cast(f"{ctype} *", w.ctypes.data),
+            module.ffi.cast(f"{ctype} *", constants.ctypes.data),
+            module.ffi.cast(f"{xctype} *", coords.ctypes.data),
+            module.ffi.NULL,
+            module.ffi.NULL,
+            module.ffi.NULL,
+        )
+        return A
+
+    # Exact values: on each sub-cell the integrands have degree at most 2 in
+    # each variable, so a macro rule of degree 2 integrates them exactly
+    points, weights = basix.make_quadrature(cell, 2, polyset_type=basix.PolysetType.macroedge)
+    iso_gradients = iso.tabulate(1, points)[1:]  # (tdim, point, dof)
+    p1_gradients = p1.tabulate(1, points)[1:]
+    stiffness = np.einsum("q,dqi,dqj->ij", weights, iso_gradients, iso_gradients)
+    mixed_stiffness = np.einsum("q,dqi,dqj->ij", weights, p1_gradients, iso_gradients)
+
+    tol = 50 * np.finfo(xdtype).eps
+    A = tabulate(compiled[0], (iso.dim, iso.dim), f_values)
+    np.testing.assert_allclose(A, stiffness, atol=tol)
+    b = tabulate(compiled[1], (p1.dim,), f_values)
+    np.testing.assert_allclose(b, mixed_stiffness @ f_values, atol=tol)
+    for form in compiled[2:]:
+        J = tabulate(form, (1,), f_values)
+        np.testing.assert_allclose(J, f_values @ stiffness @ f_values, rtol=tol)
