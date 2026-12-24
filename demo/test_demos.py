@@ -96,7 +96,9 @@ def test_cpp(file, scalar_type):
             cmd = ["cl.exe", "/std:c++20", "/EHsc", "/I", str(include), "/c", "main.cpp"]
         else:
             cxx = os.environ.get("CXX", "c++")
-            cmd = [cxx, "-std=c++20", "-Wall", "-Werror", f"-I{include}", "-c", "main.cpp"]
+            # Unused parameters are fixed by the UFCx interface
+            warnings = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror"]
+            cmd = [cxx, "-std=c++20", *warnings, f"-I{include}", "-c", "main.cpp"]
         subprocess.run(cmd, cwd=dir, check=True)
 
 
