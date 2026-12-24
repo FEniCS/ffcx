@@ -228,7 +228,7 @@ def _contains_vectorizable_mathfunction(node: object) -> bool:
 # instructions. Without -ffast-math (which declares the glibc SIMD variants
 # and drops errno), a call stops the vectorisation of its whole loop.
 _LIBRARY_MATH_FUNCTIONS = frozenset(
-    _VECTORIZABLE_MATH_FUNCTIONS | {"sqrt", "power", "atan_2", "bessel_j", "bessel_y"}
+    _VECTORIZABLE_MATH_FUNCTIONS | {"sqrt", "power", "atan2", "bessel_j", "bessel_y"}
 )
 
 

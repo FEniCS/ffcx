@@ -5,7 +5,6 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """C implementation."""
 
-import warnings
 from functools import singledispatchmethod
 
 import numpy as np
@@ -35,7 +34,7 @@ math_table = {
         "exp": "exp",
         "ln": "log",
         "erf": "erf",
-        "atan_2": "atan2",
+        "atan2": "atan2",
         "min_value": "fmin",
         "max_value": "fmax",
         "bessel_y": "yn",
@@ -60,7 +59,7 @@ math_table = {
         "exp": "expf",
         "ln": "logf",
         "erf": "erff",
-        "atan_2": "atan2f",
+        "atan2": "atan2f",
         "min_value": "fminf",
         "max_value": "fmaxf",
         "bessel_y": "yn",
@@ -85,7 +84,7 @@ math_table = {
         "exp": "expl",
         "ln": "logl",
         "erf": "erfl",
-        "atan_2": "atan2l",
+        "atan2": "atan2l",
         "min_value": "fminl",
         "max_value": "fmaxl",
     },
@@ -110,6 +109,7 @@ math_table = {
         "real": "creal",
         "imag": "cimag",
         "conj": "conj",
+        "atan2": "atan2",
         "max_value": "fmax",
         "min_value": "fmin",
         "bessel_y": "yn",
@@ -136,6 +136,7 @@ math_table = {
         "real": "crealf",
         "imag": "cimagf",
         "conj": "conjf",
+        "atan2": "atan2f",
         "max_value": "fmaxf",
         "min_value": "fminf",
         "bessel_y": "yn",
@@ -395,15 +396,9 @@ class Formatter(FormatterInterface):
     @__call__.register
     def _(self, c: L.MathFunction) -> str:
         """Format a mathematical function."""
-        # Get a table of functions for this type, if available
-        arg_type = self.scalar_type
-        if hasattr(c.args[0], "dtype"):
-            if c.args[0].dtype == L.DataType.REAL:
-                arg_type = self.real_type
-        else:
-            warnings.warn(f"Syntax item without dtype {c.args[0]}")
-
-        dtype_math_table = math_table[arg_type.name]
+        # Table of functions for the type of the call
+        dtype = self.real_type if c.dtype == L.DataType.REAL else self.scalar_type
+        dtype_math_table = math_table[dtype.name]
 
         # Get a function from the table, if available, else just use bare name
         func = dtype_math_table.get(c.function, c.function)
