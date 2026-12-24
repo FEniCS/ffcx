@@ -9,6 +9,7 @@ from cffi import FFI
 import ffcx.codegeneration.jit
 from ffcx.codegeneration import lnodes as L
 from ffcx.codegeneration.C import Formatter
+from ffcx.codegeneration.integral_generator import _library_calls
 from ffcx.codegeneration.utils import dtype_to_c_type
 
 
@@ -64,6 +65,16 @@ def test_squared_coefficient_generates_no_pow_call(compile_args):
         [form], options={"scalar_type": "float64"}, cffi_extra_compile_args=compile_args
     )
     assert "pow(" not in impl
+
+
+@pytest.mark.parametrize("dtype,function", [("float32", "atan2f"), ("float64", "atan2")])
+def test_atan2_matches_scalar_type(dtype, function):
+    """atan2 is called at the precision of the scalar type, and as a library call."""
+    y, x = L.Symbol("y", L.DataType.SCALAR), L.Symbol("x", L.DataType.SCALAR)
+    op = ufl.atan2(ufl.variable(ufl.as_ufl(1.0)), ufl.variable(ufl.as_ufl(2.0)))
+    call = L.ufl_to_lnodes(op, y, x)
+    assert Formatter(dtype=dtype)(call) == f"{function}(y, x)"
+    assert _library_calls(call) == [call]
 
 
 @pytest.mark.parametrize("dtype", ("float32", "float64", "intc"))
