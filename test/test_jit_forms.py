@@ -3433,16 +3433,20 @@ def test_rules_do_not_share_values_at_their_points(
         ),
     ],
 )
-def test_macro_element_quadrature(dtype, compile_args):
+@pytest.mark.parametrize("cellname", ["triangle", "tetrahedron", "quadrilateral", "hexahedron"])
+def test_macro_element_quadrature(dtype, cellname, compile_args):
     """Integrals of a P1-iso-P2 function use a macro rule that is exact for it.
 
-    The gradient of a degree 1 iso function is constant on each sub-triangle.
-    Both the rule for its default degree 0 and the rule for a form whose only
-    iso function is a coefficient must integrate it exactly.
+    The integrands are polynomials on each sub-cell, not on the cell. Both
+    the rule for the default degree and the rule for a form whose only iso
+    function is a coefficient must integrate them exactly.
     """
-    iso = basix.ufl.element("iso", "triangle", 1)
-    p1 = basix.ufl.element("Lagrange", "triangle", 1)
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    cell = basix.CellType[cellname]
+    vertices = basix.cell.geometry(cell)
+    tdim = vertices.shape[1]
+    iso = basix.ufl.element("iso", cellname, 1)
+    p1 = basix.ufl.element("Lagrange", cellname, 1)
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cellname, 1, shape=(tdim,)))
     V_iso, V_p1 = ufl.FunctionSpace(domain, iso), ufl.FunctionSpace(domain, p1)
     u, v, f = ufl.TrialFunction(V_iso), ufl.TestFunction(V_iso), ufl.Coefficient(V_iso)
     q = ufl.TestFunction(V_p1)
@@ -3456,7 +3460,9 @@ def test_macro_element_quadrature(dtype, compile_args):
         forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
     )
     xdtype = dtype_to_scalar_dtype(dtype)
-    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=xdtype)
+    # The reference cell, so that reference and physical gradients agree
+    coords = np.zeros((len(vertices), 3), dtype=xdtype)
+    coords[:, :tdim] = vertices
     f_values = np.random.default_rng(0).random(iso.dim).astype(dtype)
     constants = np.zeros(0, dtype=dtype)
     ctype, xctype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
@@ -3474,23 +3480,13 @@ def test_macro_element_quadrature(dtype, compile_args):
         )
         return A
 
-    # Exact values: the gradients are constant on each sub-triangle of the
-    # edge-midpoint split, so take them at its centroid. A corner sub-triangle
-    # has a vertex and the midpoints of the two edges through it as vertices.
-    cell = basix.CellType.triangle
-    vertices = basix.cell.geometry(cell)
-    edges = basix.cell.topology(cell)[1]
-    midpoints = np.array([vertices[e].mean(axis=0) for e in edges])
-    centroids = [
-        (vertices[v] + sum(m for m, e in zip(midpoints, edges, strict=True) if v in e)) / 3
-        for v in range(len(vertices))
-    ]
-    centroids = np.array([*centroids, midpoints.mean(axis=0)])
-    iso_gradients = iso.tabulate(1, centroids)[1:3]  # (2, sub-triangle, dof)
-    p1_gradients = p1.tabulate(1, centroids)[1:3]
-    area = basix.cell.volume(cell) / 4
-    stiffness = area * np.einsum("dki,dkj->ij", iso_gradients, iso_gradients)
-    mixed_stiffness = area * np.einsum("dki,dkj->ij", p1_gradients, iso_gradients)
+    # Exact values: on each sub-cell the integrands have degree at most 2 in
+    # each variable, so a macro rule of degree 2 integrates them exactly
+    points, weights = basix.make_quadrature(cell, 2, polyset_type=basix.PolysetType.macroedge)
+    iso_gradients = iso.tabulate(1, points)[1:]  # (tdim, point, dof)
+    p1_gradients = p1.tabulate(1, points)[1:]
+    stiffness = np.einsum("q,dqi,dqj->ij", weights, iso_gradients, iso_gradients)
+    mixed_stiffness = np.einsum("q,dqi,dqj->ij", weights, p1_gradients, iso_gradients)
 
     tol = 50 * np.finfo(xdtype).eps
     A = tabulate(compiled[0], (iso.dim, iso.dim), f_values)
