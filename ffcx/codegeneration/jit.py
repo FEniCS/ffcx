@@ -31,7 +31,7 @@ import ffcx
 import ffcx.naming
 from ffcx.codegeneration import get_include_path
 from ffcx.codegeneration.C.file_template import libraries as _libraries
-from ffcx.options import Options, _OptionValue
+from ffcx.options import Options, _OptionValue, get_language
 
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
@@ -171,7 +171,9 @@ def get_cached_module(
         )
 
 
-def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool) -> str:
+def _compilation_signature(
+    cffi_extra_compile_args: list[str], cffi_debug: bool, options: Options
+) -> str:
     """Compute the compilation-inputs part of the signature.
 
     Used to avoid cache conflicts across Python versions, architectures, installs.
@@ -180,12 +182,15 @@ def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool)
       flags, e.g. ``.cpython-312-darwin.so``.
     - ``get_platform`` gives the architecture and, on macOS, the
       deployment target.
+    - ``CXX`` selects the compiler of C++ kernels.
     """
+    cxx = os.environ.get("CXX", "") if get_language(options) == "ffcx.codegeneration.cpp" else ""
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
         + sysconfig.get_platform()
         + str(sysconfig.get_config_var("EXT_SUFFIX"))
+        + cxx
     )
 
 
@@ -242,7 +247,8 @@ def compile_forms(
     # Get a signature for these forms
     module_name = "libffcx_forms_" + ffcx.naming.compute_signature(
         forms,
-        _compute_option_signature(p) + _compilation_signature(cffi_extra_compile_args, cffi_debug),
+        _compute_option_signature(p)
+        + _compilation_signature(cffi_extra_compile_args, cffi_debug, p),
     )
 
     form_names = [ffcx.naming.form_name(form, i, module_name) for i, form in enumerate(forms)]
@@ -324,7 +330,8 @@ def compile_expressions(
 
     module_name = "libffcx_expressions_" + ffcx.naming.compute_signature(
         expressions,
-        _compute_option_signature(p) + _compilation_signature(cffi_extra_compile_args, cffi_debug),
+        _compute_option_signature(p)
+        + _compilation_signature(cffi_extra_compile_args, cffi_debug, p),
     )
     expr_names = [
         ffcx.naming.expression_name(expression, module_name) for expression in expressions
@@ -397,9 +404,12 @@ def _compile_objects(
 
     # JIT uses module_name as prefix, which is needed to make names of all struct/function
     # unique across modules
-    code, _ = ffcx.compiler.compile_ufl_objects(
+    code, suffixes = ffcx.compiler.compile_ufl_objects(
         ufl_objects, namespace=module_name, options=options, visualise=visualise
     )
+    source_suffix = suffixes[-1]
+    if source_suffix not in (".c", ".cpp"):
+        raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
     code_body = code[1]
 
     # Raise error immediately prior to compilation if no support for C99
@@ -411,11 +421,12 @@ def _compile_objects(
         elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
             raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
 
-    # Compile in C17 mode
+    # Compile in C17 or C++20 mode
+    std = "c++20" if source_suffix == ".cpp" else "c17"
     if sys.platform.startswith("win32"):
-        cffi_base_compile_args = ["-std:c17"]
+        cffi_base_compile_args = [f"-std:{std}"]
     else:
-        cffi_base_compile_args = ["-std=c17"]
+        cffi_base_compile_args = [f"-std={std}"]
 
     cffi_final_compile_args = cffi_base_compile_args + cffi_extra_compile_args
 
@@ -427,10 +438,13 @@ def _compile_objects(
         include_dirs=[get_include_path()],
         extra_compile_args=cffi_final_compile_args,
         libraries=libraries,
+        source_extension=source_suffix,
     )
 
     ffibuilder.cdef(decl)
 
+    # The .c file locks the cache entry (see get_cached_module), also for
+    # C++, where CFFI writes the source next to it
     c_filename = cache_dir.joinpath(module_name + ".c")
     ready_name = c_filename.with_suffix(".c.cached")
 
@@ -438,7 +452,7 @@ def _compile_objects(
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     logger.info(79 * "#")
-    logger.info("Calling JIT C compiler")
+    logger.info(f"Calling JIT {'C++' if source_suffix == '.cpp' else 'C'} compiler")
     logger.info(79 * "#")
 
     t0 = time.time()
@@ -453,7 +467,7 @@ def _compile_objects(
     if cffi_verbose:
         print(s)
 
-    logger.info(f"JIT C compiler finished in {time.time() - t0:.4f}")
+    logger.info(f"JIT compiler finished in {time.time() - t0:.4f}")
 
     # Create a "status ready" file. If this fails, it is an error,
     # because it should not exist yet.

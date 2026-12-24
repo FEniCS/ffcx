@@ -3510,6 +3510,8 @@ class IntegralGenerator:
                 loops.append(L.ArrayDecl(array, sizes=points))
                 slice_.append(L.Assign(array[index], value))
                 stored[symbol.name] = array
+            # Real if all arguments are, as for the call in the evaluation
+            dtype = L.merge_dtypes([arg.dtype for arg in call.args])
             arguments: list[L.LExpr] = []
             for arg in call.args:
                 arg = _map_expressions(arg, from_arrays)
@@ -3518,11 +3520,11 @@ class IntegralGenerator:
                 elif isinstance(arg, (L.LiteralFloat, L.LiteralInt)):
                     arguments.append(arg)
                 else:
-                    array = self.new_temp_symbol("call_arg", dtype=L.DataType.SCALAR)
+                    array = self.new_temp_symbol("call_arg", dtype=dtype)
                     loops.append(L.ArrayDecl(array, sizes=points))
                     slice_.append(L.Assign(array[index], arg))
                     arguments.append(array[index])
-            value = self.new_temp_symbol("call_value", dtype=L.DataType.SCALAR)
+            value = self.new_temp_symbol("call_value", dtype=dtype)
             loops += [
                 L.ArrayDecl(value, sizes=points),
                 L.ForRange(index, 0, points, slice_, vectorize_across=True),
