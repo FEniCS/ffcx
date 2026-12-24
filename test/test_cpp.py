@@ -13,6 +13,7 @@ import pytest
 import ufl
 
 import ffcx.codegeneration.lnodes as L
+from ffcx.codegeneration import integral_generator
 from ffcx.codegeneration.cpp import Formatter
 from ffcx.codegeneration.jit import compile_expressions, compile_forms
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
@@ -99,6 +100,26 @@ def test_forms(dtype, compile_args):
         ]
     for A, B in zip(results["C"], results["C++"], strict=True):
         assert_close(A, B)
+
+
+@pytest.mark.parametrize("dtype", dtypes)
+def test_isolated_library_calls(dtype, compile_args, monkeypatch):
+    """Library calls moved out of a loop store real results as real numbers."""
+    # By default only on hosts whose compiler can call vector math functions
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
+    g = ufl.exp(x[0] + 1) * ufl.exp(k * x[1]) * ufl.grad(f)
+    form = ufl.inner(g, ufl.grad(v)) * ufl.dx(metadata={"quadrature_degree": 8})
+
+    A = []
+    for language in ("C", "C++"):
+        (compiled,), module, (_, source) = compile_forms(
+            [form],
+            options={"scalar_type": dtype, "language": language},
+            cffi_extra_compile_args=compile_args,
+        )
+        assert "call_value1" in source
+        A.append(tabulate(compiled.form_integrals[0], module, dtype, 6))
+    assert_close(*A)
 
 
 @pytest.mark.parametrize("dtype", dtypes)
