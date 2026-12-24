@@ -61,6 +61,14 @@ class Formatter(CFormatter):
     integers and does not convert to a real number.
     """
 
+    # The base method is a singledispatchmethod, called in the same way
+    @override
+    def __call__(self, obj: L.LNode) -> str:  # pyrefly: ignore[bad-override]
+        """Format an L Node."""
+        if isinstance(obj, L.MathFunction):
+            return self._format_math_function(obj)
+        return super().__call__(obj)
+
     @property
     def _is_complex(self) -> bool:
         return np.issubdtype(self.scalar_type, np.complexfloating)
@@ -112,7 +120,6 @@ class Formatter(CFormatter):
             return f"static_cast<{self.real_name}>({self(operand)})"
         return self(operand)
 
-    @override
     def _format_math_function(self, c: L.MathFunction) -> str:
         """Format a call to a mathematical function."""
         if c.function in ("bessel_y", "bessel_j"):

@@ -419,10 +419,6 @@ class Formatter(FormatterInterface):
     @__call__.register
     def _(self, c: L.MathFunction) -> str:
         """Format a mathematical function."""
-        return self._format_math_function(c)
-
-    def _format_math_function(self, c: L.MathFunction) -> str:
-        """Format a call to a mathematical function."""
         # Get a table of functions for this type, if available
         arg_type = self.scalar_type
         if hasattr(c.args[0], "dtype"):
