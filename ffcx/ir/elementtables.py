@@ -674,44 +674,33 @@ def _finalize_table(
     rtol: float,
     atol: float,
 ) -> tuple[npt.NDArray[np.float64], table_types, bool, UniqueTableReferenceT | None]:
-    """Clamp, classify, and reduce a table's axes.
+    """Clamp, classify and reduce a table.
 
-    `t["array"]` holds either the full `(nperm, entities, points, dofs)`
-    stack (when `quadrature_permutation_table` is `None`), or just the
-    canonical `(1, entities, points, dofs)` table (when it is not
-    `None`). In the latter case, the full stack is reconstructed here via
-    a cheap numpy gather -- not by re-tabulating -- purely so the
-    classification below (`analyse_table_type`/`is_permuted_table`) runs
-    on numerically-identical data to what a real re-tabulation would
-    produce: a valid `quadrature_permutation_table` means every permuted
-    variant's points are exact reorderings of the canonical points, and
-    evaluating any basis function at the same (reordered) input always
-    gives the same output, so the gathered reconstruction and a true
-    re-tabulation agree by construction, not by approximation.
+    With a `quadrature_permutation_table`, `t["array"]` holds only the
+    canonical permutation.
 
-    Returns the (possibly axis-reduced) table, its ttype, whether it is
-    genuinely permuted, and the `quadrature_permutation_table` to keep
-    (dropped, i.e. returned as `None`, if the table turned out not to be
-    permuted after all -- e.g. a low-order table whose single quadrature
-    point is invariant under every orientation variant).
+    Returns:
+        The reduced table, its type, whether it is permuted, and the
+        quadrature permutation table to keep (`None` if not permuted).
     """
     array = clamp_table_small_numbers(t["array"], rtol=rtol, atol=atol)
-    if quadrature_permutation_table is None:
-        full = array
-    else:
-        idx = quadrature_permutation_table.values
-        full = array[0][:, idx, :].transpose(1, 0, 2, 3)
-    tabletype = analyse_table_type(full, rtol=rtol, atol=atol)
-
+    # Reordering points does not change the table type, and the type checks
+    # only read the canonical (first) permutation.
+    tabletype = analyse_table_type(array, rtol=rtol, atol=atol)
     if tabletype in piecewise_ttypes:
         # Reduce table to dimension 1 along num_points axis in generated code
         array = array[:, :, :1, :]
-        full = full[:, :, :1, :]
     if tabletype in uniform_ttypes:
         # Reduce table to dimension 1 along num_entities axis in generated code
         array = array[:, :1, :, :]
-        full = full[:, :1, :, :]
-    is_permuted = is_permuted_table(full, rtol=rtol, atol=atol)
+    if quadrature_permutation_table is None:
+        is_permuted = is_permuted_table(array, rtol=rtol, atol=atol)
+    else:
+        # A piecewise table is the same at every point, so reordering the
+        # points leaves it unchanged
+        is_permuted = tabletype not in piecewise_ttypes and is_permuted_table(
+            array, rtol=rtol, atol=atol, point_permutations=quadrature_permutation_table.array
+        )
     if not is_permuted:
         # Reduce table along num_perms axis
         array = array[:1, :, :, :]
@@ -1092,9 +1081,7 @@ def build_optimized_tables(
                 "stride": source_stride,
             }
 
-        # Clean up, classify, and reduce axes -- see `_finalize_table` for
-        # why this gives identical results whether or not
-        # `quadrature_permutation_table` is in play.
+        # Clean up, classify and reduce axes
         tbl, tabletype, is_permuted, quadrature_permutation_table = _finalize_table(
             t, quadrature_permutation_table, rtol=rtol, atol=atol
         )
@@ -1149,11 +1136,26 @@ def is_quadrature_table(table: npt.NDArray[np.floating], *, rtol: float, atol: f
     )
 
 
-def is_permuted_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
-    """Check if table is permuted."""
+def is_permuted_table(
+    table: npt.NDArray[np.floating],
+    *,
+    rtol: float,
+    atol: float,
+    point_permutations: TableArray | None = None,
+) -> bool:
+    """Check if table is permuted.
+
+    With ``point_permutations``, ``table`` holds only the canonical permutation,
+    and each row of ``point_permutations`` reorders its points.
+    """
+    if point_permutations is None:
+        return not all(
+            np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
+            for i in range(1, table.shape[0])
+        )
     return not all(
-        np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
-        for i in range(1, table.shape[0])
+        np.allclose(table[0, :, :, :], table[0, :, row, :], rtol=rtol, atol=atol)
+        for row in point_permutations[1:]
     )
 
 
