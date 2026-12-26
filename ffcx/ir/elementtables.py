@@ -1153,8 +1153,9 @@ def is_permuted_table(
             np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
             for i in range(1, table.shape[0])
         )
+    canonical = table[0]
     return not all(
-        np.allclose(table[0, :, :, :], table[0, :, row, :], rtol=rtol, atol=atol)
+        np.allclose(canonical, canonical[:, row, :], rtol=rtol, atol=atol)
         for row in point_permutations[1:]
     )
 
