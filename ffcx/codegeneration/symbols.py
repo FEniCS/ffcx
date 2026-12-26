@@ -254,6 +254,28 @@ class FFCXBackendSymbols:
             return self.quadrature_permutation[1]
         return self.quadrature_permutation[0]
 
+    def canonical_point(
+        self, tabledata: UniqueTableReferenceT, qp: L.LExpr | int, iq: L.LExpr | int
+    ) -> tuple[L.LExpr | int, L.LExpr | int]:
+        """Get the permutation and point to read a table at.
+
+        A table with a quadrature permutation table holds only the canonical
+        points, so point ``iq`` of permutation ``qp`` is read at its canonical
+        point in permutation 0.
+
+        Args:
+            tabledata: The table to read.
+            qp: The quadrature permutation.
+            iq: The quadrature point.
+
+        Returns:
+            The permutation and point to index the values of ``tabledata`` with.
+        """
+        qpt = tabledata.quadrature_permutation_table
+        if qpt is None:
+            return qp, iq
+        return 0, self.element_tables[qpt.name][qp][iq]
+
     # TODO: Remove this, use table_access instead
     def element_table(
         self, tabledata: UniqueTableReferenceT, entity_type: entity_types, restriction: str | None
@@ -274,16 +296,7 @@ class FFCXBackendSymbols:
         else:
             qp = 0
 
-        if tabledata.quadrature_permutation_table is not None:
-            # The stored table holds only the canonical (unpermuted)
-            # points; gather the canonical point index for this
-            # (permutation, point) pair, then read the canonical table
-            # directly (qp=0).
-            qpt = tabledata.quadrature_permutation_table
-            if qpt.name not in self.element_tables:
-                self.element_tables[qpt.name] = L.Symbol(qpt.name, dtype=L.DataType.INT)
-            iq = self.element_tables[qpt.name][qp][iq]
-            qp = 0
+        qp, iq = self.canonical_point(tabledata, qp, iq)
 
         # Return direct access to element table, reusing symbol if possible
         if tabledata.name not in self.element_tables:

@@ -475,19 +475,11 @@ class FFCXBackendAccess:
             qp = self.symbols.entity_permutation(restriction)
 
         if tabledata.quadrature_permutation_table is not None:
-            # The stored table holds only the canonical (unpermuted)
-            # points; gather the canonical point index for this
-            # (permutation, point) pair, then read the canonical table
-            # directly (qp=0). `elif` here encodes a proven invariant, not
-            # just an optimization: a piecewise-and-genuinely-permuted
-            # table is impossible (see `_finalize_table` in
-            # elementtables.py, which forces quadrature_permutation_table
-            # back to None whenever is_permuted ends up False), so these
-            # two conditions never both hold for the same tabledata.
+            # Values hold only the canonical points: map (permutation, point) to
+            # the canonical point. Never piecewise (see `_finalize_table`).
             qpt = tabledata.quadrature_permutation_table
             symbols += [L.Symbol(qpt.name, dtype=L.DataType.INT)]
-            iq_global_index = self.symbols.element_tables[qpt.name][qp][iq_global_index]
-            qp = 0
+            qp, iq_global_index = self.symbols.canonical_point(tabledata, qp, iq_global_index)
         elif tabledata.is_piecewise:
             iq_global_index = L.LiteralInt(0)
 
