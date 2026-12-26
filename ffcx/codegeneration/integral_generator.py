@@ -45,6 +45,7 @@ from ffcx.codegeneration.optimizer import (
 from ffcx.codegeneration.optimizer import (
     map_expressions as _map_expressions,
 )
+from ffcx.codegeneration.symbols import table_dtype
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.elementtables import UniqueTableReferenceT, piecewise_ttypes
 from ffcx.ir.integral import BlockDataT, CommonExpressionIR, TensorPart
@@ -936,8 +937,10 @@ class IntegralGenerator:
             for (cell, _), integrand in self.ir.expression.integrand.items():
                 if cell == domain and integrand["sum_factorisation"] is not None:
                     names += list(integrand["sum_factorisation"].tables)
+        table_types = self.ir.expression.unique_table_types[domain]
         for name in names:
-            self.backend.symbols.element_tables[name] = L.Symbol(name, dtype=L.DataType.REAL)
+            dtype = table_dtype(table_types.get(name))
+            self.backend.symbols.element_tables[name] = L.Symbol(name, dtype=dtype)
 
     def _padded(self, name: str, values: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """Return table values zero-padded along the last axis as loops require."""

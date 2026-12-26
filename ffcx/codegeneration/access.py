@@ -471,13 +471,17 @@ class FFCXBackendAccess:
         if tabledata.is_uniform:
             entity = L.LiteralInt(0)
 
-        if tabledata.is_piecewise:
-            iq_global_index = L.LiteralInt(0)
-
-        # FIXME: Hopefully tabledata is not permuted when applying sum
-        # factorization
         if tabledata.is_permuted:
             qp = self.symbols.entity_permutation(restriction)
+
+        if tabledata.quadrature_permutation_table is not None:
+            # Values hold only the canonical points: map (permutation, point) to
+            # the canonical point. Never piecewise (see `_finalize_table`).
+            qpt = tabledata.quadrature_permutation_table
+            symbols += [L.Symbol(qpt.name, dtype=L.DataType.INT)]
+            qp, iq_global_index = self.symbols.canonical_point(tabledata, qp, iq_global_index)
+        elif tabledata.is_piecewise:
+            iq_global_index = L.LiteralInt(0)
 
         if not tabledata.has_tensor_factorisation:
             symbols += [L.Symbol(tabledata.name, dtype=L.DataType.REAL)]

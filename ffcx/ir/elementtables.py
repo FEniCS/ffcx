@@ -39,6 +39,7 @@ table_types = typing.Literal[
     "quadrature",
     "varying",
     "tensor_factor",
+    "index",
 ]
 piecewise_ttypes = ("piecewise", "fixed", "ones", "zeros")
 uniform_ttypes = ("fixed", "ones", "zeros", "uniform")
@@ -75,11 +76,15 @@ class InterpolatedTableT(typing.NamedTuple):
     dof_dims: tuple[int, ...] = ()
 
 
+# Values of a table, or the point indices of a quadrature permutation table
+TableArray: typing.TypeAlias = npt.NDArray[np.float64] | npt.NDArray[np.int32]
+
+
 class UniqueTableReferenceT(typing.NamedTuple):
     """Unique table reference."""
 
     name: str
-    values: "npt.NDArray[np.float64] | TensorProductTablePlaceholder"
+    values: "TableArray | TensorProductTablePlaceholder"
     is_permuted: (
         bool  # If table is permuted (integral over interior facets) or mixed dimensional integrals.
     )
@@ -91,11 +96,15 @@ class UniqueTableReferenceT(typing.NamedTuple):
     tensor_factors: list["UniqueTableReferenceT"] | None = None
     # Element dof of each flat tensor product index, if not the index itself
     tensor_permutation: np.typing.NDArray[np.int32] | None = None
+    # If set, `values` holds only the canonical (unpermuted) points, and this
+    # int32 table of shape (nperm, num_points) maps (permutation, point) to
+    # the canonical point index.
+    quadrature_permutation_table: "UniqueTableReferenceT | None" = None
     #: Set when the table has to be built for each cell rather than tabulated.
     interpolation: InterpolatedTableT | None = None
 
     @property
-    def array(self) -> npt.NDArray[np.float64]:
+    def array(self) -> TableArray:
         """Return the values of a table that has been formed."""
         assert isinstance(self.values, np.ndarray)
         return self.values
@@ -435,6 +444,246 @@ def permute_quadrature_quadrilateral(
     return output
 
 
+def compute_quadrature_permutation_table(
+    permuted_point_sets: Sequence[npt.NDArray[np.float64]], *, rtol: float, atol: float
+) -> npt.NDArray[np.int32] | None:
+    """Express each set of permuted points as a reordering of the first.
+
+    Args:
+        permuted_point_sets: The points under each permutation, unpermuted first.
+        rtol: Relative tolerance for matching points.
+        atol: Absolute tolerance for matching points.
+
+    Returns:
+        ``idx`` of shape ``(nperm, num_points)``, such that point ``i`` of set
+        ``v`` matches point ``idx[v, i]`` of the first set, or ``None`` if a
+        set is not a reordering of the first.
+    """
+    canonical_points = permuted_point_sets[0]
+    num_points = canonical_points.shape[0]
+    out = np.empty((len(permuted_point_sets), num_points), dtype=np.int32)
+    for v, points in enumerate(permuted_point_sets):
+        if points.shape != canonical_points.shape:
+            return None
+        # close[i, j]: points[i] matches canonical_points[j]
+        close = np.all(
+            np.isclose(points[:, None, :], canonical_points[None, :, :], rtol=rtol, atol=atol),
+            axis=-1,
+        )
+        if np.any(close.sum(axis=1) != 1):
+            return None
+        matches = np.argmax(close, axis=1)
+        # A reordering matches every canonical point exactly once
+        if not np.array_equal(np.sort(matches), np.arange(num_points)):
+            return None
+        out[v] = matches
+    return out
+
+
+def permutes_quadrature(
+    cell: ufl.Cell,
+    integral_type: supported_integral_types | typing.Literal["expression"],
+    entity_type: entity_types,
+    codim: int,
+    is_mixed_dim: bool,
+) -> bool:
+    """Check if a table is tabulated at every permutation of its quadrature points.
+
+    Args:
+        cell: Cell of the integration domain.
+        integral_type: Integral type, or ``"expression"``.
+        entity_type: Entity type the table is evaluated on.
+        codim: Topological dimension of ``cell`` minus that of the element's cell.
+        is_mixed_dim: Whether an argument, coefficient or geometric quantity is
+            on a mesh of another topological dimension than ``cell``.
+    """
+    # Interior facet and ridge integrals permute
+    permuted_integral = integral_type in ("interior_facet", "ridge")
+    # Expressions on facets and ridges permute
+    permuted_expression = integral_type == "expression" and entity_type in ("facet", "ridge")
+    # The codim zero element of a mixed-dimensional integral permutes, as a cell
+    # may see its sub-entities oriented differently to their global orientation
+    permuted_parent = is_mixed_dim and codim == 0
+    if not (permuted_integral or permuted_expression or permuted_parent):
+        return False
+    if entity_type not in ("facet", "ridge", "peak"):
+        raise NotImplementedError(
+            f"Cannot build a permuted element table for integral type {integral_type!r} "
+            f"with entity type {entity_type!r} at codimension {codim}."
+        )
+    # A vertex has a single orientation, so there is nothing to permute
+    if cell.topological_dimension <= _ENTITY_CODIM[entity_type]:
+        return False
+    if entity_type == "facet":
+        # The cells of a codim 1 element are facets, which DOLFINx orients globally
+        return codim != 1
+    # The ridges of a codim 2 element are its cells
+    ridge_is_cell = codim == 2
+    # A single-domain ridge integral integrates each ridge once, so there is no
+    # other ordering to agree with. An expression is not exempt: its caller
+    # chooses the entities, so its points follow the global ridge orientation.
+    single_domain_ridge = integral_type == "ridge" and not is_mixed_dim
+    return not (ridge_is_cell or single_domain_ridge)
+
+
+def permuted_point_sets(
+    points: npt.NDArray[np.float64], cell: ufl.Cell, entity_type: entity_types
+) -> list[npt.NDArray[np.float64]]:
+    """Get quadrature points under every permutation of the facet or ridge they lie on.
+
+    Args:
+        points: Quadrature points on the reference facet or ridge.
+        cell: Cell of the integration domain.
+        entity_type: ``"facet"`` or ``"ridge"``.
+    """
+    entity_dim = cell.topological_dimension - _ENTITY_CODIM[entity_type]
+    match sorted({c.cellname for c in cell.sub_entity_types(entity_dim)}):
+        case ["interval"]:
+            return [permute_quadrature_interval(points, ref) for ref in range(2)]
+        case ["triangle"]:
+            return [
+                permute_quadrature_triangle(points, ref, rot)
+                for rot in range(3)
+                for ref in range(2)
+            ]
+        case ["quadrilateral"]:
+            return [
+                permute_quadrature_quadrilateral(points, ref, rot)
+                for rot in range(4)
+                for ref in range(2)
+            ]
+        case _:
+            raise NotImplementedError(
+                f"Cannot build a permuted element table for a {entity_type} of a {cell.cellname}."
+            )
+
+
+def permuted_quadrature(
+    quadrature_rule: QuadratureRule,
+    cell: ufl.Cell,
+    entity_type: entity_types,
+    *,
+    rtol: float,
+    atol: float,
+) -> tuple[list[npt.NDArray[np.float64]], UniqueTableReferenceT | None]:
+    """Get the permuted quadrature points and their quadrature permutation table.
+
+    Args:
+        quadrature_rule: Quadrature rule on the reference facet or ridge.
+        cell: Cell of the integration domain.
+        entity_type: ``"facet"`` or ``"ridge"``.
+        rtol: Relative tolerance for matching points.
+        atol: Absolute tolerance for matching points.
+
+    Returns:
+        The points under each permutation, and the table of their indices in
+        the unpermuted points, or ``None`` if they are not a reordering.
+    """
+    point_sets = permuted_point_sets(quadrature_rule.points, cell, entity_type)
+    idx = compute_quadrature_permutation_table(point_sets, rtol=rtol, atol=atol)
+    if idx is None:
+        return point_sets, None
+    qpt = UniqueTableReferenceT(
+        name=f"QPT{quadrature_rule.id()}",
+        values=idx,
+        is_permuted=False,
+        ttype="index",
+    )
+    return point_sets, qpt
+
+
+def _tabulate_permutation_group(
+    cell: ufl.Cell,
+    integral_type: str,
+    element: basix.ufl._ElementBase,
+    avg: str | None,
+    entity_type: entity_types,
+    local_derivatives: tuple[int, ...],
+    flat_component: int,
+    codim: int,
+    point_sets: Sequence[npt.NDArray[np.float64]],
+    quadrature_permutation_table: "UniqueTableReferenceT | None",
+) -> TableValues:
+    """Tabulate a table at the permuted quadrature points.
+
+    ``point_sets`` holds the points under each permutation, unpermuted first.
+    With a ``quadrature_permutation_table``, only the unpermuted points are
+    tabulated, else the tables at every permutation are stacked. The other
+    arguments are those of `get_ffcx_table_values`.
+    """
+    canonical = get_ffcx_table_values(
+        point_sets[0],
+        cell,
+        integral_type,
+        element,
+        avg,
+        entity_type,
+        local_derivatives,
+        flat_component,
+        codim,
+    )
+    if quadrature_permutation_table is not None:
+        return canonical
+    variants = [canonical] + [
+        get_ffcx_table_values(
+            points,
+            cell,
+            integral_type,
+            element,
+            avg,
+            entity_type,
+            local_derivatives,
+            flat_component,
+            codim,
+        )
+        for points in point_sets[1:]
+    ]
+    t = variants[0]
+    t["array"] = np.vstack([v["array"] for v in variants])
+    return t
+
+
+def _finalize_table(
+    t: TableValues,
+    quadrature_permutation_table: UniqueTableReferenceT | None,
+    *,
+    rtol: float,
+    atol: float,
+) -> tuple[npt.NDArray[np.float64], table_types, bool, UniqueTableReferenceT | None]:
+    """Clamp, classify and reduce a table.
+
+    With a `quadrature_permutation_table`, `t["array"]` holds only the
+    canonical permutation.
+
+    Returns:
+        The reduced table, its type, whether it is permuted, and the
+        quadrature permutation table to keep (`None` if not permuted).
+    """
+    array = clamp_table_small_numbers(t["array"], rtol=rtol, atol=atol)
+    # Reordering points does not change the table type, and the type checks
+    # only read the canonical (first) permutation.
+    tabletype = analyse_table_type(array, rtol=rtol, atol=atol)
+    if tabletype in piecewise_ttypes:
+        # Reduce table to dimension 1 along num_points axis in generated code
+        array = array[:, :, :1, :]
+    if tabletype in uniform_ttypes:
+        # Reduce table to dimension 1 along num_entities axis in generated code
+        array = array[:, :1, :, :]
+    if quadrature_permutation_table is None:
+        is_permuted = is_permuted_table(array, rtol=rtol, atol=atol)
+    else:
+        # A piecewise table is the same at every point, so reordering the
+        # points leaves it unchanged
+        is_permuted = tabletype not in piecewise_ttypes and is_permuted_table(
+            array, rtol=rtol, atol=atol, point_permutations=quadrature_permutation_table.array
+        )
+    if not is_permuted:
+        # Reduce table along num_perms axis
+        array = array[:1, :, :, :]
+        quadrature_permutation_table = None
+    return array, tabletype, is_permuted, quadrature_permutation_table
+
+
 def interpolated_elements(interpolation: ufl.Interpolate) -> tuple[basix.ufl._ElementBase, ...]:
     """Get the elements whose dofs the tables of an interpolation are indexed by.
 
@@ -498,7 +747,7 @@ def build_optimized_tables(
     integral_type: supported_integral_types | typing.Literal["expression"],
     entity_type: entity_types,
     modified_terminals: typing.Iterable[ModifiedTerminal],
-    existing_tables: dict[str, npt.NDArray[np.float64]],
+    existing_tables: dict[str, TableArray],
     use_sum_factorization: bool,
     is_mixed_dim: bool,
     *,
@@ -560,6 +809,27 @@ def build_optimized_tables(
     deferred_tables: dict[tuple[tuple[str, ...], bytes | None], UniqueTableReferenceT] = {}
     quadrature_factors = quadrature_rule.tensor_factors
     tensor_n = 0
+
+    # Modified terminals whose tables are tabulated at every permutation of the
+    # quadrature points. The quadrature rule, cell and entity type are fixed
+    # for the whole call, so these tables share the permuted points and their
+    # quadrature permutation table.
+    permuted_mts = {
+        mt
+        for mt, (element, *_) in analysis.items()
+        if permutes_quadrature(
+            cell,
+            integral_type,
+            entity_type,
+            cell.topological_dimension - element.cell.topological_dimension,
+            is_mixed_dim,
+        )
+    }
+    permuted_points, permutation_table = (
+        permuted_quadrature(quadrature_rule, cell, entity_type, rtol=rtol, atol=atol)
+        if permuted_mts
+        else ([], None)
+    )
 
     for mt, (element, avg, local_derivatives, flat_component) in analysis.items():
         # Generate table and store table name with modified terminal
@@ -705,160 +975,24 @@ def build_optimized_tables(
             continue
 
         t: TableValues
-        # Only permute quadrature rules for interior facets integrals and for
-        # the codim zero element in mixed-dimensional integrals. The latter is
-        # needed because a cell may see its sub-entities as being oriented
-        # differently to their global orientation
-        if (
-            integral_type == "interior_facet"
-            or integral_type == "ridge"
-            or (is_mixed_dim and codim == 0)
-            or (integral_type == "expression" and entity_type in ("facet", "ridge"))
-        ):
-            if entity_type == "facet":
-                if tdim == 1 or codim == 1:
-                    # Do not add permutations if codim-1 as facets have already gotten a global
-                    # orientation in DOLFINx
-                    t = get_ffcx_table_values(
-                        quadrature_rule.points,
-                        cell,
-                        integral_type,
-                        element,
-                        avg,
-                        entity_type,
-                        local_derivatives,
-                        flat_component,
-                        codim,
-                    )
-                elif tdim == 2:
-                    new_table = []
-                    for ref in range(2):
-                        new_table.append(
-                            get_ffcx_table_values(
-                                permute_quadrature_interval(quadrature_rule.points, ref),
-                                cell,
-                                integral_type,
-                                element,
-                                avg,
-                                entity_type,
-                                local_derivatives,
-                                flat_component,
-                                codim,
-                            )
-                        )
-
-                    t = new_table[0]
-                    t["array"] = np.vstack([td["array"] for td in new_table])
-                elif tdim == 3:
-                    cell_type = cell.cellname
-                    if cell_type == "tetrahedron":
-                        new_table = []
-                        for rot in range(3):
-                            for ref in range(2):
-                                new_table.append(
-                                    get_ffcx_table_values(
-                                        permute_quadrature_triangle(
-                                            quadrature_rule.points, ref, rot
-                                        ),
-                                        cell,
-                                        integral_type,
-                                        element,
-                                        avg,
-                                        entity_type,
-                                        local_derivatives,
-                                        flat_component,
-                                        codim,
-                                    )
-                                )
-                        t = new_table[0]
-                        t["array"] = np.vstack([td["array"] for td in new_table])
-                    elif cell_type == "hexahedron":
-                        new_table = []
-                        for rot in range(4):
-                            for ref in range(2):
-                                new_table.append(
-                                    get_ffcx_table_values(
-                                        permute_quadrature_quadrilateral(
-                                            quadrature_rule.points, ref, rot
-                                        ),
-                                        cell,
-                                        integral_type,
-                                        element,
-                                        avg,
-                                        entity_type,
-                                        local_derivatives,
-                                        flat_component,
-                                        codim,
-                                    )
-                                )
-                        t = new_table[0]
-                        t["array"] = np.vstack([td["array"] for td in new_table])
-                    else:
-                        raise NotImplementedError(
-                            f"Cannot build a permuted element table for a facet of a {cell_type}."
-                        )
-                else:
-                    raise NotImplementedError(
-                        f"Cannot build a permuted element table for a facet at tdim {tdim}."
-                    )
-            elif entity_type == "ridge":
-                if tdim < 3 or codim == 2 or (integral_type == "ridge" and not is_mixed_dim):
-                    # No permutation is needed when the ridge is a vertex
-                    # (tdim < 3), when the element is on the ridges
-                    # themselves (codim 2, the entity is the cell), or for
-                    # a single-domain ridge integral, where each ridge is
-                    # integrated once and there is no other ordering to
-                    # agree with. An expression is excluded: its caller
-                    # chooses the entities, so its points follow the global
-                    # ridge orientation as they do for facets.
-                    t = get_ffcx_table_values(
-                        quadrature_rule.points,
-                        cell,
-                        integral_type,
-                        element,
-                        avg,
-                        entity_type,
-                        local_derivatives,
-                        flat_component,
-                        codim,
-                    )
-                else:
-                    new_table = []
-                    for ref in range(2):
-                        new_table.append(
-                            get_ffcx_table_values(
-                                permute_quadrature_interval(quadrature_rule.points, ref),
-                                cell,
-                                integral_type,
-                                element,
-                                avg,
-                                entity_type,
-                                local_derivatives,
-                                flat_component,
-                                codim,
-                            )
-                        )
-                    t = new_table[0]
-                    t["array"] = np.vstack([td["array"] for td in new_table])
-            elif entity_type == "peak":
-                # A vertex has a single orientation, so nothing to permute
-                t = get_ffcx_table_values(
-                    quadrature_rule.points,
-                    cell,
-                    integral_type,
-                    element,
-                    avg,
-                    entity_type,
-                    local_derivatives,
-                    flat_component,
-                    codim,
-                )
-            else:
-                raise NotImplementedError(
-                    f"Cannot build a permuted element table for integral type {integral_type!r} "
-                    f"with entity type {entity_type!r} at codimension {codim}."
-                )
+        if mt in permuted_mts:
+            quadrature_permutation_table = permutation_table
+            if quadrature_permutation_table is not None:
+                mt_tables[quadrature_permutation_table.name] = quadrature_permutation_table
+            t = _tabulate_permutation_group(
+                cell,
+                integral_type,
+                element,
+                avg,
+                entity_type,
+                local_derivatives,
+                flat_component,
+                codim,
+                permuted_points,
+                quadrature_permutation_table,
+            )
         else:
+            quadrature_permutation_table = None
             t = get_ffcx_table_values(
                 quadrature_rule.points,
                 cell,
@@ -923,20 +1057,10 @@ def build_optimized_tables(
                 "stride": source_stride,
             }
 
-        # Clean up table
-        tbl = clamp_table_small_numbers(t["array"], rtol=rtol, atol=atol)
-        tabletype = analyse_table_type(tbl, rtol=rtol, atol=atol)
-
-        if tabletype in piecewise_ttypes:
-            # Reduce table to dimension 1 along num_points axis in generated code
-            tbl = tbl[:, :, :1, :]
-        if tabletype in uniform_ttypes:
-            # Reduce table to dimension 1 along num_entities axis in generated code
-            tbl = tbl[:, :1, :, :]
-        is_permuted = is_permuted_table(tbl, rtol=rtol, atol=atol)
-        if not is_permuted:
-            # Reduce table along num_perms axis
-            tbl = tbl[:1, :, :, :]
+        # Clean up, classify and reduce axes
+        tbl, tabletype, is_permuted, quadrature_permutation_table = _finalize_table(
+            t, quadrature_permutation_table, rtol=rtol, atol=atol
+        )
 
         # Check for existing identical table
         is_new_table = True
@@ -962,6 +1086,7 @@ def build_optimized_tables(
             is_permuted=is_permuted,
             tensor_factors=tensor_factors,
             tensor_permutation=tensor_perm,
+            quadrature_permutation_table=quadrature_permutation_table,
         )
     return mt_tables
 
@@ -987,11 +1112,27 @@ def is_quadrature_table(table: npt.NDArray[np.floating], *, rtol: float, atol: f
     )
 
 
-def is_permuted_table(table: npt.NDArray[np.floating], *, rtol: float, atol: float) -> bool:
-    """Check if table is permuted."""
+def is_permuted_table(
+    table: npt.NDArray[np.floating],
+    *,
+    rtol: float,
+    atol: float,
+    point_permutations: TableArray | None = None,
+) -> bool:
+    """Check if table is permuted.
+
+    With ``point_permutations``, ``table`` holds only the canonical permutation,
+    and each row of ``point_permutations`` reorders its points.
+    """
+    if point_permutations is None:
+        return not all(
+            np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
+            for i in range(1, table.shape[0])
+        )
+    canonical = table[0]
     return not all(
-        np.allclose(table[0, :, :, :], table[i, :, :, :], rtol=rtol, atol=atol)
-        for i in range(1, table.shape[0])
+        np.allclose(canonical, canonical[:, row, :], rtol=rtol, atol=atol)
+        for row in point_permutations[1:]
     )
 
 
