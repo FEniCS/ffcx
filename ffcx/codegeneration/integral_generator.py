@@ -2407,7 +2407,7 @@ class IntegralGenerator:
                     outer = plan.tables[plan.weighted_table(d, term.tables[:1])]
                     factors = term.tables[1].tensor_factors
                     assert factors is not None
-                    table = outer[:, :, None] * factors[d].values.reshape((2, 1, 2))
+                    table = outer[:, :, None] * factors[d].array.reshape((2, 1, 2))
                 tables.append(table)
                 canonical = set()
                 for i, j in itertools.product(range(2), repeat=2):
