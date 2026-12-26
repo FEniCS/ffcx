@@ -103,7 +103,6 @@ class BlockDataT(typing.NamedTuple):
     transposed: bool  # block is the transpose of another
     is_uniform: bool
     ma_data: tuple[ModifiedArgumentDataT, ...]  # used in "full", "safe" and "partial"
-    is_permuted: bool  # Do quad points on facets need to be permuted?
 
 
 class IntermediateIntegrandIR(typing.TypedDict):
@@ -363,7 +362,7 @@ def _compute_integral_ir(
     if visualise:
         visualise_graph(F, f"{graph_name}_F.{visualise}")
 
-    block_contributions = _block_contributions(F, argument_factorization, tables, rank, p)
+    block_contributions = _block_contributions(F, argument_factorization, rank, p)
 
     plan = None
     if sum_factorise:
@@ -391,7 +390,7 @@ def _compute_integral_ir(
         if plan is None:
             # The contraction doesn't pay, or its arrays don't fit the stack limit
             _strip_tensor_factors(F, tables, _argkeys)
-            block_contributions = _block_contributions(F, argument_factorization, tables, rank, p)
+            block_contributions = _block_contributions(F, argument_factorization, rank, p)
 
     # Figure out which table names are referenced
     active_table_names = set()
@@ -464,7 +463,6 @@ def _strip_tensor_factors(
 def _block_contributions(
     F: ExpressionGraph,
     argument_factorization: dict[tuple[int, ...], list[tuple[int, int]]],
-    tables: dict[str, TableArray | TensorProductTablePlaceholder],
     rank: int,
     p: Options,
 ) -> dict[tuple[tuple[int, ...], ...], list[BlockDataT]]:
@@ -511,10 +509,6 @@ def _block_contributions(
 
         # Check if each *each* factor corresponding to this argument is piecewise
         all_factors_piecewise = all(F.nodes[ifi[0]]["status"] == "piecewise" for ifi in fi_ci)
-        block_is_permuted = False
-        for name in unames:
-            if tables[name].shape[0] > 1:
-                block_is_permuted = True
         ma_data = []
         for i, ma in enumerate(ma_indices):
             ma_data.append(ModifiedArgumentDataT(ma, trs[i]))
@@ -530,7 +524,6 @@ def _block_contributions(
             block_is_transposed,
             block_is_uniform,
             tuple(ma_data),
-            block_is_permuted,
         )
 
         # Insert in expr_ir for this quadrature loop
