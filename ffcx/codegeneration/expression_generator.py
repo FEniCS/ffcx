@@ -17,6 +17,7 @@ from ffcx.codegeneration import geometry
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.optimizer import prune_unused_tables
+from ffcx.codegeneration.symbols import table_dtype
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.integral import BlockDataT
 from ffcx.ir.representation import ExpressionIR
@@ -80,8 +81,7 @@ class ExpressionGenerator:
 
         for name in table_names:
             table = tables[name]
-            dtype = L.DataType.INT if table_types[name] == "index" else L.DataType.REAL
-            symbol = L.Symbol(name, dtype=dtype)
+            symbol = L.Symbol(name, dtype=table_dtype(table_types[name]))
             self.backend.symbols.element_tables[name] = symbol
             decl = L.ArrayDecl(symbol, sizes=table.shape, values=table, const=True)
             parts += [decl]

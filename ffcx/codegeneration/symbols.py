@@ -62,6 +62,12 @@ def format_mt_name(basename: str, mt: ModifiedTerminal) -> str:
     return access
 
 
+def table_dtype(ttype: str | None) -> L.DataType:
+    """Get the data type of a table of type ``ttype``."""
+    # A quadrature permutation table holds point indices, not values
+    return L.DataType.INT if ttype == "index" else L.DataType.REAL
+
+
 class FFCXBackendSymbols:
     """FFCx specific symbol definitions. Provides non-ufl symbols."""
 

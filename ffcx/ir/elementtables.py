@@ -96,13 +96,9 @@ class UniqueTableReferenceT(typing.NamedTuple):
     tensor_factors: list["UniqueTableReferenceT"] | None = None
     # Element dof of each flat tensor product index, if not the index itself
     tensor_permutation: np.typing.NDArray[np.int32] | None = None
-    # If not None, `values` holds only the canonical (unpermuted) table,
-    # and this table (ttype "index", shape (nperm, num_points), dtype
-    # int32) maps (quadrature_permutation value, permuted-point-index) to
-    # canonical-point-index -- see `compute_quadrature_permutation_table`.
-    # `None` means either not permuted, or permuted but no valid mapping
-    # was found (in which case `values` holds the full per-permutation
-    # stack directly, exactly as when this field was first introduced).
+    # If set, `values` holds only the canonical (unpermuted) points, and this
+    # int32 table of shape (nperm, num_points) maps (permutation, point) to
+    # the canonical point index.
     quadrature_permutation_table: "UniqueTableReferenceT | None" = None
     #: Set when the table has to be built for each cell rather than tabulated.
     interpolation: InterpolatedTableT | None = None
@@ -451,29 +447,17 @@ def permute_quadrature_quadrilateral(
 def compute_quadrature_permutation_table(
     permuted_point_sets: Sequence[npt.NDArray[np.float64]], *, rtol: float, atol: float
 ) -> npt.NDArray[np.int32] | None:
-    """Try to express every permuted quadrature-point set as a reordering of the first.
-
-    `permuted_point_sets[0]` is taken as the canonical (unpermuted) point
-    set -- true by construction for every caller here, since each of
-    `permute_quadrature_interval`/`_triangle`/`_quadrilateral` is a no-op
-    at reflections=rotations=0, which is always the first entry.
+    """Express each set of permuted points as a reordering of the first.
 
     Args:
-        permuted_point_sets: One point array per orientation variant.
+        permuted_point_sets: The points under each permutation, unpermuted first.
         rtol: Relative tolerance for matching points.
         atol: Absolute tolerance for matching points.
 
     Returns:
-        An `int32[nperm, num_points]` array `idx` such that
-        `permuted_point_sets[v][i]` is numerically equal to
-        `permuted_point_sets[0][idx[v, i]]`, or `None` if no such mapping
-        exists for some variant -- either because some point has no
-        (unique) match, or because the matches for a variant are not a
-        bijection (which would otherwise silently corrupt the resulting
-        table: two distinct permuted points tolerance-matching the same
-        canonical point, while some other canonical point goes unmatched).
-        `None` means the caller must fall back to tabulating every
-        variant directly instead of reconstructing it from the first.
+        ``idx`` of shape ``(nperm, num_points)``, such that point ``i`` of set
+        ``v`` matches point ``idx[v, i]`` of the first set, or ``None`` if a
+        set is not a reordering of the first.
     """
     canonical_points = permuted_point_sets[0]
     num_points = canonical_points.shape[0]
@@ -481,9 +465,7 @@ def compute_quadrature_permutation_table(
     for v, points in enumerate(permuted_point_sets):
         if points.shape != canonical_points.shape:
             return None
-        # close[i, j] is True iff points[i] matches canonical_points[j];
-        # one broadcasted comparison for the whole variant instead of one
-        # np.isclose call per point.
+        # close[i, j]: points[i] matches canonical_points[j]
         close = np.all(
             np.isclose(points[:, None, :], canonical_points[None, :, :], rtol=rtol, atol=atol),
             axis=-1,
@@ -491,7 +473,7 @@ def compute_quadrature_permutation_table(
         if np.any(close.sum(axis=1) != 1):
             return None
         matches = np.argmax(close, axis=1)
-        # A genuine reordering must hit every canonical index exactly once.
+        # A reordering matches every canonical point exactly once
         if not np.array_equal(np.sort(matches), np.arange(num_points)):
             return None
         out[v] = matches
@@ -622,18 +604,12 @@ def _tabulate_permutation_group(
     point_sets: Sequence[npt.NDArray[np.float64]],
     quadrature_permutation_table: "UniqueTableReferenceT | None",
 ) -> TableValues:
-    """Tabulate one canonical table, or every orientation variant, as needed.
+    """Tabulate a table at the permuted quadrature points.
 
-    `point_sets[0]` (the canonical, unpermuted points) is always
-    tabulated. If `quadrature_permutation_table` is not `None`, that
-    canonical table alone is returned (the reordering for every other
-    variant is reconstructed later via a cheap gather, see
-    `_finalize_table`); this is the whole point of the optimization --
-    the expensive re-tabulation of every other variant is skipped
-    entirely. Otherwise (the permanent fallback for a quadrature rule
-    with no valid reordering, e.g. an explicit `gauss_jacobi` triangle
-    rule at degree >= 2, or an arbitrary `"custom"` rule), every variant
-    is tabulated and stacked, exactly as before this optimization existed.
+    ``point_sets`` holds the points under each permutation, unpermuted first.
+    With a ``quadrature_permutation_table``, only the unpermuted points are
+    tabulated, else the tables at every permutation are stacked. The other
+    arguments are those of `get_ffcx_table_values`.
     """
     canonical = get_ffcx_table_values(
         point_sets[0],
