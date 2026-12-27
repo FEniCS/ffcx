@@ -861,43 +861,44 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         Args:
             processing: How the expressions to replace in have been
                 processed, to classify their interpolations by, or None if
-                they have already been classified, and the tables built for
-                each cell conjugated.
+                they have already been classified and conjugated, as for a
+                sub-kernel.
         """
         super().__init__()
         self._processing = processing
         self._conjugator = _RuntimeTableConjugator()
 
     @singledispatchmethod
-    def process(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+    def process(self, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         """Replace the interpolations of an expression.
 
         Args:
-            o: The expression.
+            expression: The expression.
         """
-        return typing.cast(ufl.core.expr.Expr, super().process(o))
+        return typing.cast(ufl.core.expr.Expr, super().process(expression))
 
-    @process.register(ufl.Interpolate)
-    def _(self, o: ufl.Interpolate) -> ufl.core.expr.Expr:
+    @process.register
+    def _(self, interpolation: ufl.Interpolate) -> ufl.core.expr.Expr:
         """Handle an interpolation."""
-        if not interpolation_arguments(o):
-            return ProxyCoefficient(interpolation_target_space(o), o)
+        if not interpolation_arguments(interpolation):
+            return ProxyCoefficient(interpolation_target_space(interpolation), interpolation)
         # An interpolation nested in an expression merely linear in an argument
         # is classified along with it, from the same processing.
-        o = typing.cast(ufl.Interpolate, self.reuse_if_untouched(o))
-        argument = _classify_interpolation(o, self._processing)
-        check_interpolation(o, argument)
+        interpolation = typing.cast(ufl.Interpolate, self.reuse_if_untouched(interpolation))
+        argument = _classify_interpolation(interpolation, self._processing)
+        check_interpolation(interpolation, argument)
         if argument is None:
-            return o
+            return interpolation
         # Interpolating the argument itself is a fixed map between the
         # reference elements, by the same pull back.
         return typing.cast(
-            ufl.core.expr.Expr, o._ufl_expr_reconstruct_(ufl.classes.ReferenceValue(argument))
+            ufl.core.expr.Expr,
+            interpolation._ufl_expr_reconstruct_(ufl.classes.ReferenceValue(argument)),
         )
 
-    @process.register(ufl.classes.Conj)
+    @process.register
     @DAGTraverser.postorder
-    def _(self, o: ufl.classes.Conj, operand: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+    def _(self, conjugate: ufl.classes.Conj, operand: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         """Conjugate the expressions of the tables built for each cell under a conjugate.
 
         FFCx treats an argument's table as real and conjugates only the
@@ -910,14 +911,12 @@ class IntermediateCoefficientReplacer(DAGTraverser):
         """
         if self._processing is not None:
             operand = typing.cast(ufl.core.expr.Expr, self._conjugator(operand))
-        if operand is o.ufl_operands[0]:
-            return o
-        return ufl.classes.Conj(operand)
+        return self.reconstruct_if_changed(conjugate, operand)
 
-    @process.register(ufl.core.expr.Expr)
-    def _(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+    @process.register
+    def _(self, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         """Handle anything else."""
-        return self.reuse_if_untouched(o)
+        return self.reuse_if_untouched(expression)
 
 
 class _RuntimeTableConjugator(DAGTraverser):
@@ -928,25 +927,30 @@ class _RuntimeTableConjugator(DAGTraverser):
     """
 
     @singledispatchmethod
-    def process(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+    def process(self, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         """Conjugate the tables built for each cell in an expression.
 
         Args:
-            o: The expression.
+            expression: The expression.
         """
-        return typing.cast(ufl.core.expr.Expr, super().process(o))
+        return typing.cast(ufl.core.expr.Expr, super().process(expression))
 
-    @process.register(ufl.Interpolate)
+    @process.register
     @DAGTraverser.postorder
-    def _(self, o: ufl.Interpolate, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+    def _(
+        self, interpolation: ufl.Interpolate, expression: ufl.core.expr.Expr
+    ) -> ufl.core.expr.Expr:
         """Handle an interpolation."""
-        if not interpolation_arguments(o) or not interpolation_has_runtime_table(o):
-            return o
+        if not interpolation_arguments(interpolation):
+            return interpolation
+        if not interpolation_has_runtime_table(interpolation):
+            return interpolation
         return typing.cast(
-            ufl.core.expr.Expr, o._ufl_expr_reconstruct_(ufl.classes.Conj(expression))
+            ufl.core.expr.Expr,
+            interpolation._ufl_expr_reconstruct_(ufl.classes.Conj(expression)),
         )
 
-    @process.register(ufl.core.expr.Expr)
-    def _(self, o: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
+    @process.register
+    def _(self, expression: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         """Handle anything else."""
-        return self.reuse_if_untouched(o)
+        return self.reuse_if_untouched(expression)
