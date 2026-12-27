@@ -107,12 +107,14 @@ jobs:
           ruff check .
           ruff format --check .
 
-      - name: Static check with mypy
-        run: mypy -p ffcx
+      - name: Static check with pyrefly
+        run: pyrefly check
 
       - name: Setup cl.exe (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
 
       - name: Run unit tests
         run: >

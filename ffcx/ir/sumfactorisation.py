@@ -43,14 +43,72 @@ def _factors(td: UniqueTableReferenceT) -> list[UniqueTableReferenceT]:
     return td.tensor_factors
 
 
-def evaluation_stage_sizes(num_dofs: list[int], num_points: list[int]) -> list[int]:
-    """Return the sizes of the stages evaluating a linear combination of dofs on a rule.
+def is_point_independent(factor: UniqueTableReferenceT) -> bool:
+    """Check whether a tensor factor table has the same values at every point."""
+    return bool(np.all(factor.values == factor.values[:, :, :1, :]))
 
-    The dofs are contracted one direction at a time, last direction first,
-    and contracting direction d leaves the dofs of directions < d and the
-    points of directions >= d.
+
+def constant_arguments(tables: list[UniqueTableReferenceT], direction: int) -> list[int]:
+    """Return the arguments whose 1D table in a direction has the same values at every point.
+
+    A degree 1 derivative is constant in its own direction. Contracting a
+    stage over that direction, such an argument's table leaves the sum over
+    the points, so the sum is shared by all of its dofs.
     """
-    return [math.prod(num_dofs[:d]) * math.prod(num_points[d:]) for d in range(len(num_points))]
+    return [a for a, td in enumerate(tables) if is_point_independent(_factors(td)[direction])]
+
+
+def stage_size(tables: list[UniqueTableReferenceT], direction: int, num_points: list[int]) -> int:
+    """Return the size of the array of a stage contracting over a direction.
+
+    It holds the points of the later directions. A stage leaving out
+    constant tables (see `constant_arguments`) holds them for each dof in
+    that direction of the arguments whose tables vary, as it is contracted
+    before the dof loops of that direction.
+    """
+    constant = constant_arguments(tables, direction)
+    if not constant:
+        return contraction_stage_size(direction, num_points)
+    dofs = math.prod(
+        int(_factors(td)[direction].values.shape[-1])
+        for a, td in enumerate(tables)
+        if a not in constant
+    )
+    return dofs * contraction_stage_size(direction, num_points)
+
+
+def evaluation_order(
+    factors: list[UniqueTableReferenceT], num_points: list[int]
+) -> tuple[list[int], list[int]]:
+    """Return how a linear combination of dofs is evaluated on a tensor product rule.
+
+    Returns the directions in the order their dofs are contracted, and the
+    number of points stored in each direction. A derivative of a low-order
+    basis is often constant in its own direction, so that direction is
+    stored at one point. Point-independent directions are contracted
+    first: forming their differences of dofs before interpolating the
+    others leaves fewer values to interpolate. The others follow, last
+    direction first.
+    """
+    points = [1 if is_point_independent(f) else n for f, n in zip(factors, num_points)]
+    directions = sorted(reversed(range(len(points))), key=lambda d: points[d] != 1)
+    return directions, points
+
+
+def evaluation_stage_sizes(
+    num_dofs: list[int], num_points: list[int], directions: list[int]
+) -> list[int]:
+    """Return the sizes of the stages evaluating a linear combination of dofs, in order.
+
+    Each stage holds, in each direction, the dofs or, once that direction is
+    contracted, its stored points.
+    """
+    shape = list(num_dofs)
+    sizes: list[int] = []
+    for d in directions:
+        shape[d] = num_points[d]
+        sizes.append(math.prod(shape))
+    return sizes
 
 
 def contraction_stage_size(direction: int, num_points: list[int]) -> int:
@@ -66,17 +124,27 @@ def _names(tables: list[UniqueTableReferenceT], direction: int) -> tuple[str, ..
     return tuple(_factors(td)[direction].name for td in tables)
 
 
-def _stage_keys(factor: int, tables: list[UniqueTableReferenceT]) -> list[tuple]:
+_StageKey = tuple[int, *tuple[tuple[str, ...], ...]]
+
+
+def _stage_keys(factor: int, tables: list[UniqueTableReferenceT]) -> list[_StageKey]:
     """Identify an integrand factor contracted over each number of directions.
 
     Key d identifies the factor contracted with the tables over directions
     < d. The last key, over all directions, identifies the contribution to
     the element tensor.
     """
-    keys: list[tuple] = [(factor,)]
+    keys: list[_StageKey] = [(factor,)]
     for direction in range(len(_factors(tables[0]))):
         keys.append(keys[-1] + (_names(tables, direction),))
     return keys
+
+
+def outer_tables(key: _StageKey) -> tuple[str, ...]:
+    """Return the last direction's tables in a stage key, less the last argument's."""
+    last_tables = key[-1]
+    assert isinstance(last_tables, tuple)
+    return last_tables[:-1]
 
 
 class ContractionTerm(typing.NamedTuple):
@@ -86,7 +154,7 @@ class ContractionTerm(typing.NamedTuple):
     blockmap: tuple[tuple[int, ...], ...]
     blockdata: BlockDataT
     tables: list[UniqueTableReferenceT]  # The argument tables
-    stage_keys: list[tuple]  # See `_stage_keys`
+    stage_keys: list[_StageKey]  # See `_stage_keys`
 
 
 class ContractionRow(typing.NamedTuple):
@@ -97,6 +165,11 @@ class ContractionRow(typing.NamedTuple):
     # the last direction, first combined over the last argument's table
     combined: list[list[ContractionTerm]]
     single: list[ContractionTerm]
+
+    @property
+    def contributions(self) -> list[ContractionTerm]:
+        """Return all contributions to the row."""
+        return [*self.single, *(term for members in self.combined for term in members)]
 
 
 class ContractionGroup(typing.NamedTuple):
@@ -113,7 +186,8 @@ class SumFactorisationPlan(typing.NamedTuple):
     # rule and contracts them, so batching bounds the space the caches take.
     batches: list[list[ContractionGroup]]
     # Products of the 1D quadrature weights and the 1D tables of the first
-    # arguments, [points][dofs of each argument], by name
+    # arguments, or of those arguments whose tables vary in a direction
+    # (see `constant_arguments`), [points][dofs of each argument], by name
     tables: dict[str, npt.NDArray[np.float64]]
     # Names of the products, by direction and 1D table names
     table_names: dict[tuple[int, tuple[str, ...]], str]
@@ -130,23 +204,26 @@ def _plan_group(terms: list[ContractionTerm]) -> ContractionGroup:
     rank = len(terms[0].tables)
 
     # Contributions, and the contributions each block receives
-    contributions: dict[tuple, ContractionTerm] = {}
-    targets: dict[tuple, tuple[ContractionTerm, list[tuple]]] = {}
+    contributions: dict[_StageKey, ContractionTerm] = {}
+    targets: dict[tuple[tuple[int, ...], ...], tuple[ContractionTerm, list[_StageKey]]] = {}
     for term in terms:
         key = term.stage_keys[-1]
         contributions.setdefault(key, term)
         targets.setdefault(term.blockmap, (term, []))[1].append(key)
 
-    signatures: dict[tuple, tuple[list[tuple], list[ContractionTerm]]] = {}
+    signatures: dict[tuple[_StageKey, ...], tuple[list[_StageKey], list[ContractionTerm]]] = {}
     for target, keys in targets.values():
         signatures.setdefault(tuple(sorted(keys, key=repr)), (keys, []))[1].append(target)
 
     rows = []
     for keys, row_targets in signatures.values():
-        by_outer_tables: dict[tuple, list[ContractionTerm]] = collections.defaultdict(list)
+        by_outer_tables: dict[tuple[str, ...], list[ContractionTerm]] = collections.defaultdict(
+            list
+        )
         for key in keys:
-            by_outer_tables[key[-1][:-1]].append(contributions[key])
-        combined, single = [], []
+            by_outer_tables[outer_tables(key)].append(contributions[key])
+        combined: list[list[ContractionTerm]] = []
+        single: list[ContractionTerm] = []
         for members in by_outer_tables.values():
             if rank > 1 and len(members) > 1:
                 combined.append(members)
@@ -164,12 +241,82 @@ def _group_size(group: ContractionGroup, num_points: list[int]) -> int:
     contributions and an `acc` array.
     """
     last = len(num_points) - 1
-    stages = {key for term in group.terms for key in term.stage_keys[1 : last + 1]}
-    size = sum(contraction_stage_size(len(key) - 2, num_points) for key in stages)
+    stages = {key: term.tables for term in group.terms for key in term.stage_keys[1 : last + 1]}
+    size = sum(stage_size(tables, len(key) - 2, num_points) for key, tables in stages.items())
     num_inner = int(_factors(group.terms[0].tables[-1])[last].values.shape[-1])
     return size + sum(
         len(row.combined) * num_points[last] * num_inner + num_inner for row in group.rows
     )
+
+
+# Most contributions to the entries of a matrix contraction expanded into
+# scalar code. Each takes some 15-20 bytes of machine code, so the
+# expansion stays within a 32 KiB instruction cache.
+_MAX_UNROLLED_CONTRIBUTIONS = 1024
+
+
+def unrolls_matrix_contraction(group: ContractionGroup, num_points: list[int]) -> bool:
+    """Check whether a group's matrix contraction is expanded into scalar code.
+
+    See `IntegralGenerator._sum_factorised_small_matrix`. It takes degree 1
+    arguments on two-point rules, where each contribution has a derivative
+    table constant in its direction, and expands every element tensor entry,
+    sharing equal sums. Its cost is that of the shared sums, well below the
+    estimate of `contraction_costs`.
+    """
+    if len(num_points) not in (2, 3) or any(n != 2 for n in num_points):
+        return False
+    tables = group.terms[0].tables
+    if len(tables) != 2 or any(f.values.shape[-1] != 2 for td in tables for f in _factors(td)):
+        return False
+    if not all(
+        any(is_point_independent(f) for td in term.tables for f in _factors(td))
+        for term in group.terms
+    ):
+        return False
+    contributions = sum(len(row.contributions) for row in group.rows)
+    entries = int(4 ** len(num_points))  # Both arguments have 2 dofs in each direction
+    return contributions * entries <= _MAX_UNROLLED_CONTRIBUTIONS
+
+
+def contraction_costs(
+    num_points: list[int],
+    block_contributions: dict[tuple[tuple[int, ...], ...], list[BlockDataT]],
+) -> tuple[int, int]:
+    """Estimate the multiply-adds contracting the integrand factors with the argument tables.
+
+    Returns the estimates for ordinary quadrature and for contracting one
+    direction at a time. Ordinary quadrature, at each point, sums the
+    terms of each block over the dofs of all but the last argument for each
+    of its tables, then multiplies by that table. One direction at a time,
+    each distinct stage sums over its direction's points for the dofs of
+    the directions contracted so far and the points of the others.
+    Stages leaving out arguments whose tables are constant (see
+    `constant_arguments`) are counted in full. Counted as reduced, degree 1
+    Laplace-type forms on hexahedra would be estimated to pay, but timing
+    shows ordinary quadrature is faster than their loop contraction (see
+    `unrolls_matrix_contraction` for the contraction that does pay).
+    """
+    whole, staged = 0, 0
+    stages: set[_StageKey] = set()
+    for blocks in block_contributions.values():
+        num_dofs: list[int] = []
+        last_tables = set()
+        for blockdata in blocks:
+            factor = blockdata.factor_indices_comp_indices[0][0]
+            tables = [mad.tabledata for mad in blockdata.ma_data]
+            num_dofs = [math.prod(int(f.values.shape[-1]) for f in _factors(td)) for td in tables]
+            whole += math.prod(num_dofs[:-1])
+            last_tables.add(tables[-1].name)
+            for d, key in enumerate(_stage_keys(factor, tables)[1:]):
+                if key not in stages:
+                    stages.add(key)
+                    dofs = math.prod(
+                        int(_factors(td)[e].values.shape[-1]) for td in tables for e in range(d + 1)
+                    )
+                    staged += math.prod(num_points[d:]) * dofs
+        whole += len(last_tables) * math.prod(num_dofs)
+    return whole * math.prod(num_points), staged
 
 
 def plan_sum_factorisation(
@@ -183,12 +330,16 @@ def plan_sum_factorisation(
     arrays take at most `max_scalars` scalars. Returns `None` if a single
     factor needs more.
     """
-    dim = len(quadrature_rule.tensor_factors)
+    quadrature_factors = quadrature_rule.tensor_factors
+    assert quadrature_factors is not None
+    dim = len(quadrature_factors)
     last = dim - 1
     num_points = quadrature_rule.num_points
 
     # Group blocks with the same dof loops, so they share one loop nest
-    grouped: dict[tuple, list[ContractionTerm]] = collections.defaultdict(list)
+    grouped: dict[tuple[tuple[int, ...], ...], list[ContractionTerm]] = collections.defaultdict(
+        list
+    )
     for blockmap, blocks in sorted(block_contributions.items()):
         for blockdata in blocks:
             factor = blockdata.factor_indices_comp_indices[0][0]
@@ -232,15 +383,15 @@ def plan_sum_factorisation(
     values: dict[str, npt.NDArray[np.float64]] = {}
     factors: set[str] = set()
 
-    def weight(direction: int, tables: list[UniqueTableReferenceT]):
+    def weight(direction: int, tables: list[UniqueTableReferenceT]) -> None:
         """Add the product of 1D tables and the 1D quadrature weights in a direction."""
         names = _names(tables, direction)
-        weights = quadrature_rule.tensor_factors[direction][1]
+        weights = quadrature_factors[direction][1]
         key = (names, weights.tobytes())
         if key not in by_values:
             table = weights.reshape((-1,) + (1,) * len(tables))
             for arg, td in enumerate(tables):
-                factor = _factors(td)[direction].values
+                factor = _factors(td)[direction].array
                 shape = [weights.size] + [1] * len(tables)
                 shape[arg + 1] = factor.shape[-1]
                 table = table * factor.reshape(shape)
@@ -249,11 +400,17 @@ def plan_sum_factorisation(
             by_values[key] = name
         table_names[(direction, names)] = by_values[key]
 
-    # The tables the contraction reads
+    # The tables the contraction reads. A stage over a direction in which
+    # some arguments' tables are constant reads the weighted product of the
+    # others, and those constant tables unweighted.
     for group in itertools.chain.from_iterable(planned):
         for term in group.terms:
             for direction in range(last):
                 weight(direction, term.tables)
+                constant = constant_arguments(term.tables, direction)
+                if constant:
+                    weight(direction, [td for a, td in enumerate(term.tables) if a not in constant])
+                    factors.update(_factors(term.tables[a])[direction].name for a in constant)
         for row in group.rows:
             for members in row.combined:
                 weight(last, members[0].tables[:1])

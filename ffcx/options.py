@@ -13,11 +13,35 @@ import logging
 import os
 import os.path
 import pprint
+import typing
+import warnings
+from collections.abc import Collection
 from pathlib import Path
 
 import numpy.typing as npt
 
 logger = logging.getLogger("ffcx")
+
+_OptionValue = int | float | npt.DTypeLike
+
+
+class Options(typing.TypedDict):
+    """Merged option values, as returned by `get_options`.
+
+    One key for each entry of `FFCX_DEFAULT_OPTIONS`.
+    """
+
+    language: str
+    scalar_type: npt.DTypeLike
+    sum_factorization: str
+    sum_factorization_stack_limit: int
+    sum_factorization_min_speedup: float
+    table_rtol: float
+    table_atol: float
+    verbosity: int
+    part: str
+    do_cancel_jacobian_products: bool
+
 
 FFCX_DEFAULT_OPTIONS = {
     "language": (str, "C", "Language to output kernel in", None),
@@ -28,12 +52,15 @@ FFCX_DEFAULT_OPTIONS = {
         ("float32", "float64", "complex64", "complex128"),
     ),
     "sum_factorization": (
-        bool,
-        True,
-        "Use sum factorization where available for cell integrals of tensor product elements: "
-        "tabulate on a tensor product quadrature rule and contract one direction at a time, "
-        "at a cost of O(P^(2d+1)) for a bilinear form of degree P in dimension d.",
-        None,
+        str,
+        "auto",
+        "When to use sum factorization for cell integrals of tensor product elements: tabulate "
+        "on a tensor product quadrature rule and contract one direction at a time, at a cost of "
+        "O(P^(2d+1)) for a bilinear form of degree P in dimension d. 'always' uses it wherever "
+        "available, 'never' never, and 'auto' where available and, for a bilinear form, "
+        "estimated to pay (see sum_factorization_min_speedup). The former values True and "
+        "False are deprecated, and mean 'always' and 'never'.",
+        ("auto", "always", "never"),
     ),
     "sum_factorization_stack_limit": (
         int,
@@ -43,16 +70,32 @@ FFCX_DEFAULT_OPTIONS = {
         "a single factor doesn't fit. 0 for no limit.",
         None,
     ),
+    "sum_factorization_min_speedup": (
+        float,
+        1.33,
+        "With sum_factorization 'auto', use sum factorization for a bilinear form only if it is "
+        "estimated to cut the multiply-adds contracting the integrand with the argument tables "
+        "by at least this factor. Its loops cost more per operation, so with few dofs ordinary "
+        "quadrature is faster. Degree 1 contractions on two-point rules expanded into scalar code "
+        "always pay.",
+        None,
+    ),
     "table_rtol": (
         float,
         1e-6,
-        "Relative precision to use when comparing finite element table values for reuse.",
+        "Relative tolerance for finite element table values. Values within it of -1, 0 or 1 "
+        "are clamped to them, and tables, or a table's values across points, entities or facet "
+        "permutations, that agree within it are treated as equal. Loosening it shares and "
+        "reduces tables more, at the cost of accuracy.",
         None,
     ),
     "table_atol": (
         float,
         1e-9,
-        "Absolute precision to use when comparing finite element table values reuse.",
+        "Absolute tolerance for finite element table values. Values within it of -1, 0 or 1 "
+        "are clamped to them, and tables, or a table's values across points, entities or facet "
+        "permutations, that agree within it are treated as equal. Loosening it shares and "
+        "reduces tables more, at the cost of accuracy.",
         None,
     ),
     "verbosity": (
@@ -71,7 +114,7 @@ FFCX_DEFAULT_OPTIONS = {
 }
 
 
-def _check_option_keys(options: dict, source: str) -> None:
+def _check_option_keys(options: Collection[str], source: str) -> None:
     """Check that all keys are recognised FFCx options.
 
     Args:
@@ -92,11 +135,12 @@ def _check_option_keys(options: dict, source: str) -> None:
 
 
 @functools.cache
-def _load_options() -> tuple[dict, dict]:
+def _load_options() -> tuple[dict[str, _OptionValue], dict[str, _OptionValue]]:
     """Load options from JSON files."""
     user_config_file = os.getenv("XDG_CONFIG_HOME", default=Path.home().joinpath(".config")) / Path(
         "ffcx", "ffcx_options.json"
     )
+    user_options: dict[str, _OptionValue]
     try:
         with open(user_config_file) as f:
             user_options = json.load(f)
@@ -104,6 +148,7 @@ def _load_options() -> tuple[dict, dict]:
         user_options = {}
 
     pwd_config_file = Path.cwd().joinpath("ffcx_options.json")
+    pwd_options: dict[str, _OptionValue]
     try:
         with open(pwd_config_file) as f:
             pwd_options = json.load(f)
@@ -114,8 +159,8 @@ def _load_options() -> tuple[dict, dict]:
 
 
 def get_options(
-    priority_options: dict[str, npt.DTypeLike | int | float] | None = None,
-) -> dict[str, int | float | npt.DTypeLike]:
+    priority_options: Options | dict[str, _OptionValue] | None = None,
+) -> Options:
     """Return (a copy of) the merged option values for FFCX.
 
     Args:
@@ -148,10 +193,10 @@ def get_options(
           { "table_atol": 1e-10 }
 
     """
-    options: dict[str, npt.DTypeLike | int | float] = {}
+    options: dict[str, object] = {}
 
     for opt, (_, value, _, _) in FFCX_DEFAULT_OPTIONS.items():
-        options[opt] = value  # type: ignore
+        options[opt] = value
 
     # NOTE: _load_options uses functools.lru_cache
     user_options, pwd_options = _load_options()
@@ -170,19 +215,41 @@ def get_options(
     if priority_options is not None:
         options.update(priority_options)
 
-    logger.setLevel(int(options["verbosity"]))  # type: ignore
+    # sum_factorization was a bool, True for 'always' and False for 'never'
+    sum_factorization = options["sum_factorization"]
+    if isinstance(sum_factorization, bool):
+        replacement = "always" if sum_factorization else "never"
+        warnings.warn(
+            f"sum_factorization={sum_factorization} is deprecated: use '{replacement}'.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        options["sum_factorization"] = replacement
+
+    # Values from JSON files and callers are unchecked: convert numeric
+    # options to their declared type, as Options states
+    for name, (kind, *_) in FFCX_DEFAULT_OPTIONS.items():
+        if kind is int or kind is float:
+            value = options[name]
+            if not isinstance(value, int | float | str):
+                raise TypeError(f"FFCx option {name} must be a number, not {value!r}.")
+            options[name] = kind(value)
+
+    # Every key is now a known option, set from the defaults if not elsewhere
+    merged = typing.cast(Options, options)
+    logger.setLevel(merged["verbosity"])
     # pformat dominates this function and runs on every JIT cache hit.
     if logger.isEnabledFor(logging.INFO):
         logger.info("Final option values")
-        logger.info(pprint.pformat(options))
+        logger.info(pprint.pformat(merged))
 
-    return options
+    return merged
 
 
-def get_language(options: dict[str, int | float | npt.DTypeLike]) -> str:
+def get_language(options: Options) -> str:
     """Retrieve the language option from the options database.
 
     Applies for internal languages the alias conversion.
     """
-    lang = str(options.get("language", FFCX_DEFAULT_OPTIONS["language"][1]))
+    lang = options.get("language", FFCX_DEFAULT_OPTIONS["language"][1])
     return {"C": "ffcx.codegeneration.C", "numba": "ffcx.codegeneration.numba"}.get(lang, lang)

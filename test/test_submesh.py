@@ -113,17 +113,19 @@ def _call_scalar_kernel(
     coefficients: np.ndarray,
     entity_local_index: int | Sequence[int] | None = None,
     quadrature_permutation: int | Sequence[int] = 0,
+    size: int = 1,
 ) -> np.ndarray:
-    """Call a compiled scalar-valued tabulate_tensor kernel and return its output.
+    """Call a compiled tabulate_tensor kernel and return its flattened output.
 
     Pass a pair for `entity_local_index`/`quadrature_permutation` to call
-    an interior-facet kernel, which sees both sides of the facet.
+    an interior-facet kernel, which sees both sides of the facet. `size`
+    is the number of entries in the element tensor.
     """
     ffi = module.ffi
     xdtype = dtype_to_scalar_dtype(dtype)
     c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
 
-    A = np.zeros(1, dtype=dtype)
+    A = np.zeros(size, dtype=dtype)
     c = np.array([], dtype=dtype)
 
     if entity_local_index is None:
@@ -403,7 +405,8 @@ def test_multiple_mesh_codim2_ridge_gradient_quadrature_permutation(compile_args
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([0.0, 0.0, 0.0, 2.0, 0.3, 0.1, 0.2, 3.0, 0.4, 0.5, 0.6, 4.0], dtype=xdtype)
     w = np.array([3.2, 4.0], dtype=dtype)
-    ridge_local_index = 0  # connects parent-local vertices 2, 3 (basix tetrahedron ridge 0)
+    # Ridge connecting parent-local vertices 2, 3
+    ridge_local_index = basix.topology(basix.CellType.tetrahedron)[1].index([2, 3])
 
     A_perm0 = _call_scalar_kernel(
         parent_integral,
@@ -473,8 +476,8 @@ def test_multiple_mesh_codim1_2d_facet_gradient_quadrature_permutation(compile_a
     # with orientation.
     coords = np.array([0.0, 0.0, 0.0, 2.0, 0.3, 0.1, 0.2, 3.0, 0.4, 0.5, 0.6, 4.0], dtype=xdtype)
     w = np.array([3.2, 4.0, 1.5], dtype=dtype)
-    facet_local_index = 0  # connects parent-local vertices 1, 2, 3 (basix tetrahedron facet 0)
     facet_vertices = [1, 2, 3]
+    facet_local_index = basix.topology(basix.CellType.tetrahedron)[2].index(facet_vertices)
 
     vertex_permutations = reference_vertex_permutations(basix.CellType.triangle)
     results = []
@@ -720,3 +723,60 @@ def test_multiple_mesh_codim1_interior_facet_restriction_offset(compile_args):
             )
             np.testing.assert_allclose(A_minus, A_plus, atol=1e-10)
             assert abs(A_plus[0]) > 1e-3
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float64",
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("point_number", [0, 1])
+@pytest.mark.parametrize("with_derivative", [False, True])
+def test_multiple_mesh_codim1_point(dtype, point_number, with_derivative, compile_args):
+    """Couple a P3 space on an interval to a DG0 space on a point submesh.
+
+    On facet i of the interval, the coupling is the P3 basis evaluated at
+    vertex i. Regression test for loop-invariant code motion, which
+    assumed every update is a product, while a constant point table
+    leaves a single factor. With `with_derivative`, the P3 function is
+    replaced by v + x^2 v', so an entry is updated by a single factor and
+    by a product that is hoisted out of the loop.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    point = ufl.Mesh(basix.ufl.element("P", "point", 0, shape=(1,)))
+    element = basix.ufl.element("Lagrange", "interval", 3)
+    V = ufl.FunctionSpace(domain, element)
+    Q = ufl.FunctionSpace(point, basix.ufl.element("DG", "point", 0))
+    q = ufl.Argument(Q, point_number)
+    v = ufl.Argument(V, 1 - point_number)
+    if with_derivative:
+        x = ufl.SpatialCoordinate(domain)
+        v = v + x[0] ** 2 * v.dx(0)
+    trial, test = (v, q) if point_number == 0 else (q, v)
+    a = ufl.inner(trial, test) * ufl.Measure("ds", domain=domain)
+    integral, module = _compile_scalar_form(a, dtype, compile_args)
+
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.array([0.0, 0.0, 0.0, 2.0, 0.0, 0.0], dtype=xdtype)
+    w = np.array([], dtype=dtype)
+    vertices = basix.geometry(basix.CellType.interval)
+    phi, dphi = element.tabulate(1, vertices)
+    expected = phi
+    if with_derivative:
+        # x = 2X on this cell, so dv/dx = (dv/dX) / 2 and x^2 at vertex i is (2 X_i)^2
+        x = 2.0 * vertices[:, 0]
+        expected = phi + (x**2)[:, np.newaxis] * dphi / 2.0
+    for facet in range(2):
+        A = _call_scalar_kernel(
+            integral, module, dtype, coords, w, entity_local_index=facet, size=element.dim
+        )
+        np.testing.assert_allclose(A, expected[facet], atol=1e-12)

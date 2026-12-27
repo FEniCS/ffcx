@@ -11,8 +11,10 @@ import ufl
 P = 3
 cell_type = basix.CellType.hexahedron
 # create element with tensor product order
-element = basix.ufl.wrap_element(
-    basix.create_tp_element(basix.ElementFamily.P, cell_type, P, basix.LagrangeVariant.gll_warped)
+family = basix.ElementFamily.P
+dof_ordering = basix.finite_element.tp_dof_ordering(family, cell_type, P)
+element = basix.ufl.element(
+    family, cell_type, P, basix.LagrangeVariant.gll_warped, dof_ordering=dof_ordering
 )
 
 coords = basix.ufl.element(basix.ElementFamily.P, cell_type, 1, shape=(3,))
