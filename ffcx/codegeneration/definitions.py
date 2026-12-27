@@ -305,7 +305,7 @@ class FFCXBackendDefinitions:
             not tabledata.has_tensor_factorisation
             and num_dofs <= _MAX_UNROLLED_SPARSE_COEFFICIENT_DOFS
         ):
-            active = np.flatnonzero(tabledata.values.any(axis=(0, 1, 2)))
+            active = np.flatnonzero(tabledata.array.any(axis=(0, 1, 2)))
             domain = ufl.domain.extract_unique_domain(mt.terminal)
             assert isinstance(domain, ufl.Mesh)
             unroll_dense = (
@@ -507,7 +507,7 @@ class FFCXBackendDefinitions:
             groups = (
                 [(k, [(k, 1.0)]) for k in range(num_dofs)]
                 if constant_table or num_dofs <= 4
-                else _coordinate_basis_groups(tabledata.values)
+                else _coordinate_basis_groups(tabledata.array)
             )
             for k, members in groups:
                 ic_k = L.MultiIndex([L.LiteralInt(k)], [num_dofs])
