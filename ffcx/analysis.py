@@ -30,7 +30,7 @@ from ufl.algorithms.apply_derivatives import apply_derivatives
 from ufl.algorithms.apply_geometry_lowering import apply_geometry_lowering
 from ufl.algorithms.renumbering import renumber_indices
 from ufl.corealg.dag_traverser import DAGTraverser
-from ufl.corealg.traversal import cutoff_unique_post_traversal, unique_pre_traversal
+from ufl.corealg.traversal import unique_pre_traversal
 from ufl.utils.sorting import sorted_by_count
 
 from ffcx.ir.representationutils import integral_type_to_entity_dim
@@ -78,28 +78,13 @@ def sub_kernel_targets(
         followed by the interpolations whose table is built for each cell, in the
         order they are met.
     """
-    proxies: set[ProxyCoefficient] = set()
-    tables: list[ufl.Interpolate] = []
-    # `unique_pre_traversal`, not descending into an interpolation whose table
-    # is built for each cell
-    visited: set[ufl.core.expr.Expr] = set()
-    lifo = [expression for expression in expressions if expression not in visited]
-    visited.update(lifo)
-    while lifo:
-        node = lifo.pop()
-        if isinstance(node, ProxyCoefficient):
-            proxies.add(node)
-        elif isinstance(node, ufl.Interpolate) and interpolation_has_runtime_table(node):
-            tables.append(node)
-            continue
-        for operand in node.ufl_operands:
-            if operand not in visited:
-                lifo.append(operand)
-                visited.add(operand)
+    collector = InterpolationCollector(interpolation_has_runtime_table)
+    for expression in expressions:
+        collector(expression)
     collected: list[ProxyBlock | ufl.Interpolate] = [
-        block for proxy in sorted_by_count(proxies) for block in proxy_blocks(proxy)
+        block for proxy in sorted_by_count(collector.proxies) for block in proxy_blocks(proxy)
     ]
-    collected.extend(tables)
+    collected.extend(collector.interpolations)
     return collected
 
 
@@ -387,13 +372,9 @@ def _classify_interpolation(
 
 
 def interpolation_has_runtime_table(interpolation: ufl.Interpolate) -> bool:
-    """Whether an interpolation's element table has to be built for each cell.
+    """Whether an interpolation's element table depends on the cell.
 
-    Interpolating an argument itself is a fixed map between the reference
-    elements, so the table is known at compile time. Interpolating an expression
-    that is merely linear in the argument, as differentiating a non-linear
-    interpolated expression produces, brings in coefficients, so the table
-    depends on the cell.
+    Only interpolating an argument itself has a table known at compile time.
 
     Args:
         interpolation: A `ufl.Interpolate`, from an analysed form or expression.
@@ -792,13 +773,9 @@ def _analyze_form(
             # of an argument, whose table, known at compile time or built for
             # each cell, is read at the points of the rule, but not those nested
             # in it, which its sub-kernel evaluates.
-            cutoff = [False] * len(ufl.core.expr.Expr._ufl_all_classes_)
-            cutoff[ufl.Interpolate._ufl_typecode_] = True
-            targets = [
-                node.ufl_element()
-                for node in cutoff_unique_post_traversal(integrand, cutoff)
-                if isinstance(node, ufl.Interpolate)
-            ]
+            collector = InterpolationCollector()
+            collector(integrand)
+            targets = [node.ufl_element() for node in collector.interpolations]
             custom_q = None
             for e in [*elements, *targets]:
                 if e.has_custom_quadrature:
@@ -931,6 +908,64 @@ class ProxyBlock(typing.NamedTuple):
     dof_offset: int
     #: Where the reference value of the sub-element starts in that of the proxy
     component_offset: int
+
+
+class InterpolationCollector(DAGTraverser):
+    """Collect the proxy coefficients and the interpolations of expressions.
+
+    Each is collected once. An interpolation that is collected is not descended
+    into, so what is nested in its expression is left out.
+    """
+
+    #: The proxy coefficients, in the order they are met
+    proxies: list[ProxyCoefficient]
+    #: The interpolations collected, in the order they are met
+    interpolations: list[ufl.Interpolate]
+
+    def __init__(self, collect: typing.Callable[[ufl.Interpolate], bool] = lambda _: True):
+        """Initialise.
+
+        Args:
+            collect: Whether to collect an interpolation. One that is not
+                collected is descended into instead.
+        """
+        super().__init__(compress=False)
+        self._collect = collect
+        self.proxies = []
+        self.interpolations = []
+
+    @singledispatchmethod
+    def process(self, o: ufl.core.expr.Expr) -> None:
+        """Collect from an expression.
+
+        Args:
+            o: The expression.
+        """
+        super().process(o)
+
+    @process.register
+    def _(self, o: ProxyCoefficient) -> None:
+        """Handle a proxy coefficient."""
+        self.proxies.append(o)
+
+    @process.register
+    def _(self, o: ufl.Interpolate) -> None:
+        """Handle an interpolation."""
+        if self._collect(o):
+            self.interpolations.append(o)
+        else:
+            self._descend(o)
+
+    @process.register
+    def _(self, o: ufl.core.expr.Expr) -> None:
+        """Handle anything else."""
+        self._descend(o)
+
+    def _descend(self, o: ufl.core.expr.Expr) -> None:
+        """Collect from the operands of an expression."""
+        for operand in o.ufl_operands:
+            # `self(operand)`, which pyrefly rejects while UFL is untyped to it
+            self.__call__(operand)
 
 
 class IntermediateCoefficientReplacer(DAGTraverser):
