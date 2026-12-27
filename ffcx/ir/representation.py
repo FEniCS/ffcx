@@ -249,7 +249,7 @@ def _group_integrands_by_quadrature_rule(
             rules[entity_types[0]] = (md["quadrature_points"], md["quadrature_weights"], None)
         elif scheme == "vertex":
             # The vertex scheme, i.e., averaging the function value in the
-            # vertices and multiplying with the simplex volume, is only of
+            # vertices and multiplying with the entity volume, is only of
             # order 1 and inferior to other generic schemes in terms of
             # error reduction. Equation systems generated with the vertex
             # scheme have some properties that other schemes lack, e.g., the
@@ -263,13 +263,9 @@ def _group_integrands_by_quadrature_rule(
                     f"but requested degree is {degree}."
                 )
             for entity_type in _integration_entity_types(integral_type, ufl_cell):
-                if entity_type == basix.CellType.point:
-                    # A point is its only vertex, and has the weight one
-                    points, weights = np.zeros((1, 0)), np.ones(1)
-                else:
-                    points = basix.cell.geometry(entity_type)
-                    volume = basix.cell.volume(entity_type)
-                    weights = np.full(points.shape[0], volume / points.shape[0], dtype=points.dtype)
+                points = basix.cell.geometry(entity_type)
+                volume = basix.cell.volume(entity_type)
+                weights = np.full(points.shape[0], volume / points.shape[0], dtype=points.dtype)
                 rules[entity_type] = (points, weights, None)
         else:
             degree = md["quadrature_degree"]

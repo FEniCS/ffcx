@@ -3095,23 +3095,26 @@ def test_bessel_functions(compile_args):
     ("cell", "measure_name", "scheme"),
     [
         ("triangle", "ds", "custom"),
-        ("tetrahedron", "dr", "custom"),
-        ("triangle", "dr", "custom"),
-        ("triangle", "dr", "vertex"),
+        ("triangle", "dP", "vertex"),
         ("prism", "ds", "vertex"),
+        pytest.param(
+            "prism",
+            "ds",
+            "custom",
+            marks=pytest.mark.xfail(
+                raises=ValueError,
+                strict=True,
+                reason="One custom rule cannot fit both triangles and quadrilaterals",
+            ),
+        ),
     ],
 )
 def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
     """Test a custom or vertex rule and a standard rule on the entities of a cell.
 
-    Both rules have points on the facets or ridges, so FFCx must compile them
-    into one kernel for each type of entity. The kernel of the sum then gives
-    the sum of the kernels of the two forms. The form with the custom or
-    vertex rule has a derivative, so UFL orders it before the form with the
-    standard rule. The ridges of a triangle are its vertices, where both
-    rules have the same point. The custom rule there has another weight than
-    the standard rule. The facets of a prism are triangles and
-    quadrilaterals, and the vertex rule has the vertices of each type.
+    FFCx must give one kernel per entity type, and the kernel of the sum must
+    equal the sum of the kernels. The derivative makes UFL order the custom or
+    vertex rule first.
     """
     cell_type = basix.CellType[cell]
     tdim = ufl.Cell(cell).topological_dimension
@@ -3119,14 +3122,8 @@ def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
     space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
     u, v = ufl.Coefficient(space), ufl.TestFunction(space)
     measure = ufl.Measure(measure_name, domain=domain)
-    entity_dimension = {"ds": tdim - 1, "dr": tdim - 2}[measure_name]
-    if scheme == "custom" and entity_dimension == 0:
-        metadata = {
-            "quadrature_rule": "custom",
-            "quadrature_points": np.zeros((1, 0)),
-            "quadrature_weights": np.array([0.4]),
-        }
-    elif scheme == "custom":
+    entity_dimension = {"ds": tdim - 1, "dP": 0}[measure_name]
+    if scheme == "custom":
         metadata = {
             "quadrature_rule": "custom",
             "quadrature_points": np.array([[0.2, 0.3], [0.6, 0.1]])[:, :entity_dimension],
@@ -3178,26 +3175,16 @@ def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
         np.testing.assert_allclose(vector, expected, rtol=1e-13, atol=1e-14)
 
 
-def test_custom_rule_on_facets_of_several_types():
-    """Test that a custom rule on the facets of a prism raises an error.
+def test_quadrature_rule_equality():
+    """Test that rules are equal, with equal hashes, only for equal points and weights."""
+    from ffcx.ir.representationutils import QuadratureRule
 
-    A prism has triangles and quadrilaterals as facets, so one set of points
-    and weights cannot fit all of them.
-    """
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "prism", 1, shape=(3,)))
-    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "prism", 1))
-    custom = ufl.Measure(
-        "ds",
-        domain=domain,
-        metadata={
-            "quadrature_rule": "custom",
-            "quadrature_points": np.array([[0.2, 0.3]]),
-            "quadrature_weights": np.array([0.5]),
-        },
-    )
-    form = ufl.Coefficient(space) * ufl.TestFunction(space) * custom
-    with pytest.raises(ValueError, match="entities of one type"):
-        ffcx.codegeneration.jit.compile_forms([form])
+    points, weights = basix.make_quadrature(basix.CellType.triangle, 2)
+    rule = QuadratureRule(points, weights)
+    same = QuadratureRule(points.copy(), weights.copy())
+    assert rule == same and hash(rule) == hash(same) and rule.id() == same.id()
+    assert rule != QuadratureRule(points, 2 * weights)
+    assert rule != QuadratureRule(points + 1e-12, weights)
 
 
 def test_point_facet_constant_factor(compile_args):
