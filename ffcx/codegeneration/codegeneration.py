@@ -16,10 +16,8 @@ import logging
 import typing
 from importlib import import_module
 
-import numpy.typing as npt
-
 from ffcx.ir.representation import DataIR
-from ffcx.options import get_language
+from ffcx.options import Options, get_language
 
 logger = logging.getLogger("ffcx")
 
@@ -38,9 +36,7 @@ class CodeBlocks(typing.NamedTuple):
     file_post: list[tuple[str, str]]
 
 
-def generate_code(
-    ir: DataIR, options: dict[str, int | float | npt.DTypeLike]
-) -> tuple[CodeBlocks, tuple[str, ...]]:
+def generate_code(ir: DataIR, options: Options) -> tuple[CodeBlocks, tuple[str, ...]]:
     """Generate code blocks from intermediate representation."""
     logger.info(79 * "*")
     logger.info("Compiler stage 3: Generating code")

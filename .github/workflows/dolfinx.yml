@@ -53,7 +53,7 @@ jobs:
     steps:
       - run: apt-get -y update && apt-get install -y bzip2 ca-certificates file g++ gcc gfortran git gzip libgl-dev libosmesa6-dev lsb-release patch pkg-config python3 tar unzip xz-utils zstd
 
-      - uses: spack/setup-spack@16b756799ede8b28951287f89bcd3fdb32ec1ca3 # v3.0.0
+      - uses: spack/setup-spack@e05bc5fa064a33c18d30e76b797adbb8e112baa0 # v4.0.0
         with:
           spack_ref: v1.2.2
           packages_ref: c0109598cd38b30d9af1d4fbbbbba23eb2efa828 # develop, 2026-10-05

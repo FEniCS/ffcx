@@ -8,12 +8,14 @@
 import ufl
 
 import ffcx.codegeneration.lnodes as L
+from ffcx.analysis import ProxyCoefficient
 from ffcx.definitions import entity_types
+from ffcx.ir.analysis.modified_terminals import ModifiedTerminal
 from ffcx.ir.elementtables import UniqueTableReferenceT
 from ffcx.ir.representationutils import QuadratureRule
 
 
-def ufcx_restriction_postfix(restriction):
+def ufcx_restriction_postfix(restriction: str | None) -> str:
     """Get restriction postfix."""
     # TODO: Get restriction postfix from somewhere central
     if restriction == "+":
@@ -25,9 +27,9 @@ def ufcx_restriction_postfix(restriction):
     return res
 
 
-def format_mt_name(basename, mt):
+def format_mt_name(basename: str, mt: ModifiedTerminal) -> str:
     """Format variable name for modified terminal."""
-    access = str(basename)
+    access = basename
 
     # Add averaged state to name
     if mt.averaged is not None:
@@ -65,11 +67,11 @@ class FFCXBackendSymbols:
 
     def __init__(
         self,
-        coefficient_numbering,
-        coefficient_offsets,
-        original_constant_offsets,
-        proxy_coefficient_numbering,
-        proxy_coefficient_offsets,
+        coefficient_numbering: dict[ufl.Coefficient, int],
+        coefficient_offsets: dict[ufl.Coefficient, int],
+        original_constant_offsets: dict[ufl.Constant, int],
+        proxy_coefficient_numbering: dict[ProxyCoefficient, int],
+        proxy_coefficient_offsets: dict[ProxyCoefficient, int],
     ):
         """Initialise."""
         self.coefficient_numbering = coefficient_numbering
@@ -81,8 +83,8 @@ class FFCXBackendSymbols:
         self.proxy_coefficient_offsets = proxy_coefficient_offsets
 
         # Keep tabs on tables, so the symbols can be reused
-        self.quadrature_weight_tables = {}
-        self.element_tables = {}
+        self.quadrature_weight_tables: dict[str, L.Symbol] = {}
+        self.element_tables: dict[str, L.Symbol] = {}
 
         # Reusing a single symbol for all quadrature loops, assumed not to be nested.
         self.quadrature_loop_index = L.Symbol("iq", dtype=L.DataType.INT)
@@ -105,7 +107,7 @@ class FFCXBackendSymbols:
         # Table for chunk of custom quadrature points (physical coordinates).
         self.custom_points_table = L.Symbol("points_chunk", dtype=L.DataType.REAL)
 
-    def entity(self, entity_type: entity_types, restriction):
+    def entity(self, entity_type: entity_types, restriction: str | None) -> L.LExpr:
         """Entity index for lookup in element tables."""
         if entity_type == "cell":
             # Always 0 for cells (even with restriction)
@@ -121,12 +123,12 @@ class FFCXBackendSymbols:
         else:
             raise ValueError(f"Unknown entity_type {entity_type}")
 
-    def argument_loop_index(self, iarg):
+    def argument_loop_index(self, iarg: int) -> L.Symbol:
         """Loop index for argument iarg."""
         indices = ["i", "j", "k", "l"]
         return L.Symbol(indices[iarg], dtype=L.DataType.INT)
 
-    def weights_table(self, quadrature_rule):
+    def weights_table(self, quadrature_rule: QuadratureRule) -> L.Symbol:
         """Table of quadrature weights."""
         key = f"weights_{quadrature_rule.id()}"
         if key not in self.quadrature_weight_tables:
@@ -135,14 +137,10 @@ class FFCXBackendSymbols:
             )
         return self.quadrature_weight_tables[key]
 
-    def points_table(self, quadrature_rule):
-        """Table of quadrature points (points on the reference integration entity)."""
-        return L.Symbol(f"points_{quadrature_rule.id()}", dtype=L.DataType.REAL)
-
     def computed_value(
         self,
         name: str,
-        mt,
+        mt: ModifiedTerminal,
         tabledata: UniqueTableReferenceT | None,
         quadrature_rule: QuadratureRule | None,
         dtype: L.DataType,
@@ -172,16 +170,33 @@ class FFCXBackendSymbols:
             name = f"{name}_Q{quadrature_rule.id()}"
         return L.Symbol(name, dtype=dtype)
 
-    def x_component(self, mt, tabledata=None, quadrature_rule=None):
+    def x_component(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None = None,
+        quadrature_rule: QuadratureRule | None = None,
+    ) -> L.Symbol:
         """Physical coordinate component."""
         return self.computed_value("x", mt, tabledata, quadrature_rule, L.DataType.REAL)
 
-    def J_component(self, mt, tabledata=None, quadrature_rule=None):
+    def J_component(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None = None,
+        quadrature_rule: QuadratureRule | None = None,
+    ) -> L.Symbol:
         """Jacobian component."""
         name = f"J{ufl.domain.extract_unique_domain(mt.expr).ufl_id()}"
         return self.computed_value(name, mt, tabledata, quadrature_rule, L.DataType.REAL)
 
-    def domain_dof_access(self, dof, component, gdim, num_scalar_dofs, restriction):
+    def domain_dof_access(
+        self,
+        dof: L.LExpr | int,
+        component: int,
+        gdim: int,
+        num_scalar_dofs: int,
+        restriction: str | None,
+    ) -> L.ArrayAccess:
         """Domain DOF access."""
         # FIXME: Add domain number or offset!
         offset = 0
@@ -189,7 +204,9 @@ class FFCXBackendSymbols:
             offset = num_scalar_dofs * 3
         return self.coordinate_dofs[3 * dof + component + offset]
 
-    def coefficient_dof_access(self, coefficient, dof_index):
+    def coefficient_dof_access(
+        self, coefficient: ufl.Coefficient, dof_index: L.LExpr | int
+    ) -> L.ArrayAccess:
         """Coefficient DOF access.
 
         The dofs of a proxy coefficient are not passed to the kernel, but built
@@ -202,8 +219,8 @@ class FFCXBackendSymbols:
         return self.coefficients[offset + dof_index]
 
     def coefficient_dof_access_blocked(
-        self, coefficient: ufl.Coefficient, index, block_size, dof_offset
-    ):
+        self, coefficient: ufl.Coefficient, index: L.LExpr | int, block_size: int, dof_offset: int
+    ) -> tuple[L.ArrayAccess, L.ArrayAccess]:
         """Blocked coefficient DOF access."""
         coeff_offset = self.coefficient_offsets[coefficient]
         w = self.coefficients
@@ -212,7 +229,12 @@ class FFCXBackendSymbols:
         original_access = w[coeff_offset + index * block_size + dof_offset]
         return unit_stride_access, original_access
 
-    def coefficient_value(self, mt, tabledata=None, quadrature_rule=None):
+    def coefficient_value(
+        self,
+        mt: ModifiedTerminal,
+        tabledata: UniqueTableReferenceT | None = None,
+        quadrature_rule: QuadratureRule | None = None,
+    ) -> L.Symbol:
         """Symbol for variable holding value or derivative component of coefficient."""
         if mt.terminal in self.proxy_coefficient_numbering:
             name = f"pw{self.proxy_coefficient_numbering[mt.terminal]:d}"
@@ -220,25 +242,25 @@ class FFCXBackendSymbols:
             name = f"w{self.coefficient_numbering[mt.terminal]:d}"
         return self.computed_value(name, mt, tabledata, quadrature_rule, L.DataType.SCALAR)
 
-    def constant_index_access(self, constant, index):
+    def constant_index_access(self, constant: ufl.Constant, index: int) -> L.ArrayAccess:
         """Constant index access."""
         offset = self.original_constant_offsets[constant]
         c = self.constants
         return c[offset + index]
 
-    def entity_permutation(self, restriction):
+    def entity_permutation(self, restriction: str | None) -> L.ArrayAccess:
         """Access the quadrature permutation value for a given restriction."""
         if restriction == "-":
             return self.quadrature_permutation[1]
         return self.quadrature_permutation[0]
 
     # TODO: Remove this, use table_access instead
-    def element_table(self, tabledata, entity_type: entity_types, restriction):
+    def element_table(
+        self, tabledata: UniqueTableReferenceT, entity_type: entity_types, restriction: str | None
+    ) -> L.ArrayAccess:
         """Get an element table."""
-        entity = self.entity(entity_type, restriction)
-
         if tabledata.is_uniform:
-            entity = 0
+            entity: L.LExpr | int = 0
         else:
             entity = self.entity(entity_type, restriction)
 

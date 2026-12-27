@@ -15,7 +15,7 @@ from ffcx.codegeneration.interface import Formatter as FormatterInterface
 from ffcx.codegeneration.utils import dtype_to_scalar_dtype
 
 
-def build_initializer_lists(values: npt.NDArray) -> str:
+def build_initializer_lists(values: npt.NDArray[np.generic]) -> str:
     """Build list of values."""
     arr = "["
     if len(values.shape) == 1:
