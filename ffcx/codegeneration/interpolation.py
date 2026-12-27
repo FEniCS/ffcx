@@ -5,19 +5,17 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Code generation for the sub-kernels a kernel calls.
 
-A sub-kernel is generated ahead of the kernels that call it, in the same file,
-see `ffcx.analysis.analyze_ufl_objects`. Integral and expression kernels call
-their sub-kernels before anything that reads what they build:
+Each sub-element of the target of an interpolation has a sub-kernel, which
+evaluates the sub-element's components of the interpolated expression at its
+interpolation points. A kernel calls it before reading what it builds:
 
-- A proxy coefficient takes the place of an interpolation of an expression. Each
-  sub-element of the target element, or the target element itself if it is not
-  mixed, has a sub-kernel that evaluates the components of the expression that
-  it takes at its own interpolation points. Its degrees of freedom are its
-  interpolation matrix applied to the values the sub-kernel writes.
-- An interpolation of an expression that is only linear in an argument has its
-  element table built for each cell, by contracting the values its sub-kernel
-  writes for each degree of freedom of the argument with the target element
-  table.
+- An expression without arguments becomes a proxy coefficient in the target
+  space, whose degrees of freedom are the interpolation matrix applied to the
+  values.
+- An expression with an argument has a table built at run time: the values
+  for each dof of the argument contracted with the target element table. The
+  exception is the argument itself into a matching element, whose table is
+  known at compile time, see `ffcx.analysis.RuntimeTableBlock`.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ import numpy as np
 import ufl
 
 import ffcx.codegeneration.lnodes as L
-from ffcx.analysis import ProxyBlock
+from ffcx.analysis import ProxyBlock, RuntimeTableBlock
 
 if typing.TYPE_CHECKING:
     from ffcx.codegeneration.backend import FFCXBackend
@@ -156,7 +154,8 @@ def _num_coordinate_dofs(kernel: SubKernelIR, backend: FFCXBackend) -> int:
     """
     element = backend.access.integration_domain_coordinate_element
     if element is None:
-        target = kernel.target.proxy if isinstance(kernel.target, ProxyBlock) else kernel.target
+        block = kernel.target
+        target = block.interpolation if isinstance(block, RuntimeTableBlock) else block.proxy
         domain = ufl.domain.extract_unique_domain(target)
         assert isinstance(domain, ufl.Mesh)
         element = domain.ufl_coordinate_element()
@@ -255,15 +254,7 @@ def _interpolated_tables(
     backend: FFCXBackend,
     interpolated_tables: dict[str, InterpolatedTableT],
 ) -> list[L.LNode]:
-    """Generate the element tables that are built for each cell.
-
-    Interpolating an expression that is only linear in an argument brings
-    coefficients into the interpolation, so the argument's table depends on the
-    cell. The expression kernel evaluates the interpolated expression at the
-    target element's interpolation points for each dof of the argument, and
-    that is contracted with the target element table times the interpolation
-    matrix.
-    """
+    """Generate the element tables that are built at run time."""
     needed = {table.interpolation for table in interpolated_tables.values()}
     parts: list[L.LNode] = []
     evaluated = {}
@@ -302,12 +293,11 @@ def _interpolated_tables(
         else:
             # The contraction runs over the components, then the points
             component, column = data.components.start + ac, ac * num_points + ap
-        point = ap + data.point_offset
         dof_indices = [L.Symbol(f"ad{axis}", dtype=L.DataType.INT) for axis in range(len(dof_dims))]
         table_sizes: tuple[int, ...]
         # The kernel writes the expression as [point][component][dof]... .
         block = int(np.prod(dof_dims))
-        flat_index = point * (value_size * block) + component * block
+        flat_index = ap * (value_size * block) + component * block
         stride = block
         for index, dim in zip(dof_indices, dof_dims):
             stride //= dim

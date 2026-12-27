@@ -652,7 +652,7 @@ def test_sub_kernel_targets():
     proxy, table = interpolations
     assert isinstance(proxy, ffcx.analysis.ProxyBlock)
     assert isinstance(proxy.proxy, ffcx.analysis.ProxyCoefficient)
-    assert isinstance(table, ufl.Interpolate)
+    assert isinstance(table, ffcx.analysis.RuntimeTableBlock)
     assert set(analysis.sub_kernels) == {proxy, table}
 
     assert ffcx.analysis.sub_kernel_coefficients(proxy) == [u]

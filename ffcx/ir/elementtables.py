@@ -18,9 +18,10 @@ import numpy.typing as npt
 import ufl
 
 from ffcx.analysis import (
-    interpolation_block,
+    RuntimeTableBlock,
     interpolation_has_runtime_table,
     interpolation_points,
+    runtime_table_blocks,
 )
 from ffcx.definitions import entity_types, supported_integral_types
 from ffcx.element_interface import basix_index, tensor_product_factorisation
@@ -58,33 +59,24 @@ class ModifiedTerminalElement(typing.NamedTuple):
 
 
 class InterpolatedTableT(typing.NamedTuple):
-    """Data for an element table that has to be built for each cell.
+    """Data for an element table built at run time, see `ffcx.codegeneration.interpolation`.
 
-    Interpolating an expression that is only linear in an argument brings
-    coefficients into the interpolation, so the argument's table depends on the
-    cell. It is
-    ``table[q, j...] = sum_{k, p} contraction[q, k * P + p] * E[p0 + p, components[k], j...]``,
-    where ``E`` is the interpolated expression evaluated at the target element's
-    interpolation points for each dof of each argument it is linear in, and
-    ``p0`` and ``P`` are the first and the number of points of the sub-element
-    holding the components, for a mixed element.
-    There is one dof axis per argument, so an expression bilinear in two
-    arguments gives a table that is a dense element tensor block.
+    It is
+    ``table[q, j...] = sum_{k, p} contraction[q, k * P + p] * E[p, components[k], j...]``,
+    where ``E`` is the block's part of the interpolated expression at its ``P``
+    points, for each dof of each argument. With two arguments the table is a
+    dense element tensor block.
     """
 
-    #: The interpolation the table stands for.
-    interpolation: ufl.Interpolate
+    #: The block of the interpolation whose sub-kernel the table reads.
+    interpolation: RuntimeTableBlock
     #: The target element table contracted with the interpolation matrix.
     contraction: npt.NDArray[np.float64]
-    #: Components of the interpolated expression that the table takes: the one
-    #: of its block for a blocked element, and all of them for a vector valued
-    #: element, whose degrees of freedom mix them, e.g. tangential moments.
+    #: Components of the block that the table takes: one for a blocked element,
+    #: all for a vector valued one, whose dofs mix them.
     components: range
     #: Number of degrees of freedom on each dof axis, one per argument.
     dof_dims: tuple[int, ...] = ()
-    #: The first point of the sub-element holding the components, for a mixed
-    #: element.
-    point_offset: int = 0
 
 
 class UniqueTableReferenceT(typing.NamedTuple):
@@ -899,12 +891,9 @@ def build_optimized_tables(
                 codim,
             )
         if interpolation is not None and interpolation_has_runtime_table(interpolation):
-            # The interpolated expression brings coefficients along, so the
-            # table is only known per cell. Contract the target table with the
-            # interpolation matrix here; the generated code contracts that with
-            # the expression evaluated at the interpolation points.
-            # The contraction is that of the first entity, which only holds
-            # for tables evaluated in the cell.
+            # The target table contracted with the interpolation matrix, which
+            # the generated code contracts with the sub-kernel's values. It is
+            # that of the first entity, which only holds in the cell.
             if entity_type != "cell" or integral_type not in ("cell", "expression"):
                 raise NotImplementedError(
                     "Interpolating an expression that is only linear in the argument is "
@@ -928,11 +917,17 @@ def build_optimized_tables(
                 value_size = component_element.basix_element.value_size
             # Columns [component][point], those of the interpolation matrix
             contraction = t["array"][0, 0] @ matrix
-            point_offset, component_offset = interpolation_block(element, flat_component)
+            # The block of the sub-element holding the component
+            block = next(
+                block
+                for block in runtime_table_blocks(interpolation)
+                if flat_component < block.component_offset + block.element.reference_value_size
+            )
             if value_size == 1:
-                components = range(flat_component, flat_component + 1)
+                component = flat_component - block.component_offset
+                components = range(component, component + 1)
             else:
-                components = range(component_offset, component_offset + value_size)
+                components = range(value_size)
             dof_dims = tuple(dof.dim for dof in dof_elements)
             mt_tables[mt] = UniqueTableReferenceT(
                 name=name,
@@ -945,9 +940,7 @@ def build_optimized_tables(
                 # Same for every entity, but varies with the quadrature point.
                 ttype="uniform",
                 is_permuted=False,
-                interpolation=InterpolatedTableT(
-                    interpolation, contraction, components, dof_dims, point_offset
-                ),
+                interpolation=InterpolatedTableT(block, contraction, components, dof_dims),
             )
             continue
 
