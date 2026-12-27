@@ -15,7 +15,7 @@ import ufl
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import integral_generator
 from ffcx.codegeneration.cpp import Formatter
-from ffcx.codegeneration.jit import compile_expressions, compile_forms
+from ffcx.codegeneration.jit import _compilation_signature, compile_expressions, compile_forms
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
 from ffcx.options import get_options
@@ -189,8 +189,6 @@ def test_cache(tmp_path, compile_args, monkeypatch):
     c, cpp = name("C"), name("C++")
     assert c != cpp
     assert (tmp_path / f"{cpp}.cpp").stat().st_size > 0
-
-    from ffcx.codegeneration.jit import _compilation_signature
 
     signatures = {"C": set(), "C++": set()}
     for cxx in ("g++", "clang++"):

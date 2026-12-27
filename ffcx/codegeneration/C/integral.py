@@ -91,13 +91,9 @@ def generator(
 
     code["tabulate_tensor"] = body
 
-    code["tabulate_tensor_float32"] = ".tabulate_tensor_float32 = NULL,"
-    code["tabulate_tensor_float64"] = ".tabulate_tensor_float64 = NULL,"
-    code["tabulate_tensor_complex64"] = ".tabulate_tensor_complex64 = NULL,"
-    code["tabulate_tensor_complex128"] = ".tabulate_tensor_complex128 = NULL,"
-    code[f"tabulate_tensor_{np_scalar_type}"] = (
-        f".tabulate_tensor_{np_scalar_type} = {format.kernel_pointer(kernel_name)},"
-    )
+    for name in ("float32", "float64", "complex64", "complex128"):
+        code[f"tabulate_tensor_{name}"] = "NULL"
+    code[f"tabulate_tensor_{np_scalar_type}"] = format.kernel_pointer(kernel_name)
 
     if kernel_name == hashed_kernel_name:
         kernel_alias = ""
