@@ -47,24 +47,16 @@ UFC_HEADER_DECL = header + "\n"
 
 UFC_FORM_DECL = "\n".join(re.findall("typedef struct ufcx_form.*?ufcx_form;", ufcx_h, re.DOTALL))
 
-# CFFI supports _Complex on all platforms, including those where ufcx.h
-# declares the complex types as structs because the compiler does not
-UFC_INTEGRAL_DECL = "\n".join(re.findall(r"typedef \w+ _Complex ufcx_complex\d+;", ufcx_h)) + "\n"
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_float32\).*?\);", ufcx_h, re.DOTALL)
-)
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_float64\).*?\);", ufcx_h, re.DOTALL)
-)
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_complex64\).*?\);", ufcx_h, re.DOTALL)
-)
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_complex128\).*?\);", ufcx_h, re.DOTALL)
-)
-
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall("typedef struct ufcx_integral.*?ufcx_integral;", ufcx_h, re.DOTALL)
+# The complex types are declared to CFFI, which supports them on all
+# platforms, as _Complex also where the compiler sees the structs of ufcx.h
+UFC_INTEGRAL_DECL = "\n".join(
+    re.findall(
+        r"typedef \w+ _Complex \w+;"
+        r"|typedef void ?\(ufcx_tabulate_tensor_\w+\).*?\);"
+        r"|typedef struct ufcx_integral.*?ufcx_integral;",
+        ufcx_h,
+        re.DOTALL,
+    )
 )
 
 UFC_EXPRESSION_DECL = "\n".join(
@@ -75,7 +67,6 @@ UFC_EXPRESSION_DECL = "\n".join(
 # and spells the complex types with these macros. With MSVC they name types
 # of the C header <complex.h>, which are not those of ufcx.h.
 _CFFI_COMPLEX_TYPES = """
-#include <ufcx.h>
 #undef _cffi_float_complex_t
 #undef _cffi_double_complex_t
 #define _cffi_float_complex_t ufcx_complex64

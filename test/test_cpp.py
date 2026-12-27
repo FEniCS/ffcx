@@ -138,19 +138,17 @@ def test_expression(dtype, compile_args):
     assert_close(*results)
 
 
-@pytest.mark.parametrize("struct_types", [False, True])
+@pytest.mark.parametrize("defines", [[], ["-D__STDC_NO_COMPLEX__"]])
 @pytest.mark.parametrize("dtype", ["complex64", "complex128"])
-def test_complex_values(dtype, struct_types, compile_args):
+def test_complex_values(dtype, defines, compile_args):
     """Complex C++ kernels compute the right values, on all platforms.
 
     With MSVC the complex types of ``ufcx.h`` are structs, as they are
     elsewhere if ``__STDC_NO_COMPLEX__`` is defined.
     """
-    if struct_types and not sys.platform.startswith("win32"):
-        compile_args = [*compile_args, "-D__STDC_NO_COMPLEX__"]
     kwargs = {
         "options": {"scalar_type": dtype, "language": "C++"},
-        "cffi_extra_compile_args": compile_args,
+        "cffi_extra_compile_args": compile_args + defines,
     }
 
     # f is constant on the cell, so each integral is a value times the area
@@ -223,7 +221,7 @@ def test_kernel_declaration():
     options = get_options({"scalar_type": "complex128", "language": "C++"})
     (header, source), suffixes = compile_ufl_objects([form], options=options, namespace="ns")
     assert suffixes == (".h", ".cpp")
-    assert "void my_kernel(std::complex<double>* A," in header
+    assert "void my_kernel(std::complex<double>* __restrict A," in header
     assert "void my_kernel(std::complex<double>* restrict A," in source
 
 

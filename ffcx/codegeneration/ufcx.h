@@ -42,11 +42,9 @@ extern "C"
 #endif // restrict
 #endif // __cplusplus
 
-  // Complex scalar types of the kernel arguments. MSVC does not support C99
-  // _Complex in C or C++, so there, and where a C compiler lacks it, they are
-  // structs. These have the same layout as float/double _Complex and
-  // std::complex<float/double>. Kernels take pointers only, so a kernel that is
-  // defined with any of these can be stored in the structs below with a cast.
+  // Complex types of the kernel arguments. These are structs with compilers
+  // that do not support C99 _Complex, which include MSVC. The structs, _Complex
+  // and std::complex have the same layout, and kernels take pointers only.
 #if defined(_MSC_VER) || defined(__STDC_NO_COMPLEX__)
   typedef struct
   {

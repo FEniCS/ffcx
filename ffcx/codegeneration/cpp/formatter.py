@@ -84,12 +84,15 @@ class Formatter(CFormatter):
         """Declare a kernel."""
         if not self._is_complex:
             return super().kernel_declaration(name)
-        # The kernel type in ufcx.h is not in terms of std::complex
+        # The kernel type in ufcx.h is not in terms of std::complex. Qualify
+        # the pointers as in the definition: __restrict is part of the
+        # parameter type with MSVC.
         T, U = self.scalar_name, self.real_name
         return (
-            f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
-            "    const int* entity_local_index, const uint8_t* quadrature_permutation,\n"
-            "    void* custom_data);"
+            f"void {name}({T}* __restrict A, const {T}* __restrict w,\n"
+            f"    const {T}* __restrict c, const {U}* __restrict coordinate_dofs,\n"
+            "    const int* __restrict entity_local_index,\n"
+            "    const uint8_t* __restrict quadrature_permutation, void* custom_data);"
         )
 
     @override
