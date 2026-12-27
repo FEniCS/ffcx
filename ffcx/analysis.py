@@ -594,7 +594,9 @@ def _analyze_expression(
     replacer = IntermediateCoefficientReplacer(processing)
     expression = typing.cast(ufl.core.expr.Expr, replacer(expression))
     if processing is not None:
-        expression = typing.cast(ufl.core.expr.Expr, _RuntimeTableConjugator()(expression))
+        expression = typing.cast(
+            ufl.core.expr.Expr, _RuntimeTableConjugator()(expression, conjugate=False)
+        )
     return expression
 
 
@@ -721,7 +723,7 @@ def _analyze_form(
             # onto the reference cell of its target element, and represented
             # what it reads in reference value.
             integrand = typing.cast(ufl.core.expr.Expr, replacer(integral.integrand()))
-            integrand = typing.cast(ufl.core.expr.Expr, conjugator(integrand))
+            integrand = typing.cast(ufl.core.expr.Expr, conjugator(integrand, conjugate=False))
 
             # Extract from the integrand, an expression, so that the
             # Coargument of an interpolation in it counts as bound, as it is
@@ -917,9 +919,7 @@ class _RuntimeTableConjugator(DAGTraverser):
     """
 
     @singledispatchmethod
-    def process(
-        self, expression: ufl.core.expr.Expr, conjugate: bool = False
-    ) -> ufl.core.expr.Expr:
+    def process(self, expression: ufl.core.expr.Expr, conjugate: bool) -> ufl.core.expr.Expr:
         """Conjugate the tables built for each cell under the conjugates of an expression.
 
         Args:
@@ -929,13 +929,13 @@ class _RuntimeTableConjugator(DAGTraverser):
         return typing.cast(ufl.core.expr.Expr, super().process(expression, conjugate=conjugate))
 
     @process.register
-    def _(self, conj: ufl.classes.Conj, conjugate: bool = False) -> ufl.core.expr.Expr:
+    def _(self, conj: ufl.classes.Conj, conjugate: bool) -> ufl.core.expr.Expr:
         """Handle a conjugate."""
         (operand,) = conj.ufl_operands
         return self.reconstruct_if_changed(conj, self.__call__(operand, conjugate=not conjugate))
 
     @process.register
-    def _(self, interpolation: ufl.Interpolate, conjugate: bool = False) -> ufl.core.expr.Expr:
+    def _(self, interpolation: ufl.Interpolate, conjugate: bool) -> ufl.core.expr.Expr:
         """Handle an interpolation."""
         (operand,) = interpolation.ufl_operands
         expression = self.__call__(operand, conjugate=conjugate)
@@ -948,6 +948,6 @@ class _RuntimeTableConjugator(DAGTraverser):
         return self.reconstruct_if_changed(interpolation, expression)
 
     @process.register
-    def _(self, expression: ufl.core.expr.Expr, conjugate: bool = False) -> ufl.core.expr.Expr:
+    def _(self, expression: ufl.core.expr.Expr, conjugate: bool) -> ufl.core.expr.Expr:
         """Handle anything else."""
         return self.reuse_if_untouched(expression, conjugate=conjugate)
