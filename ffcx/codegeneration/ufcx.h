@@ -42,10 +42,23 @@ extern "C"
 #endif // restrict
 #endif // __cplusplus
 
-// No complex kernels without C99 _Complex or with MSVC-compatible compilers,
-// as in DOLFINx. Generated code tests this macro, so it stays defined.
-#if defined(__STDC_NO_COMPLEX__) || defined(_MSC_VER)
-#define UFCX_NO_COMPLEX
+  // Complex scalar types of the kernel arguments. MSVC does not support C99
+  // _Complex in C or C++, so there, and where a C compiler lacks it, they are
+  // structs. These have the same layout as float/double _Complex and
+  // std::complex<float/double>. Kernels take pointers only, so a kernel that is
+  // defined with any of these can be stored in the structs below with a cast.
+#if defined(_MSC_VER) || defined(__STDC_NO_COMPLEX__)
+  typedef struct
+  {
+    float re, im;
+  } ufcx_complex64;
+  typedef struct
+  {
+    double re, im;
+  } ufcx_complex128;
+#else
+typedef float _Complex ufcx_complex64;
+typedef double _Complex ufcx_complex128;
 #endif
 
   // <HEADER_DECL>
@@ -112,39 +125,33 @@ extern "C"
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
 
-#ifndef UFCX_NO_COMPLEX
   /// Tabulate integral into tensor A with compiled
   /// quadrature rule and complex single precision
   ///
   /// @see ufcx_tabulate_tensor_single
   typedef void(ufcx_tabulate_tensor_complex64)(
-      float _Complex* restrict A, const float _Complex* restrict w,
-      const float _Complex* restrict c, const float* restrict coordinate_dofs,
+      ufcx_complex64* restrict A, const ufcx_complex64* restrict w,
+      const ufcx_complex64* restrict c, const float* restrict coordinate_dofs,
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
-#endif // UFCX_NO_COMPLEX
 
-#ifndef UFCX_NO_COMPLEX
   /// Tabulate integral into tensor A with compiled
   /// quadrature rule and complex double precision
   ///
   /// @see ufcx_tabulate_tensor_single
   typedef void(ufcx_tabulate_tensor_complex128)(
-      double _Complex* restrict A, const double _Complex* restrict w,
-      const double _Complex* restrict c, const double* restrict coordinate_dofs,
+      ufcx_complex128* restrict A, const ufcx_complex128* restrict w,
+      const ufcx_complex128* restrict c, const double* restrict coordinate_dofs,
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
-#endif // UFCX_NO_COMPLEX
 
   typedef struct ufcx_integral
   {
     const bool* enabled_coefficients;
     ufcx_tabulate_tensor_float32* tabulate_tensor_float32;
     ufcx_tabulate_tensor_float64* tabulate_tensor_float64;
-#ifndef UFCX_NO_COMPLEX
     ufcx_tabulate_tensor_complex64* tabulate_tensor_complex64;
     ufcx_tabulate_tensor_complex128* tabulate_tensor_complex128;
-#endif // UFCX_NO_COMPLEX
     bool needs_facet_permutations;
 
     /// Hash of the coordinate element associated with the geometry of the mesh.
@@ -164,10 +171,8 @@ extern "C"
     /// @see ufcx_tabulate_tensor
     ufcx_tabulate_tensor_float32* tabulate_tensor_float32;
     ufcx_tabulate_tensor_float64* tabulate_tensor_float64;
-#ifndef UFCX_NO_COMPLEX
     ufcx_tabulate_tensor_complex64* tabulate_tensor_complex64;
     ufcx_tabulate_tensor_complex128* tabulate_tensor_complex128;
-#endif // UFCX_NO_COMPLEX
 
     /// Number of coefficients
     int num_coefficients;

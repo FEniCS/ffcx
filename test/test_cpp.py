@@ -20,6 +20,7 @@ from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
 from ffcx.options import get_options
 
+# These compare with kernels generated as C
 no_complex = pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
 dtypes = [
     "float32",
@@ -137,6 +138,44 @@ def test_expression(dtype, compile_args):
     assert_close(*results)
 
 
+@pytest.mark.parametrize("struct_types", [False, True])
+@pytest.mark.parametrize("dtype", ["complex64", "complex128"])
+def test_complex_values(dtype, struct_types, compile_args):
+    """Complex C++ kernels compute the right values, on all platforms.
+
+    With MSVC the complex types of ``ufcx.h`` are structs, as they are
+    elsewhere if ``__STDC_NO_COMPLEX__`` is defined.
+    """
+    if struct_types and not sys.platform.startswith("win32"):
+        compile_args = [*compile_args, "-D__STDC_NO_COMPLEX__"]
+    kwargs = {
+        "options": {"scalar_type": dtype, "language": "C++"},
+        "cffi_extra_compile_args": compile_args,
+    }
+
+    # f is constant on the cell, so each integral is a value times the area
+    Q = ufl.FunctionSpace(domain, basix.ufl.element("DG", "triangle", 0))
+    f, v = ufl.Coefficient(Q), ufl.TestFunction(Q)
+    f0, k0 = 0.5 + 0.25j, 1.5 - 0.5j
+    values = [
+        (2 * f + 1 / f - k * f / 3, 2 * f0 + 1 / f0 - k0 * f0 / 3),
+        (f**2 + f**2.5 + f**-1, f0**2 + f0**2.5 + f0**-1),
+        (ufl.exp(f) * ufl.sin(f) + ufl.sqrt(f), np.exp(f0) * np.sin(f0) + np.sqrt(f0)),
+        (ufl.ln(f) + ufl.tanh(f) + ufl.acos(f), np.log(f0) + np.tanh(f0) + np.arccos(f0)),
+        ((1 + 2j) * ufl.conj(f) * ufl.imag(f) + abs(f), (1 + 2j) * f0.conjugate() / 4 + abs(f0)),
+        (ufl.max_value(ufl.real(f), 0.1) + ufl.atan2(ufl.real(f), 2), 0.5 + np.arctan2(0.5, 2)),
+    ]
+    forms, module, _ = compile_forms([g * ufl.conj(v) * ufl.dx for g, _ in values], **kwargs)
+    area = 0.5 * (1 * 0.9 - 0.1 * 0.2)
+    rtol = 100 * np.finfo(dtype).eps
+    for form, (_, value) in zip(forms, values, strict=True):
+        b = tabulate(form.form_integrals[0], module, dtype, 1)
+        np.testing.assert_allclose(b, value * area, rtol=rtol)
+
+    (expr,), module, _ = compile_expressions([(k * f, np.array([[0.2, 0.3]]))], **kwargs)
+    np.testing.assert_allclose(tabulate(expr, module, dtype, 1), k0 * f0, rtol=rtol)
+
+
 def test_cache(tmp_path, compile_args, monkeypatch):
     """C and C++ kernels, and those of different C++ compilers, share a cache."""
 
@@ -168,6 +207,14 @@ def test_jit_unsupported_language():
     """The JIT rejects languages that it cannot compile."""
     with pytest.raises(ValueError, match="numba"):
         compile_forms([f * v * ufl.dx], options={"language": "numba"})
+
+
+@pytest.mark.parametrize("dtype", ["complex64", np.complex128])
+def test_complex_c_on_windows(dtype, monkeypatch):
+    """The error for complex C kernels on Windows names the alternative."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(NotImplementedError, match=r"'C\+\+'"):
+        compile_forms([f * ufl.conj(v) * ufl.dx], options={"scalar_type": dtype})
 
 
 def test_kernel_declaration():

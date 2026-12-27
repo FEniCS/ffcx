@@ -84,7 +84,7 @@ class Formatter(CFormatter):
         """Declare a kernel."""
         if not self._is_complex:
             return super().kernel_declaration(name)
-        # The kernel type in ufcx.h is in terms of _Complex
+        # The kernel type in ufcx.h is not in terms of std::complex
         T, U = self.scalar_name, self.real_name
         return (
             f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
@@ -97,7 +97,7 @@ class Formatter(CFormatter):
         """Pointer to a kernel, of the type held by the UFCx structs."""
         if not self._is_complex:
             return super().kernel_pointer(name)
-        # std::complex<T> and T _Complex have the same layout
+        # std::complex has the same layout as the complex types of ufcx.h
         return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({name})"
 
     @override

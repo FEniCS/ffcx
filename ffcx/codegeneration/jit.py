@@ -41,27 +41,16 @@ file_dir = os.path.dirname(os.path.abspath(__file__))
 with open(file_dir + "/ufcx.h") as f:
     ufcx_h = "".join(f.readlines())
 
-# Emulate C preprocessor on UFCX_NO_COMPLEX
-if sys.platform.startswith("win32"):
-    # Remove macro statements and content
-    ufcx_h = re.sub(
-        r"\#ifndef UFCX_NO_COMPLEX.*?\#endif // UFCX_NO_COMPLEX",
-        "",
-        ufcx_h,
-        flags=re.DOTALL,
-    )
-else:
-    # Remove only macros keeping content
-    ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
-    ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
-
 header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
 header = header.replace("{", "{{").replace("}", "}}")
 UFC_HEADER_DECL = header + "\n"
 
 UFC_FORM_DECL = "\n".join(re.findall("typedef struct ufcx_form.*?ufcx_form;", ufcx_h, re.DOTALL))
 
-UFC_INTEGRAL_DECL = "\n".join(
+# CFFI supports _Complex on all platforms, including those where ufcx.h
+# declares the complex types as structs because the compiler does not
+UFC_INTEGRAL_DECL = "\n".join(re.findall(r"typedef \w+ _Complex ufcx_complex\d+;", ufcx_h)) + "\n"
+UFC_INTEGRAL_DECL += "\n".join(
     re.findall(r"typedef void ?\(ufcx_tabulate_tensor_float32\).*?\);", ufcx_h, re.DOTALL)
 )
 UFC_INTEGRAL_DECL += "\n".join(
@@ -81,6 +70,17 @@ UFC_INTEGRAL_DECL += "\n".join(
 UFC_EXPRESSION_DECL = "\n".join(
     re.findall("typedef struct ufcx_expression.*?ufcx_expression;", ufcx_h, re.DOTALL)
 )
+
+# CFFI checks the types of the struct members when its wrapper is compiled,
+# and spells the complex types with these macros. With MSVC they name types
+# of the C header <complex.h>, which are not those of ufcx.h.
+_CFFI_COMPLEX_TYPES = """
+#include <ufcx.h>
+#undef _cffi_float_complex_t
+#undef _cffi_double_complex_t
+#define _cffi_float_complex_t ufcx_complex64
+#define _cffi_double_complex_t ufcx_complex128
+"""
 
 
 def _compute_option_signature(options: Options) -> str:
@@ -415,11 +415,15 @@ def _compile_objects(
     # Raise error immediately prior to compilation if no support for C99
     # _Complex. Doing this here allows FFCx to be used for complex codegen on
     # Windows.
-    if sys.platform.startswith("win32"):
-        if np.issubdtype(options["scalar_type"], np.complexfloating):
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-        elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
+    if (
+        sys.platform.startswith("win32")
+        and source_suffix == ".c"
+        and np.issubdtype(options["scalar_type"], np.complexfloating)
+    ):
+        raise NotImplementedError(
+            "win32 platform does not support C99 _Complex numbers. "
+            "Set the FFCx option 'language' to 'C++' for complex kernels."
+        )
 
     # Compile in C17 or C++20 mode
     std = "c++20" if source_suffix == ".cpp" else "c17"
@@ -434,7 +438,7 @@ def _compile_objects(
 
     ffibuilder.set_source(
         module_name,
-        code_body,
+        code_body + _CFFI_COMPLEX_TYPES,
         include_dirs=[get_include_path()],
         extra_compile_args=cffi_final_compile_args,
         libraries=libraries,

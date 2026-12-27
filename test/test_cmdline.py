@@ -91,9 +91,8 @@ def poisson_dir(tmp_path_factory) -> Path:
 def test_generated_code_without_complex(poisson_dir):
     """Generated code must compile where C99 complex is unavailable.
 
-    `ufcx.h` declares the complex kernel members only when the compiler
-    supports them, so the generated initialisers have to be guarded the
-    same way. MSVC is the case that matters.
+    `ufcx.h` then declares the complex types as structs. MSVC is the case
+    that matters.
     """
     cc = _find_compiler(cpp=False)
     if cc is None:

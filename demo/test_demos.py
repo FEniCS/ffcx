@@ -81,9 +81,6 @@ def test_C(file, scalar_type):
 @skip_unsupported
 def test_cpp(file, scalar_type):
     """Test C++ generation, including the generated header."""
-    if sys.platform.startswith("win32") and "complex" in scalar_type:
-        pytest.skip(reason="_Complex not supported on Windows")
-
     include = demo_dir.parent / "ffcx/codegeneration"
     # Not in the demo directory, where test_C writes a header of the same name
     with tempfile.TemporaryDirectory() as dir:
