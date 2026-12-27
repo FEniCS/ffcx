@@ -391,7 +391,7 @@ def plan_sum_factorisation(
         if key not in by_values:
             table = weights.reshape((-1,) + (1,) * len(tables))
             for arg, td in enumerate(tables):
-                factor = _factors(td)[direction].values
+                factor = _factors(td)[direction].array
                 shape = [weights.size] + [1] * len(tables)
                 shape[arg + 1] = factor.shape[-1]
                 table = table * factor.reshape(shape)
