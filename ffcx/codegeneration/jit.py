@@ -19,6 +19,7 @@ import tempfile
 import time
 from collections.abc import Sequence
 from contextlib import redirect_stdout
+from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
@@ -171,6 +172,14 @@ def get_cached_module(
         )
 
 
+def _source_suffix(options: Options) -> str:
+    """Return the suffix of the generated source, which selects the compiler."""
+    suffix = import_module(get_language(options)).file.suffixes[-1]
+    if suffix not in (".c", ".cpp"):
+        raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
+    return suffix
+
+
 def _compilation_signature(
     cffi_extra_compile_args: list[str], cffi_debug: bool, options: Options
 ) -> str:
@@ -184,7 +193,7 @@ def _compilation_signature(
       deployment target.
     - ``CXX`` selects the compiler of C++ kernels.
     """
-    cxx = os.environ.get("CXX", "") if get_language(options) == "ffcx.codegeneration.cpp" else ""
+    cxx = os.environ.get("CXX", "") if _source_suffix(options) == ".cpp" else ""
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
@@ -404,12 +413,10 @@ def _compile_objects(
 
     # JIT uses module_name as prefix, which is needed to make names of all struct/function
     # unique across modules
-    code, suffixes = ffcx.compiler.compile_ufl_objects(
+    code, _ = ffcx.compiler.compile_ufl_objects(
         ufl_objects, namespace=module_name, options=options, visualise=visualise
     )
-    source_suffix = suffixes[-1]
-    if source_suffix not in (".c", ".cpp"):
-        raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
+    source_suffix = _source_suffix(options)
     code_body = code[1]
 
     # Raise error immediately prior to compilation if no support for C99

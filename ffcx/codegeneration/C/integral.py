@@ -91,17 +91,13 @@ def generator(
 
     code["tabulate_tensor"] = body
 
-    code["tabulate_tensor_float32"] = ".tabulate_tensor_float32 = NULL,"
-    code["tabulate_tensor_float64"] = ".tabulate_tensor_float64 = NULL,"
     # The complex members only exist when the compiler supports C99
-    # complex numbers, so the generated code guards them the same way
-    # ufcx.h declares them. The guard is evaluated where the code is
-    # compiled, which need not be where it was generated.
-    code["tabulate_tensor_complex64"] = ".tabulate_tensor_complex64 = NULL,"
-    code["tabulate_tensor_complex128"] = ".tabulate_tensor_complex128 = NULL,"
-    code[f"tabulate_tensor_{np_scalar_type}"] = (
-        f".tabulate_tensor_{np_scalar_type} = {format.kernel_pointer(kernel_name)},"
-    )
+    # complex numbers, so the template guards them the same way ufcx.h
+    # declares them. The guard is evaluated where the code is compiled,
+    # which need not be where it was generated.
+    for name in ("float32", "float64", "complex64", "complex128"):
+        code[f"tabulate_tensor_{name}"] = "NULL"
+    code[f"tabulate_tensor_{np_scalar_type}"] = format.kernel_pointer(kernel_name)
 
     if kernel_name == hashed_kernel_name:
         kernel_alias = ""

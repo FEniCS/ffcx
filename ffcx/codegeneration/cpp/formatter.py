@@ -122,12 +122,10 @@ class Formatter(CFormatter):
 
     def _format_math_function(self, c: L.MathFunction) -> str:
         """Format a call to a mathematical function."""
+        args = [self._format_real(arg) for arg in c.args]
         if c.function in ("bessel_y", "bessel_j"):
             # The order is an integer
-            order, x = c.args
-            args = [self(order), self._format_real(x)]
-        else:
-            args = [self._format_real(arg) for arg in c.args]
+            args[0] = self(c.args[0])
 
         if c.function in _std_functions:
             return f"std::{_std_functions[c.function]}({', '.join(args)})"
