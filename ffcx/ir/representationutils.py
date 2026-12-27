@@ -42,11 +42,12 @@ class QuadratureRule:
 
         # Equal rules must have equal hashes, so equality and hash use the
         # same exact data: the points and weights as float64
-        points64 = np.ascontiguousarray(points, dtype=np.float64)
-        weights64 = np.ascontiguousarray(weights, dtype=np.float64)
-        self._key = (points64.shape, points64.tobytes(), weights64.shape, weights64.tobytes())
-        self.hash_obj = hashlib.sha1(points64)
-        self.hash_obj.update(weights64)
+        points64 = np.asarray(points, dtype=np.float64)
+        weights64 = np.asarray(weights, dtype=np.float64)
+        points_bytes, weights_bytes = points64.tobytes(), weights64.tobytes()
+        self._key = (points64.shape, points_bytes, weights64.shape, weights_bytes)
+        self.hash_obj = hashlib.sha1(points_bytes)
+        self.hash_obj.update(weights_bytes)
         self._hash: int = int(self.hash_obj.hexdigest(), 16)
 
     @property
