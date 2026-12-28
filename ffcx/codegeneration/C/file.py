@@ -27,18 +27,19 @@ logger = logging.getLogger("ffcx")
 def generator(options: Options) -> tuple[tuple[str, str], tuple[str, str]]:
     """Generate UFCx code for file output."""
     is_complex = np.issubdtype(options["scalar_type"], np.complexfloating)
-    return generate(options, [], ["complex.h"] if is_complex else [])
+    c_includes = ["math.h", "stdalign.h", "stdlib.h", "string.h", "ufcx.h"]
+    return generate(options, [], c_includes + (["complex.h"] if is_complex else []))
 
 
 def generate(
     options: Options, h_includes: list[str], c_includes: list[str]
 ) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Generate UFCx code for file output, with the given extra includes.
+    """Generate UFCx code for file output, with the given includes.
 
     Args:
         options: Options to record in the generated files.
-        h_includes: Extra system headers for the declarations.
-        c_includes: Extra system headers for the implementation.
+        h_includes: Headers for the declarations, in addition to ``ufcx.h``.
+        c_includes: Headers for the implementation.
 
     Returns:
         Code before and after the generated objects, each a tuple of
@@ -50,7 +51,7 @@ def generate(
     d = {"ffcx_version": FFCX_VERSION, "ufcx_version": UFC_VERSION}
     d["options"] = textwrap.indent(pprint.pformat(options), "//  ")
     d["extra_h_includes"] = "".join(f"#include <{header}>\n" for header in h_includes)
-    d["extra_c_includes"] = "\n".join(f"#include <{header}>" for header in c_includes)
+    d["c_includes"] = "\n".join(f"#include <{header}>" for header in c_includes)
 
     # Format declaration code
     code_pre = (
