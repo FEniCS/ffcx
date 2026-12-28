@@ -173,6 +173,12 @@ class Formatter(FormatterInterface):
         """Pointer to a kernel, of the type held by the UFCx structs."""
         return name
 
+    def kernel_pointers(self, name: str) -> dict[str, str]:
+        """Values of the kernel pointer members of the UFCx structs."""
+        pointers = dict.fromkeys(("float32", "float64", "complex64", "complex128"), "NULL")
+        pointers[self.scalar_type.name] = self.kernel_pointer(name)
+        return {f"tabulate_tensor_{dtype}": pointer for dtype, pointer in pointers.items()}
+
     def _dtype_to_name(self, dtype: L.DataType) -> str:
         """Convert dtype to C name."""
         if dtype == L.DataType.SCALAR:
