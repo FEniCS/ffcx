@@ -10,8 +10,6 @@ from __future__ import annotations
 import logging
 import textwrap
 
-import numpy as np
-
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import expression_template
 from ffcx.codegeneration.C.formatter import Formatter
@@ -56,8 +54,7 @@ def generator(
     d["factory_name"] = factory_name
     parts = eg.generate()
 
-    scalar_type = options["scalar_type"]
-    format = formatter(scalar_type)
+    format = formatter(options["scalar_type"])
     d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
     d["scalar_type"] = format.scalar_name
     d["geom_type"] = format.real_name
@@ -103,11 +100,7 @@ def generator(
     d["num_constants"] = len(ir.constant_names)
     d["num_points"] = points.shape[0]
     d["entity_dimension"] = points.shape[1]
-    for name in ("float32", "float64", "complex64", "complex128"):
-        d[f"tabulate_tensor_{name}"] = "NULL"
-    d[f"tabulate_tensor_{np.dtype(scalar_type).name}"] = format.kernel_pointer(
-        f"tabulate_tensor_{factory_name}"
-    )
+    d |= format.kernel_pointers(f"tabulate_tensor_{factory_name}")
 
     d["rank"] = len(ir.expression.tensor_shape)
 

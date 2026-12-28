@@ -10,7 +10,6 @@ import logging
 import textwrap
 
 import basix
-import numpy as np
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import integral_template as ufcx_integrals
@@ -52,7 +51,6 @@ def generator(
         kernel_name = ir.kernel_name
     else:
         kernel_name = f"tabulate_tensor_{ir.kernel_name}_{domain.name}"
-    np_scalar_type = np.dtype(options["scalar_type"]).name
     format = formatter(options["scalar_type"])
 
     # Format declaration
@@ -91,18 +89,10 @@ def generator(
 
     code["tabulate_tensor"] = body
 
-    # The complex members only exist when the compiler supports C99
-    # complex numbers, so the template guards them the same way ufcx.h
-    # declares them. The guard is evaluated where the code is compiled,
-    # which need not be where it was generated.
-    for name in ("float32", "float64", "complex64", "complex128"):
-        code[f"tabulate_tensor_{name}"] = "NULL"
-    code[f"tabulate_tensor_{np_scalar_type}"] = format.kernel_pointer(kernel_name)
-
+    scalar_type, geom_type = format.scalar_name, format.real_name
     if kernel_name == hashed_kernel_name:
         kernel_alias = ""
     else:
-        scalar_type, geom_type = format.scalar_name, format.real_name
         kernel_alias = f"""void {hashed_kernel_name}({scalar_type}* restrict A,
                                     const {scalar_type}* restrict w,
                                     const {scalar_type}* restrict c,
@@ -122,13 +112,10 @@ def generator(
         enabled_coefficients_init=code["enabled_coefficients_init"],
         tabulate_tensor=code["tabulate_tensor"],
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
-        scalar_type=format.scalar_name,
-        geom_type=format.real_name,
+        scalar_type=scalar_type,
+        geom_type=geom_type,
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
-        tabulate_tensor_float32=code["tabulate_tensor_float32"],
-        tabulate_tensor_float64=code["tabulate_tensor_float64"],
-        tabulate_tensor_complex64=code["tabulate_tensor_complex64"],
-        tabulate_tensor_complex128=code["tabulate_tensor_complex128"],
+        **format.kernel_pointers(kernel_name),
         kernel_alias=kernel_alias,
         kernel_name=kernel_name,
         domain=int(domain),

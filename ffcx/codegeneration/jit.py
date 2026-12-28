@@ -172,10 +172,14 @@ def get_cached_module(
         )
 
 
+# Name and standard of the languages that can be compiled, by source suffix
+_languages = {".c": ("C", "c17"), ".cpp": ("C++", "c++20")}
+
+
 def _source_suffix(options: Options) -> str:
     """Return the suffix of the generated source, which selects the compiler."""
     suffix = import_module(get_language(options)).file.suffixes[-1]
-    if suffix not in (".c", ".cpp"):
+    if suffix not in _languages:
         raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
     return suffix
 
@@ -413,10 +417,11 @@ def _compile_objects(
 
     # JIT uses module_name as prefix, which is needed to make names of all struct/function
     # unique across modules
-    code, _ = ffcx.compiler.compile_ufl_objects(
+    code, suffixes = ffcx.compiler.compile_ufl_objects(
         ufl_objects, namespace=module_name, options=options, visualise=visualise
     )
-    source_suffix = _source_suffix(options)
+    source_suffix = suffixes[-1]
+    language, std = _languages[source_suffix]
     code_body = code[1]
 
     # Raise error immediately prior to compilation if no support for C99
@@ -428,8 +433,6 @@ def _compile_objects(
         elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
             raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
 
-    # Compile in C17 or C++20 mode
-    std = "c++20" if source_suffix == ".cpp" else "c17"
     if sys.platform.startswith("win32"):
         cffi_base_compile_args = [f"-std:{std}"]
     else:
@@ -459,7 +462,7 @@ def _compile_objects(
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     logger.info(79 * "#")
-    logger.info(f"Calling JIT {'C++' if source_suffix == '.cpp' else 'C'} compiler")
+    logger.info(f"Calling JIT {language} compiler")
     logger.info(79 * "#")
 
     t0 = time.time()
