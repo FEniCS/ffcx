@@ -186,15 +186,6 @@ def _fw_cache_tile_size(n_fw: int, num_points: int) -> int | None:
     return tile
 
 
-def extract_dtype(v: ufl.core.expr.Expr, vops: Sequence[L.LExpr]) -> L.DataType:
-    """Extract dtype from ufl expression v and its operands."""
-    if isinstance(v, ufl.classes.Condition):
-        return L.DataType.BOOL
-    if isinstance(v, (ufl.classes.Real, ufl.classes.Imag)):
-        return L.DataType.REAL
-    return L.merge_dtypes([op.dtype for op in vops])
-
-
 def _contains_vectorizable_mathfunction(node: object) -> bool:
     """Return whether *node* contains a math call targeted by libmvec."""
     if isinstance(node, list):
@@ -704,13 +695,15 @@ class IntegralGenerator:
         self.symbol_counters[basename] += 1
         return L.Symbol(name, dtype=dtype)
 
-    def get_temp_symbol(self, tempname: str, key: _Key) -> tuple[L.Symbol, bool]:
+    def get_temp_symbol(
+        self, tempname: str, key: _Key, dtype: L.DataType = L.DataType.SCALAR
+    ) -> tuple[L.Symbol, bool]:
         """Get a temporary symbol."""
         key = (tempname,) + key
         s = self.temp_symbols.get(key)
         defined = s is not None
         if s is None:
-            s = self.new_temp_symbol(tempname)
+            s = self.new_temp_symbol(tempname, dtype)
             self.temp_symbols[key] = s
         return s, defined
 
@@ -3669,7 +3662,7 @@ class IntegralGenerator:
                     operand = self.get_var(quadrature_rule, domain, op)
                     assert operand is not None
                     vops.append(operand)
-                dtype = extract_dtype(v, vops)
+                dtype = L.extract_dtype(v, vops)
                 vexpr = L.ufl_to_lnodes(v, *vops)
                 vaccess = L.Symbol(f"{symbol.name}_{len(intermediates)}", dtype=dtype)
                 intermediates.append(L.VariableDecl(vaccess, vexpr))
@@ -3962,9 +3955,12 @@ class IntegralGenerator:
             if factor_index in fused_factor:
                 base, shared = fused_factor[factor_index]
                 scale_key = (quadrature_rule, expr_key(shared))
-                combined, defined = self.get_temp_symbol("fwscale", scale_key)
+                # Take the value's dtype: a real scale avoids complex products.
+                # An integer factor is stored as real, as it can overflow an int.
+                value = L.float_product([shared, weight])
+                dtype = L.merge_dtypes([value.dtype, L.DataType.REAL])
+                combined, defined = self.get_temp_symbol("fwscale", scale_key, dtype)
                 if not defined:
-                    value = L.float_product([shared, weight])
                     self._record_value(combined, value)
                     intermediates += [L.VariableDecl(combined, value)]
                 f, weight = base, combined
