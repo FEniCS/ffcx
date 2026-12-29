@@ -43,9 +43,11 @@ def integral_data(ir: FormIR) -> IntegralData:
 
         ids += [_ids[i] for i in id_sort]
         names += [ir.integral_names[itg_type][i] for i in id_sort]
-        domains += [ir.integral_domains[itg_type][i] for i in id_sort]
+        type_domains = [ir.integral_domains[itg_type][i] for i in id_sort]
+        domains += type_domains
 
-        offsets.append(offsets[-1] + sum(len(d) for d in domains[offsets[-1] :]))
+        # There is an integral for each domain, e.g. each facet type of a prism
+        offsets.append(offsets[-1] + sum(len(d) for d in type_domains))
 
     return IntegralData(names, ids, offsets, domains)
 
