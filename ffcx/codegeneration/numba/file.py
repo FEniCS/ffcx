@@ -12,6 +12,7 @@
 import logging
 import pprint
 import textwrap
+from collections.abc import Sequence
 
 from ffcx import __version__ as FFCX_VERSION
 from ffcx.codegeneration import __version__ as UFC_VERSION
@@ -24,14 +25,13 @@ suffixes = ("_numba.py",)
 logger = logging.getLogger("ffcx")
 
 
-def generator(
-    options: Options,
-) -> tuple[tuple[str], tuple[str]]:
+def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str], tuple[str]]:
     """Generate UFCx code for file output.
 
     Args:
         options: Dict of options specified the kenerl generation, these will be documented in the
         generated file.
+        kernels: Source of the kernels in the file, which is not used.
 
     Returns: tuple of file start- and end sections, each for declaration and implementation.
 

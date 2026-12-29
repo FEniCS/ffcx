@@ -3510,8 +3510,9 @@ class IntegralGenerator:
                 loops.append(L.ArrayDecl(array, sizes=points))
                 slice_.append(L.Assign(array[index], value))
                 stored[symbol.name] = array
-            # Real if all arguments are, as for the call in the evaluation
-            dtype = L.merge_dtypes([arg.dtype for arg in call.args])
+            # Real if no argument is a scalar, also for integer arguments, of
+            # which the functions are not integers
+            dtype = L.merge_dtypes([L.DataType.REAL, *(arg.dtype for arg in call.args)])
             arguments: list[L.LExpr] = []
             for arg in call.args:
                 arg = _map_expressions(arg, from_arrays)

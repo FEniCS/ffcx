@@ -11,6 +11,7 @@
 import logging
 import pprint
 import textwrap
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -24,7 +25,7 @@ suffixes = (".h", ".c")
 logger = logging.getLogger("ffcx")
 
 
-def generator(options: Options) -> tuple[tuple[str, str], tuple[str, str]]:
+def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str, str], tuple[str, str]]:
     """Generate UFCx code for file output."""
     is_complex = np.issubdtype(options["scalar_type"], np.complexfloating)
     c_includes = ["math.h", "stdalign.h", "stdlib.h", "string.h", "ufcx.h"]
