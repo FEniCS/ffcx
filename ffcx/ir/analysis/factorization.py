@@ -10,7 +10,20 @@ from collections.abc import Sequence
 from functools import singledispatch
 
 from ufl import as_ufl, conditional
-from ufl.classes import Conditional, Conj, Division, Expr, Product, Sum, Zero
+from ufl.classes import (
+    Abs,
+    Conditional,
+    Conj,
+    Division,
+    Expr,
+    GeometricQuantity,
+    Imag,
+    Product,
+    Real,
+    RealValue,
+    Sum,
+    Zero,
+)
 
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.analysis.modified_terminals import (
@@ -52,6 +65,24 @@ def graph_insert(F: ExpressionGraph, expr: Expr) -> int:
         F.add_node(fi, expression=expr)
         F.e2i[expr] = fi
     return fi
+
+
+def is_real(F: ExpressionGraph, expr: Expr) -> bool:
+    """Check if an argument-free expression in the graph is real in complex mode.
+
+    Follows the types of the generated code: a function of real operands
+    is evaluated as a real function.
+    """
+    if (terminal := strip_modified_terminal(expr)) is not None:
+        return isinstance(terminal, (GeometricQuantity, RealValue, Zero))
+    if isinstance(expr, (Abs, Imag, Real)):
+        return True
+    node = F.nodes[F.e2i[expr]]
+    if "real" not in node:
+        # The type of a conditional is that of its two values
+        operands = expr.ufl_operands[1:] if isinstance(expr, Conditional) else expr.ufl_operands
+        node["real"] = all(is_real(F, o) for o in operands)
+    return bool(node["real"])
 
 
 _ArgumentFactors = dict[tuple[int, ...], int]
@@ -177,8 +208,11 @@ def handle_conj(
     if operand_factors:
         factors = {}
         for k in operand_factors:
-            f0 = F.nodes[operand_factors[k]]["expression"]
-            factors[k] = graph_insert(F, Conj(f0))
+            fi = operand_factors[k]
+            f0 = F.nodes[fi]["expression"]
+            # Drop the conjugate of a real factor, e.g. geometry, so that
+            # it is recognised as equal to the factor
+            factors[k] = fi if is_real(F, f0) else graph_insert(F, Conj(f0))
     else:
         raise RuntimeError("No arguments")
 

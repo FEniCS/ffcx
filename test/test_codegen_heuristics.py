@@ -270,3 +270,21 @@ def test_shared_integer_factor_is_real(scalar_type):
     options = ffcx.options.get_options({"scalar_type": scalar_type})
     (_, implementation), _ = compile_ufl_objects([form], options)
     assert re.findall(r"^\s*(\w+) fwscale0;", implementation, re.M) == ["double"]
+
+
+def test_conjugate_of_real_factor_is_dropped():
+    """Symmetric geometry factors are found for complex scalars too."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2))
+    f, u, v = ufl.Coefficient(space), ufl.TrialFunction(space), ufl.TestFunction(space)
+
+    def source(form, scalar_type):
+        options = ffcx.options.get_options({"scalar_type": scalar_type})
+        (_, implementation), _ = compile_ufl_objects([form], options)
+        return implementation
+
+    laplace = ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+    num_tables = [source(laplace, s).count("double RI_") for s in ("float64", "complex128")]
+    assert num_tables == [3, 3]
+    # The conjugate of a coefficient is kept
+    assert "conj(w0)" in source(ufl.inner(u, f * v) * ufl.dx, "complex128")
