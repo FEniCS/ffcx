@@ -19,6 +19,23 @@ complex kernels with ``std::complex`` arguments, so it can be included in
 C++ only. Complex kernels are not supported with MSVC, for which ``ufcx.h``
 does not declare them.
 
+Common kernels for real and complex scalars
+-------------------------------------------
+
+With a complex scalar type, each kernel is a function template over the
+scalar type, and is used for real scalars of the same precision too. For
+example, ``--scalar_type complex128`` sets both ``tabulate_tensor_complex128``
+and ``tabulate_tensor_float64``:
+
+.. code-block:: console
+
+   ffcx --language C++ --scalar_type complex128 poisson.py
+
+The form must be valid for complex scalars, i.e. antilinear in the test
+function, for example by using ``ufl.inner(u, v)``. The kernel for real scalars
+is null if the integral contains a complex number such as ``1j``. With a real
+scalar type, kernels are generated for that type only.
+
 Just-in-time compilation
 ------------------------
 

@@ -15,10 +15,7 @@ extern ufcx_expression {factory_name};
 extern ufcx_expression* {name_from_uflfile};
 """
 
-factory = """
-// Code for expression {factory_name}
-
-void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
+kernel = """void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
                                     const {scalar_type}* restrict w,
                                     const {scalar_type}* restrict c,
                                     const {geom_type}* restrict coordinate_dofs,
@@ -27,7 +24,12 @@ void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
                                     void* custom_data)
 {{
 {tabulate_expression}
-}}
+}}"""
+
+factory = """
+// Code for expression {factory_name}
+
+{kernel}
 
 {points_init}
 {value_shape_init}
@@ -67,16 +69,7 @@ ufcx_expression* {name_from_uflfile} = &{factory_name};
 sub_kernel = """
 // Code for sub-kernel {factory_name}
 
-static void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
-                                    const {scalar_type}* restrict w,
-                                    const {scalar_type}* restrict c,
-                                    const {geom_type}* restrict coordinate_dofs,
-                                    const int* restrict entity_local_index,
-                                    const uint8_t* restrict quadrature_permutation,
-                                    void* custom_data)
-{{
-{tabulate_expression}
-}}
+{kernel}
 
 // End of code for sub-kernel {factory_name}
 """

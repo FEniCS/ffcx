@@ -226,3 +226,58 @@ def test_includes(g, cmath, scalar_type):
     assert ("#include <cmath>" in source) == cmath
     assert ("#include <complex>" in source) == ("complex" in scalar_type)
     assert "#include <cstdlib>" in source
+
+
+@pytest.mark.parametrize("g, uses_conj", [(f, False), (ufl.conj(f), True)])
+def test_conj(g, uses_conj):
+    """The conjugate helper is defined, outside of extern "C", only if needed."""
+    options = get_options({"scalar_type": "complex128", "language": "C++"})
+    (_, source), _ = compile_ufl_objects([g * ufl.conj(v) * ufl.dx], options=options)
+    assert "std::conj(w" not in source
+    assert ("#include <type_traits>" in source) == uses_conj
+    assert ("ffcx_conj(w" in source) == uses_conj
+    if uses_conj:
+        assert source.index("constexpr T ffcx_conj(T x)") < source.index('extern "C"')
+    else:
+        assert "ffcx_conj" not in source
+
+
+@pytest.mark.parametrize("dtype, real", [("complex64", "float32"), ("complex128", "float64")])
+@no_complex
+def test_common_kernel(dtype, real, compile_args):
+    """A kernel generated for complex scalars is the kernel for real scalars too."""
+    forms = [g * ufl.conj(v) * ufl.dx for g in coefficients.values()]
+    forms += [
+        f * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx,
+        ufl.inner(f * u, f * v) * ufl.dx,
+        (ufl.conj(f) * f + f_re) * ufl.conj(v) * ufl.dx,
+        ufl.interpolate(f**2, V) * ufl.conj(v) * ufl.dx,
+        f * ufl.conj(v) * ufl.dx(metadata={"ffcx_kernel_name": "named"}),
+    ]
+    expressions = [(k * ufl.exp(f) * ufl.grad(f), np.array([[0.2, 0.3], [0.5, 0.1]]))]
+
+    results = {}
+    for scalar_type in (dtype, real):
+        kwargs = {
+            "options": {"scalar_type": scalar_type, "language": "C++"},
+            "cffi_extra_compile_args": compile_args,
+        }
+        objs, module, _ = compile_forms(forms, **kwargs)
+        A = [tabulate(obj.form_integrals[0], module, real, (6,) * obj.rank) for obj in objs]
+        objs, module, _ = compile_expressions(expressions, **kwargs)
+        results[scalar_type] = [*A, tabulate(objs[0], module, real, (2, 2))]
+    for A, B in zip(results[dtype], results[real], strict=True):
+        assert_close(A, B)
+
+
+@no_complex
+@pytest.mark.parametrize("g", [(1 + 2j) * f, ufl.interpolate((1 + 2j) * f**2, V)])
+def test_complex_literal_has_no_real_kernel(g, compile_args):
+    """A kernel with a complex number, or that calls one, is for complex scalars only."""
+    (form,), module, _ = compile_forms(
+        [g * ufl.conj(v) * ufl.dx],
+        options={"scalar_type": "complex128", "language": "C++"},
+        cffi_extra_compile_args=compile_args,
+    )
+    assert form.form_integrals[0].tabulate_tensor_float64 == module.ffi.NULL
+    assert form.form_integrals[0].tabulate_tensor_complex128 != module.ffi.NULL

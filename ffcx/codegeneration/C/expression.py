@@ -13,7 +13,7 @@ import textwrap
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import expression_template
 from ffcx.codegeneration.C.formatter import Formatter
-from ffcx.codegeneration.common import template_keys
+from ffcx.codegeneration.common import has_complex_literal, template_keys
 from ffcx.codegeneration.expression_generator import ExpressionGenerator
 from ffcx.ir.representation import ExpressionIR
 from ffcx.options import Options
@@ -55,9 +55,13 @@ def generator(
     parts = eg.generate()
 
     format = formatter(options["scalar_type"])
-    d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
-    d["scalar_type"] = format.scalar_name
-    d["geom_type"] = format.real_name
+    kernel = expression_template.kernel.format(
+        factory_name=factory_name,
+        tabulate_expression=textwrap.indent(format(parts), "  "),
+        scalar_type=format.scalar_name,
+        geom_type=format.real_name,
+    )
+    d["kernel"] = format.kernel_definition(f"static {kernel}" if ir.is_sub_kernel else kernel)
 
     if ir.is_sub_kernel:
         # Called by name from the kernels that hold the proxy coefficient,
@@ -100,7 +104,7 @@ def generator(
     d["num_constants"] = len(ir.constant_names)
     d["num_points"] = points.shape[0]
     d["entity_dimension"] = points.shape[1]
-    d |= format.kernel_pointers(f"tabulate_tensor_{factory_name}")
+    d |= format.kernel_pointers(f"tabulate_tensor_{factory_name}", has_complex_literal(ir))
 
     d["rank"] = len(ir.expression.tensor_shape)
 

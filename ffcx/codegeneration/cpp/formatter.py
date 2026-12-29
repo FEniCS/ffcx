@@ -38,7 +38,7 @@ _std_functions = {
     "ln": "std::log",
     "real": "std::real",
     "imag": "std::imag",
-    "conj": "std::conj",
+    "conj": "ffcx_conj",
 }
 
 # Functions of real arguments only. The Bessel functions are POSIX, not
@@ -52,12 +52,13 @@ _real_functions = {
     "bessel_j": "jn",
 }
 
-# Functions that need <cmath>. The others are in <cstdlib> and <complex>.
+# Functions that need <cmath>. The others are in <cstdlib> and <complex>,
+# or defined in the generated file.
 cmath_functions = {*_std_functions.values(), *_real_functions.values()} - {
     "std::abs",
     "std::real",
     "std::imag",
-    "std::conj",
+    "ffcx_conj",
 }
 
 
@@ -67,6 +68,9 @@ class Formatter(CFormatter):
     Formats as C, except that complex numbers are ``std::complex``.
     Unlike C's complex types, it has no operators that mix it with
     integers and does not convert to a real number.
+
+    Kernels for a complex scalar type are templates over the scalar type
+    ``T``, and are for real scalars of the same precision too.
     """
 
     # The base method is a singledispatchmethod, called in the same way
@@ -87,7 +91,27 @@ class Formatter(CFormatter):
     @override
     def scalar_name(self) -> str:
         """Name of the scalar type in generated code."""
+        return "T" if self._is_complex else super().scalar_name
+
+    @property
+    @override
+    def interface_scalar_name(self) -> str:
+        """Name of the scalar type in the signature of a named kernel."""
         return f"std::complex<{self.real_name}>" if self._is_complex else super().scalar_name
+
+    @property
+    @override
+    def is_template(self) -> bool:
+        """Whether kernels are function templates over the scalar type."""
+        return self._is_complex
+
+    @override
+    def kernel_definition(self, definition: str) -> str:
+        """Finish the definition of a kernel."""
+        if not self.is_template:
+            return definition
+        # The generated code is in an extern "C" block, which cannot have templates
+        return f'extern "C++"\n{{\ntemplate <typename T>\n{definition}\n}}'
 
     @override
     def kernel_declaration(self, name: str) -> str:
@@ -95,7 +119,7 @@ class Formatter(CFormatter):
         if not self._is_complex:
             return super().kernel_declaration(name)
         # The kernel type in ufcx.h is in terms of _Complex
-        T, U = self.scalar_name, self.real_name
+        T, U = self.interface_scalar_name, self.real_name
         return (
             f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
             "    const int* entity_local_index, const uint8_t* quadrature_permutation,\n"
@@ -108,12 +132,21 @@ class Formatter(CFormatter):
         if not self._is_complex:
             return super().kernel_pointer(name)
         # std::complex<T> and T _Complex have the same layout
-        return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({name})"
+        kernel = f"{name}<{self.interface_scalar_name}>"
+        return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({kernel})"
+
+    @override
+    def kernel_pointers(self, name: str, complex_only: bool = False) -> dict[str, str]:
+        """Values of the kernel pointer members of the UFCx structs."""
+        pointers = super().kernel_pointers(name)
+        if self.is_template and not complex_only:
+            pointers[f"tabulate_tensor_{self.real_type.name}"] = f"{name}<{self.real_name}>"
+        return pointers
 
     @override
     def _format_complex(self, real: str, imag: str) -> str:
         """Format a complex literal from its formatted parts."""
-        return f"{self.scalar_name}({real}, {imag})"
+        return f"{self.interface_scalar_name}({real}, {imag})"
 
     @override
     def _format_operands(self, *operands: L.LExpr) -> list[str]:

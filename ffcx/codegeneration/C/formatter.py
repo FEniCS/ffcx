@@ -161,6 +161,20 @@ class Formatter(FormatterInterface):
         return dtype_to_c_type(self.scalar_type)
 
     @property
+    def interface_scalar_name(self) -> str:
+        """Name of the scalar type in the signature of a named kernel."""
+        return self.scalar_name
+
+    @property
+    def is_template(self) -> bool:
+        """Whether kernels are function templates over the scalar type."""
+        return False
+
+    def kernel_definition(self, definition: str) -> str:
+        """Finish the definition of a kernel."""
+        return definition
+
+    @property
     def real_name(self) -> str:
         """Name of the real (geometry) type in generated code."""
         return dtype_to_c_type(self.real_type)
@@ -173,8 +187,13 @@ class Formatter(FormatterInterface):
         """Pointer to a kernel, of the type held by the UFCx structs."""
         return name
 
-    def kernel_pointers(self, name: str) -> dict[str, str]:
+    def kernel_pointers(self, name: str, complex_only: bool = False) -> dict[str, str]:
         """Values of the kernel pointer members of the UFCx structs.
+
+        Args:
+            name: Name of the kernel.
+            complex_only: Whether the kernel can only be compiled for complex
+                scalars. Used where one kernel is for real scalars too.
 
         The complex members only exist when the compiler supports C99
         complex numbers, so the templates guard them the same way ufcx.h
