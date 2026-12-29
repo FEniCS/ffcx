@@ -79,7 +79,7 @@ def test_C(file, scalar_type):
 @pytest.mark.parametrize("scalar_type", ["float64", "float32", "complex128", "complex64"])
 @skip_unsupported
 def test_numba(file, scalar_type):
-    """Test numba generation."""
+    """Test numba generation, and that the generated file is valid Python."""
     opts = f"--language numba --scalar_type {scalar_type}"
     subprocess.run(["ffcx", *opts.split(" "), file], cwd=demo_dir, check=True)
-    subprocess.run(["python", file], cwd=demo_dir, check=True)
+    subprocess.run(["python", f"{file.stem}_numba.py"], cwd=demo_dir, check=True)
