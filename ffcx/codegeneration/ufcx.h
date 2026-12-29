@@ -29,7 +29,7 @@
 #include <stdbool.h>
 
 #define UFCX_VERSION_MAJOR 0
-#define UFCX_VERSION_MINOR 12
+#define UFCX_VERSION_MINOR 13
 #define UFCX_VERSION_MAINTENANCE 0
 #define UFCX_VERSION_IS_RELEASE false
 
@@ -208,7 +208,7 @@ extern "C"
     /// Shape of the integration entity, as a basix::cell::type value. This
     /// identifies the facets that a kernel is for when a cell has facets of
     /// different shapes, e.g. a prism. For an integral with a custom
-    /// quadrature rule it is the shape of the mesh cell.
+    /// quadrature rule it can be the shape of the mesh cell instead.
     uint8_t domain;
   } ufcx_integral;
 
@@ -258,7 +258,8 @@ extern "C"
 
     /// Topological dimension of the reference entity that the points are on.
     /// The entity is a cell if this is equal to the topological dimension of
-    /// the mesh, a facet if it is one less, and a ridge if it is two less.
+    /// the mesh, a facet if it is one less, a ridge if it is two less, and a
+    /// vertex if it is three less.
     int entity_dimension;
 
     /// Reference coordinates of the evaluation points.
@@ -320,8 +321,9 @@ extern "C"
 
     /// Basix hashes of the argument elements, followed by those of the
     /// coefficient elements. An entry is 0 if no hash is available.
-    /// Dimension: [rank + num_coefficients], or [2 + num_coefficients] if only
-    /// the diagonal of a bilinear form is generated.
+    /// Dimension: [rank + num_coefficients]. If only the diagonal of a bilinear
+    /// form is generated, there is one hash for the two arguments, which have
+    /// the same element.
     uint64_t* finite_element_hashes;
 
     /// Integrals, grouped by type and sorted by subdomain ID within each
@@ -330,7 +332,9 @@ extern "C"
     ///
     /// An integral over several subdomains is repeated for each ID. An
     /// integral over entities of different shapes has an entry for each shape,
-    /// see ufcx_integral::domain.
+    /// see ufcx_integral::domain. A facet, ridge or vertex integral that
+    /// combines custom and other quadrature rules can have a separate entry for
+    /// the custom rules, over the same entities.
     ///
     /// Dimension: [num_integrals], where num_integrals is the last entry of
     /// form_integral_offsets.
