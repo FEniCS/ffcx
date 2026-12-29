@@ -257,3 +257,16 @@ def test_shared_factor_is_complex_only_when_needed(measure, dtype):
     options = ffcx.options.get_options({"scalar_type": "complex128"})
     (_, implementation), _ = compile_ufl_objects([form], options)
     assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]
+
+
+@pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
+def test_shared_integer_factor_is_real(scalar_type):
+    """An integer factor shared by all blocks is not stored as an int, which it can overflow."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "interval", 1, shape=(2,)))
+    f, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    form = 210000000000 * ufl.inner(f, v) * ufl.ds
+
+    options = ffcx.options.get_options({"scalar_type": scalar_type})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    assert re.findall(r"^\s*(\w+) fwscale0;", implementation, re.M) == ["double"]

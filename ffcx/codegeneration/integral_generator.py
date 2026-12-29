@@ -3964,9 +3964,11 @@ class IntegralGenerator:
             if factor_index in fused_factor:
                 base, shared = fused_factor[factor_index]
                 scale_key = (quadrature_rule, expr_key(shared))
-                # Take the value's dtype: a real scale avoids complex products
+                # Take the value's dtype: a real scale avoids complex products.
+                # An integer factor is stored as real, as it can overflow an int.
                 value = L.float_product([shared, weight])
-                combined, defined = self.get_temp_symbol("fwscale", scale_key, value.dtype)
+                dtype = L.merge_dtypes([value.dtype, L.DataType.REAL])
+                combined, defined = self.get_temp_symbol("fwscale", scale_key, dtype)
                 if not defined:
                     self._record_value(combined, value)
                     intermediates += [L.VariableDecl(combined, value)]
