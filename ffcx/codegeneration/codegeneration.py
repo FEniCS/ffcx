@@ -58,7 +58,9 @@ def generate_code(ir: DataIR, options: Options) -> tuple[CodeBlocks, tuple[str, 
     code_expressions = [
         expression_generator(expression_ir, options) for expression_ir in ir.expressions
     ]
-    code_file_pre, code_file_post = file_generator(options)
+    # The implementations, from which a backend can select what to include
+    kernels = [code[-1] for code in [*code_expressions, *code_integrals]]
+    code_file_pre, code_file_post = file_generator(options, kernels)
     return CodeBlocks(
         file_pre=[code_file_pre],
         integrals=code_integrals,

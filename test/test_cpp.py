@@ -123,6 +123,31 @@ def test_isolated_library_calls(dtype, compile_args, monkeypatch):
     assert_close(*A)
 
 
+@pytest.mark.parametrize("language", ["C", "C++", "numba"])
+def test_isolated_library_call_integer_argument(language, monkeypatch):
+    """The result of a library call with an integer argument is not an integer."""
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
+    g = ufl.exp(ufl.conditional(ufl.gt(x[0], 0.4), 1, 2)) * ufl.grad(f)
+    form = ufl.inner(g, ufl.grad(v)) * ufl.dx(metadata={"quadrature_degree": 8})
+    code, _ = compile_ufl_objects([form], options=get_options({"language": language}))
+    # The array is declared before it is assigned to
+    declaration = next(line for line in code[-1].splitlines() if "call_value0" in line)
+    assert ("float64" if language == "numba" else "double") in declaration
+
+
+@pytest.mark.parametrize("dtype", dtypes)
+def test_interpolation_on_interior_facet(dtype, compile_args):
+    """Sub-kernels are called with pointers to the data of the second cell."""
+    form = ufl.interpolate(f**2, V)("-") * ufl.conj(v("+")) * ufl.dS
+    for language in ("C", "C++"):
+        _, _, (_, source) = compile_forms(
+            [form],
+            options={"scalar_type": dtype, "language": language},
+            cffi_extra_compile_args=compile_args,
+        )
+        assert "coordinate_dofs + 9, entity_local_index + 1" in source
+
+
 @pytest.mark.parametrize("dtype", dtypes)
 def test_expression(dtype, compile_args):
     """Expression kernels generated as C and C++ compute the same values."""
@@ -232,3 +257,17 @@ def test_formatter_integers():
     assert format(L.Mul(i, w)) == "static_cast<float>(i) * w"
     assert format(L.Mul(L.LiteralInt(3), i)) == "3 * i"
     assert format(L.LiteralFloat(1 + 2j)) == "std::complex<float>(1.0f, 2.0f)"
+
+
+@pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
+@pytest.mark.parametrize(
+    "g, cmath",
+    [(1, False), (abs(f), False), (ufl.sqrt(f), True), (ufl.bessel_J(1, f_re), True)],
+)
+def test_includes(g, cmath, scalar_type):
+    """Only the headers that the kernels need are included."""
+    options = get_options({"scalar_type": scalar_type, "language": "C++"})
+    (_, source), _ = compile_ufl_objects([g * ufl.conj(v) * ufl.dx], options=options)
+    assert ("#include <cmath>" in source) == cmath
+    assert ("#include <complex>" in source) == ("complex" in scalar_type)
+    assert "#include <cstdlib>" in source

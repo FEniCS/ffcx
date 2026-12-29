@@ -19,26 +19,26 @@ else:
 
 # Functions with std:: overloads for real and complex arguments
 _std_functions = {
-    "sqrt": "sqrt",
-    "abs": "abs",
-    "cos": "cos",
-    "sin": "sin",
-    "tan": "tan",
-    "acos": "acos",
-    "asin": "asin",
-    "atan": "atan",
-    "cosh": "cosh",
-    "sinh": "sinh",
-    "tanh": "tanh",
-    "acosh": "acosh",
-    "asinh": "asinh",
-    "atanh": "atanh",
-    "power": "pow",
-    "exp": "exp",
-    "ln": "log",
-    "real": "real",
-    "imag": "imag",
-    "conj": "conj",
+    "sqrt": "std::sqrt",
+    "abs": "std::abs",
+    "cos": "std::cos",
+    "sin": "std::sin",
+    "tan": "std::tan",
+    "acos": "std::acos",
+    "asin": "std::asin",
+    "atan": "std::atan",
+    "cosh": "std::cosh",
+    "sinh": "std::sinh",
+    "tanh": "std::tanh",
+    "acosh": "std::acosh",
+    "asinh": "std::asinh",
+    "atanh": "std::atanh",
+    "power": "std::pow",
+    "exp": "std::exp",
+    "ln": "std::log",
+    "real": "std::real",
+    "imag": "std::imag",
+    "conj": "std::conj",
 }
 
 # Functions of real arguments only. The Bessel functions are POSIX, not
@@ -50,6 +50,14 @@ _real_functions = {
     "max_value": "std::fmax",
     "bessel_y": "yn",
     "bessel_j": "jn",
+}
+
+# Functions that need <cmath>. The others are in <cstdlib> and <complex>.
+cmath_functions = {*_std_functions.values(), *_real_functions.values()} - {
+    "std::abs",
+    "std::real",
+    "std::imag",
+    "std::conj",
 }
 
 
@@ -67,6 +75,8 @@ class Formatter(CFormatter):
         """Format an L Node."""
         if isinstance(obj, L.MathFunction):
             return self._format_math_function(obj)
+        if isinstance(obj, L.CallOp):
+            return self._format_kernel_call(obj)
         return super().__call__(obj)
 
     @property
@@ -123,6 +133,15 @@ class Formatter(CFormatter):
             return f"static_cast<{self.real_name}>({self(operand)})"
         return self(operand)
 
+    def _format_kernel_call(self, call: L.CallOp) -> str:
+        """Format a call to a (sub-)kernel."""
+        # The arguments are pointers, possibly advanced by an integer offset
+        args = [
+            f"{self(arg.lhs)} + {self(arg.rhs)}" if isinstance(arg, L.Add) else self(arg)
+            for arg in call.args
+        ]
+        return f"tabulate_tensor_{call.func}({', '.join(args)});\n"
+
     def _format_math_function(self, c: L.MathFunction) -> str:
         """Format a call to a mathematical function."""
         args = [self._format_real(arg) for arg in c.args]
@@ -131,7 +150,7 @@ class Formatter(CFormatter):
             args[0] = self(c.args[0])
 
         if c.function in _std_functions:
-            return f"std::{_std_functions[c.function]}({', '.join(args)})"
+            return f"{_std_functions[c.function]}({', '.join(args)})"
 
         if self._is_complex:
             args = [

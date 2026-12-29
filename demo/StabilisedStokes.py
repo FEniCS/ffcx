@@ -28,7 +28,6 @@ from ufl import (
     TestFunctions,
     TrialFunctions,
     div,
-    dot,
     dx,
     grad,
     inner,
@@ -51,5 +50,7 @@ h = Coefficient(scalar_space)
 beta = 0.2
 delta = beta * h * h
 
-a = (inner(grad(u), grad(v)) - div(v) * p + div(u) * q + delta * dot(grad(p), grad(q))) * dx
-L = dot(f, v + delta * grad(q)) * dx
+a = (
+    inner(grad(u), grad(v)) - inner(p, div(v)) + inner(div(u), q) + delta * inner(grad(p), grad(q))
+) * dx
+L = (inner(f, v) + delta * inner(f, grad(q))) * dx
