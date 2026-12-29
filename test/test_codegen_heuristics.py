@@ -198,9 +198,9 @@ def test_licm_single_factor(axis):
 def test_library_calls_leave_the_evaluation_loop(compile_args, monkeypatch):
     """A library math call moves to a loop of its own, so evaluation can vectorise."""
     # The evaluation loop of this small contraction is only split on a host
-    # whose compiler can call vector math functions
-    monkeypatch.setattr(integral_generator.sys, "platform", "linux")
-    monkeypatch.setattr(integral_generator.platform, "machine", lambda: "x86_64")
+    # whose compiler can call vector math functions. Patch the host check, not
+    # the global sys.platform, which the JIT compilation below depends on.
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
     element = basix.ufl.element("Lagrange", "tetrahedron", 2, shape=(3,))
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
     space = ufl.FunctionSpace(domain, element)
