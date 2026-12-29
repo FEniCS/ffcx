@@ -82,6 +82,9 @@ class Formatter(CFormatter):
             return self._format_math_function(obj)
         if isinstance(obj, L.CallOp):
             return self._format_kernel_call(obj)
+        if isinstance(obj, L.ArrayDecl) and self._is_complex:
+            if obj.values is None and obj.symbol.dtype == L.DataType.SCALAR:
+                return self._format_uninitialised_array(obj)
         return super().__call__(obj)
 
     @property
@@ -178,6 +181,20 @@ class Formatter(CFormatter):
         if operand.dtype == L.DataType.INT:
             return f"static_cast<{self.real_name}>({self(operand)})"
         return self(operand)
+
+    def _format_uninitialised_array(self, arr: L.ArrayDecl) -> str:
+        """Format the declaration of a scalar array without values.
+
+        The constructor of ``std::complex`` would set the array to zero, so
+        declare storage for it. The array is a reference rather than a
+        pointer to keep its size, which GCC uses to vectorise loops.
+        """
+        T, name = self.scalar_name, self(arr.symbol)
+        dims = "".join(f"[{i}]" for i in arr.sizes)
+        return (
+            f"alignas({T}) std::byte {name}_storage[sizeof({T}{dims})];\n"
+            f"{T} (&{name}){dims} = reinterpret_cast<{T} (&){dims}>({name}_storage);\n"
+        )
 
     def _format_kernel_call(self, call: L.CallOp) -> str:
         """Format a call to a (sub-)kernel."""

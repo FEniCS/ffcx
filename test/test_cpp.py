@@ -253,6 +253,18 @@ def test_conj(g, uses_conj):
         assert "ffcx_conj" not in source
 
 
+@pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
+def test_uninitialised_arrays(scalar_type):
+    """Work arrays are not set to zero by the constructor of std::complex."""
+    options = get_options({"scalar_type": scalar_type, "language": "C++"})
+    form = f * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+    (_, source), _ = compile_ufl_objects([form], options=options)
+    is_complex = "complex" in scalar_type
+    assert ("T (&temp_0)[6] = reinterpret_cast<T (&)[6]>(temp_0_storage);" in source) == is_complex
+    assert ("double temp_0[6];" in source) != is_complex
+    assert ("#include <cstddef>" in source) == is_complex
+
+
 @pytest.mark.parametrize("dtype, real", [("complex64", "float32"), ("complex128", "float64")])
 @no_complex
 def test_common_kernel(dtype, real, compile_args):

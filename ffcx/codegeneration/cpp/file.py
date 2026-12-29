@@ -54,8 +54,9 @@ def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str, str]
     complex_ = ["complex"] if np.issubdtype(options["scalar_type"], np.complexfloating) else []
     uses_conj = any("ffcx_conj(" in kernel for kernel in kernels)
     type_traits = ["type_traits"] if uses_conj else []
+    cstddef = ["cstddef"] if any("std::byte" in kernel for kernel in kernels) else []
     # <cstdlib> has std::abs and NULL
-    c_includes = [*cmath, *complex_, "cstdlib", *type_traits, "ufcx.h"]
+    c_includes = [*cmath, *complex_, *cstddef, "cstdlib", *type_traits, "ufcx.h"]
     # Kernels for complex scalars are templates
     preamble = (_real_t if complex_ else "") + (_conj if uses_conj else "")
     return file.generate(options, complex_, c_includes, preamble)
