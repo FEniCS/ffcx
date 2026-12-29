@@ -15,6 +15,7 @@ import ufl
 import ffcx.codegeneration.integral_generator as integral_generator
 import ffcx.codegeneration.jit
 import ffcx.codegeneration.lnodes as L
+import ffcx.options
 from ffcx.codegeneration.definitions import _should_unroll_coordinate_dofs
 from ffcx.codegeneration.integral_generator import (
     _UNSUPPORTED_VECTOR_MATH_MIN_CONTRACTION_WORK,
@@ -30,6 +31,7 @@ from ffcx.codegeneration.optimizer import (
     reciprocal_cse_statements,
     scalar_declaration_names,
 )
+from ffcx.compiler import compile_ufl_objects
 from ffcx.ir.representationutils import QuadratureRule
 
 
@@ -238,3 +240,25 @@ def test_outer_loops_keep_long_inner_loops_vectorised(compile_args):
     assert "FFCX_NO_VECTORIZE\nfor (int iq" in source(f * v * ufl.dx)
     # Four dofs: vectorising across points remains Clang's choice
     assert "FFCX_NO_VECTORIZE" not in source(g * w * ufl.dx)
+
+
+@pytest.mark.parametrize("cell, dtype", [("triangle", "double"), ("interval", "double _Complex")])
+def test_shared_factor_is_complex_only_when_needed(cell, dtype):
+    """A factor shared by all blocks is real if it only has geometry and weights.
+
+    Point integrals have no geometry factor, so there the coefficient
+    multiplying both blocks is shared.
+    """
+    tdim = ufl.Cell(cell).topological_dimension
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
+    v = ufl.TestFunction(
+        ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=(2,)))
+    )
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    f, g, k = (ufl.Coefficient(space) for _ in range(3))
+    measure = ufl.dx if cell == "triangle" else ufl.ds
+    form = (f * k * ufl.conj(v[0]) + g * k * ufl.conj(v[1])) * measure
+
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([form], options, namespace="shared")
+    assert re.findall(r"^\s*(double.*) fwscale0;$", implementation, re.MULTILINE) == [dtype]
