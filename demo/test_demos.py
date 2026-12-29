@@ -1,5 +1,6 @@
 """Test demos."""
 
+import functools
 import os
 import subprocess
 import sys
@@ -21,14 +22,15 @@ skip_complex = ["BiharmonicHHJ", "BiharmonicRegge", "StabilisedStokes"]
 def skip_unsupported(test):
     """Decorate test case to skip unsupported cases."""
 
-    def check_skip(file, scalar_type, tmp_path):
+    @functools.wraps(test)
+    def check_skip(file, scalar_type, **kwargs):
         """Skip scalar_type file combinations not supported."""
         if "complex" in scalar_type and file.stem in skip_complex:
             pytest.skip(reason="Not implemented for complex types")
         elif "Complex" in file.stem and scalar_type in ["float64", "float32"]:
             pytest.skip(reason="Not implemented for real types")
 
-        return test(file, scalar_type, tmp_path)
+        return test(file, scalar_type, **kwargs)
 
     return check_skip
 
