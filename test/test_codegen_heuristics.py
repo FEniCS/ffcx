@@ -242,23 +242,18 @@ def test_outer_loops_keep_long_inner_loops_vectorised(compile_args):
     assert "FFCX_NO_VECTORIZE" not in source(g * w * ufl.dx)
 
 
-@pytest.mark.parametrize("cell, dtype", [("triangle", "double"), ("interval", "double _Complex")])
-def test_shared_factor_is_complex_only_when_needed(cell, dtype):
+@pytest.mark.parametrize("measure, dtype", [(ufl.dx, "double"), (ufl.ds, "double _Complex")])
+def test_shared_factor_is_complex_only_when_needed(measure, dtype):
     """A factor shared by all blocks is real if it only has geometry and weights.
 
     Point integrals have no geometry factor, so there the coefficient
     multiplying both blocks is shared.
     """
-    tdim = ufl.Cell(cell).topological_dimension
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
-    v = ufl.TestFunction(
-        ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=(2,)))
-    )
-    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
-    f, g, k = (ufl.Coefficient(space) for _ in range(3))
-    measure = ufl.dx if cell == "triangle" else ufl.ds
-    form = (f * k * ufl.conj(v[0]) + g * k * ufl.conj(v[1])) * measure
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "interval", 1, shape=(2,)))
+    f, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    form = f[0] * ufl.inner(f, v) * measure
 
     options = ffcx.options.get_options({"scalar_type": "complex128"})
-    (_, implementation), _ = compile_ufl_objects([form], options, namespace="shared")
-    assert re.findall(r"^\s*(double.*) fwscale0;$", implementation, re.MULTILINE) == [dtype]
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]

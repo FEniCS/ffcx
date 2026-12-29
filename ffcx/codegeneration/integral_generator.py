@@ -3964,7 +3964,7 @@ class IntegralGenerator:
             if factor_index in fused_factor:
                 base, shared = fused_factor[factor_index]
                 scale_key = (quadrature_rule, expr_key(shared))
-                # Real for a geometry factor, which avoids complex products
+                # Take the value's dtype: a real scale avoids complex products
                 value = L.float_product([shared, weight])
                 combined, defined = self.get_temp_symbol("fwscale", scale_key, value.dtype)
                 if not defined:
