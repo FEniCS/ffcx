@@ -4,6 +4,8 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
+import sys
+
 import basix
 import basix.ufl
 import cffi
@@ -15,6 +17,7 @@ import ffcx.analysis
 import ffcx.codegeneration.jit
 import ffcx.ir.representation
 import ffcx.options
+from ffcx.codegeneration.utils import dtype_to_c_type
 
 
 def test_matvec(compile_args):
@@ -1082,3 +1085,48 @@ def test_element_tables_need_a_cell():
         build_optimized_tables(
             rule, None, "cell", "cell", [mt], {}, False, False, rtol=1e-6, atol=1e-9
         )
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float64",
+        pytest.param(
+            "complex128",
+            marks=pytest.mark.skipif(
+                sys.platform.startswith("win32"), reason="missing _Complex not supported on Windows"
+            ),
+        ),
+    ],
+)
+def test_integer_operands_are_not_truncated(compile_args, dtype):
+    """Division of integer values is not integer division, in expressions and forms."""
+    mesh = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    v = ufl.TestFunction(ufl.FunctionSpace(mesh, basix.ufl.element("Lagrange", "triangle", 1)))
+    half = ufl.conditional(ufl.gt(ufl.SpatialCoordinate(mesh)[0], 5), 2, 1) / 2
+
+    options = {"scalar_type": dtype}
+    expressions, module, _ = ffcx.codegeneration.jit.compile_expressions(
+        [(half, np.array([[0.3, 0.3]]))], options=options, cffi_extra_compile_args=compile_args
+    )
+    forms, form_module, _ = ffcx.codegeneration.jit.compile_forms(
+        [half * ufl.conj(v) * ufl.dx], options=options, cffi_extra_compile_args=compile_args
+    )
+
+    c_type = dtype_to_c_type(dtype)
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    for ffi, kernels, expected in (
+        (module.ffi, expressions[0], [0.5]),
+        (form_module.ffi, forms[0].form_integrals[0], [1 / 12] * 3),
+    ):
+        A = np.zeros(len(expected), dtype=dtype)
+        getattr(kernels, f"tabulate_tensor_{dtype}")(
+            ffi.cast(f"{c_type} *", A.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast("double *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        assert np.allclose(A, expected)
