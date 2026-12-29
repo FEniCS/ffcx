@@ -82,18 +82,49 @@ jobs:
           pip install git+https://github.com/${{ env.ufl_repository }}.git@${{ env.ufl_ref }}
           pip install git+https://github.com/${{ env.basix_repository }}.git@${{ env.basix_ref }}
 
-      - name: Install FEniCS dependencies (Python, Windows)
+      # Building Basix is slow on Windows, so its wheel is cached. The key has
+      # the Basix commit and the runner image, which sets the compiler version.
+      - name: Get Basix commit (Windows)
         if: runner.os == 'Windows'
+        id: basix
         run: |
-          pip install git+https://github.com/${{ env.ufl_repository }}.git@${{ env.ufl_ref }}
+          git init --quiet "$env:RUNNER_TEMP/basix-ref"
+          git -C "$env:RUNNER_TEMP/basix-ref" fetch --quiet --depth 1 https://github.com/${{ env.basix_repository }}.git ${{ env.basix_ref }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $commit = git -C "$env:RUNNER_TEMP/basix-ref" rev-parse "FETCH_HEAD^{commit}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+          "key=basix-$env:ImageOS-$env:ImageVersion-py${{ matrix.python-version }}-$commit" >> $env:GITHUB_OUTPUT
+      - name: Restore Basix wheel (Windows)
+        if: runner.os == 'Windows'
+        id: basix-wheel
+        uses: actions/cache/restore@v6
+        with:
+          path: basix-wheel
+          key: ${{ steps.basix.outputs.key }}
+      - name: Build Basix wheel (Windows)
+        if: runner.os == 'Windows' && steps.basix-wheel.outputs.cache-hit != 'true'
+        run: |
           $maxAttempts = 3
           for ($i = 1; $i -le $maxAttempts; $i++) {
-            pip install -v git+https://github.com/${{ env.basix_repository }}.git@${{ env.basix_ref }} --config-settings=cmake.args=-DINSTALL_RUNTIME_DEPENDENCIES=ON --config-settings=cmake.args=-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+            pip wheel -v --no-deps --wheel-dir basix-wheel git+https://github.com/${{ env.basix_repository }}.git@${{ steps.basix.outputs.commit }} --config-settings=cmake.args=-DINSTALL_RUNTIME_DEPENDENCIES=ON --config-settings=cmake.args=-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
             if ($LASTEXITCODE -eq 0) { break }
             if ($i -eq $maxAttempts) { exit $LASTEXITCODE }
             Write-Host "basix build failed (attempt $i/$maxAttempts), likely a transient Windows file-lock error during wheel build cleanup. Retrying..."
             Start-Sleep -Seconds 10
           }
+      - name: Save Basix wheel (Windows)
+        if: runner.os == 'Windows' && steps.basix-wheel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: basix-wheel
+          key: ${{ steps.basix.outputs.key }}
+      - name: Install FEniCS dependencies (Python, Windows)
+        if: runner.os == 'Windows'
+        run: |
+          pip install git+https://github.com/${{ env.ufl_repository }}.git@${{ env.ufl_ref }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pip install (Get-ChildItem basix-wheel/*.whl).FullName
 
       - name: Install FFCx (Linux, with optional dependencies)
         if: runner.os == 'Linux'
@@ -116,12 +147,18 @@ jobs:
         with:
           arch: x64
 
+      # Coverage is measured only in the job that uploads it
       - name: Run unit tests
+        env:
+          # Use the environment from the cl.exe step. Without this, setuptools
+          # runs vcvarsall.bat for every form that is compiled.
+          DISTUTILS_USE_SDK: 1
         run: >
           python -m pytest -vs test/
           -n auto
+          --dist loadgroup
           -W error
-          --cov=ffcx/
+          ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14' && '--cov=ffcx/' || '' }}
           --junitxml=junit/test-results-${{ matrix.os }}-${{ matrix.python-version }}.xml
 
       - name: Upload to Coveralls
@@ -142,7 +179,7 @@ jobs:
 
       - name: Run FFCx demos
         run: |
-          pytest -vs demo/test_demos.py -W error
+          pytest -vs demo/test_demos.py -n auto -W error
 
       - name: Build documentation
         env:
