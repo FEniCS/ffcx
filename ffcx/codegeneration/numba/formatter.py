@@ -261,13 +261,13 @@ class Formatter(FormatterInterface):
             "asinh": "arcsinh",
             "atanh": "arctanh",
         }
+        # Functions of the C maths library, declared in the file template
+        bessel_map = {"bessel_j": "jn", "bessel_y": "yn"}
         function = function_map.get(f.function, f.function)
         args = [self(arg) for arg in f.args]
-        if "bessel_y" in function:
-            return "scipy.special.yn"
-        if "bessel_j" in function:
-            return "scipy.special.jn"
         if function == "erf":
             return f"math.erf({args[0]})"
         argstr = ", ".join(args)
+        if function in bessel_map:
+            return f"{bessel_map[function]}({argstr})"
         return f"np.{function}({argstr})"
