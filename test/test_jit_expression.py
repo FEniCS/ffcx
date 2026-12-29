@@ -4,6 +4,8 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
+import sys
+
 import basix
 import basix.ufl
 import cffi
@@ -15,6 +17,7 @@ import ffcx.analysis
 import ffcx.codegeneration.jit
 import ffcx.ir.representation
 import ffcx.options
+from ffcx.codegeneration.utils import dtype_to_c_type
 
 
 def test_matvec(compile_args):
@@ -1082,3 +1085,68 @@ def test_element_tables_need_a_cell():
         build_optimized_tables(
             rule, None, "cell", "cell", [mt], {}, False, False, rtol=1e-6, atol=1e-9
         )
+
+
+skip_complex_windows = pytest.mark.skipif(
+    sys.platform.startswith("win32"), reason="missing _Complex not supported on Windows"
+)
+
+
+def check_constant_value(value, expected, dtype, compile_args):
+    """Check a value that is constant on the cell, in an expression and in a form."""
+    mesh = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    v = ufl.TestFunction(ufl.FunctionSpace(mesh, basix.ufl.element("Lagrange", "triangle", 1)))
+
+    options = {"scalar_type": dtype}
+    expressions, module, _ = ffcx.codegeneration.jit.compile_expressions(
+        [(value(mesh), np.array([[0.3, 0.3]]))],
+        options=options,
+        cffi_extra_compile_args=compile_args,
+    )
+    forms, form_module, _ = ffcx.codegeneration.jit.compile_forms(
+        [value(mesh) * ufl.conj(v) * ufl.dx], options=options, cffi_extra_compile_args=compile_args
+    )
+
+    c_type = dtype_to_c_type(dtype)
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    for ffi, kernels, reference in (
+        (module.ffi, expressions[0], [expected]),
+        (form_module.ffi, forms[0].form_integrals[0], [expected / 6] * 3),
+    ):
+        A = np.zeros(len(reference), dtype=dtype)
+        getattr(kernels, f"tabulate_tensor_{dtype}")(
+            ffi.cast(f"{c_type} *", A.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast("double *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        assert np.allclose(A, reference)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["float64", pytest.param("complex128", marks=skip_complex_windows)]
+)
+def test_integer_operands_are_not_truncated(compile_args, dtype):
+    """Division of integer values is not integer division."""
+
+    def value(mesh):
+        return ufl.conditional(ufl.gt(ufl.SpatialCoordinate(mesh)[0], 5), 2, 1) / 2
+
+    check_constant_value(value, 0.5, dtype, compile_args)
+
+
+@skip_complex_windows
+def test_real_base_with_complex_exponent(compile_args):
+    """The imaginary part of the exponent of a real base is kept."""
+
+    # A literal, as UFL does not return from its check of comparisons in a
+    # complex form for an exponent that is a Constant or Coefficient
+    exponent = 2 + 1j
+
+    def value(mesh):
+        return (1 + ufl.CellVolume(mesh)) ** exponent
+
+    check_constant_value(value, 1.5**exponent, "complex128", compile_args)
