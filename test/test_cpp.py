@@ -209,7 +209,7 @@ def test_formatter_integers():
     w = L.Symbol("w", L.DataType.SCALAR)
     i = L.Symbol("i", L.DataType.INT)
     assert format(L.LiteralInt(1) / w) == "1.0f / w"
-    assert format(L.Mul(i, w)) == "static_cast<float>(i) * w"
+    assert format(L.Mul(i, w)) == "static_cast<ffcx_real_t<T>>(i) * w"
     assert format(L.Mul(L.LiteralInt(3), i)) == "3 * i"
     assert format(L.LiteralFloat(1 + 2j)) == "std::complex<float>(1.0f, 2.0f)"
 
@@ -226,6 +226,17 @@ def test_includes(g, cmath, scalar_type):
     assert ("#include <cmath>" in source) == cmath
     assert ("#include <complex>" in source) == ("complex" in scalar_type)
     assert "#include <cstdlib>" in source
+
+
+@pytest.mark.parametrize("scalar_type, real", [("complex64", "float"), ("complex128", "double")])
+def test_geometry_type(scalar_type, real):
+    """The geometry type of a kernel is the real type of its scalar type."""
+    options = get_options({"scalar_type": scalar_type, "language": "C++"})
+    (_, source), _ = compile_ufl_objects([f * ufl.conj(v) * ufl.dx], options=options)
+    assert source.index("using ffcx_real_t =") < source.index('extern "C"')
+    assert "const ffcx_real_t<T>* restrict coordinate_dofs" in source
+    assert f"_triangle<std::complex<{real}>>)" in source
+    assert f"_triangle<{real}>," in source
 
 
 @pytest.mark.parametrize("g, uses_conj", [(f, False), (ufl.conj(f), True)])

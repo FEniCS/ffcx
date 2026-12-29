@@ -23,8 +23,8 @@ Common kernels for real and complex scalars
 -------------------------------------------
 
 With a complex scalar type, each kernel is a function template over the
-scalar type, and is used for real scalars of the same precision too. For
-example, ``--scalar_type complex128`` sets both ``tabulate_tensor_complex128``
+scalar type, and is used for real scalars of the same precision too. The type
+of ``coordinate_dofs`` is the real type of the scalar type. For example, ``--scalar_type complex128`` sets both ``tabulate_tensor_complex128``
 and ``tabulate_tensor_float64``:
 
 .. code-block:: console

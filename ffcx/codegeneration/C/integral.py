@@ -88,7 +88,7 @@ def generator(
         code["enabled_coefficients_init"] = ""
         code["enabled_coefficients"] = "NULL"
 
-    scalar_type, geom_type = format.interface_scalar_name, format.real_name
+    scalar_type, geom_type = format.interface_scalar_name, format.interface_real_name
     # A template cannot have the C interface of a named kernel, which calls
     # it instead
     definition_name, alias_name = kernel_name, hashed_kernel_name
@@ -97,7 +97,7 @@ def generator(
     kernel = ufcx_integrals.kernel.format(
         kernel_name=definition_name,
         scalar_type=format.scalar_name,
-        geom_type=geom_type,
+        geom_type=format.real_name,
         tabulate_tensor=body,
     )
     if definition_name == alias_name:

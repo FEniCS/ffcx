@@ -165,6 +165,11 @@ class Formatter(FormatterInterface):
         return self.scalar_name
 
     @property
+    def interface_real_name(self) -> str:
+        """Name of the real (geometry) type in the signature of a named kernel."""
+        return self.real_name
+
+    @property
     def is_template(self) -> bool:
         """Whether kernels are function templates over the scalar type."""
         return False

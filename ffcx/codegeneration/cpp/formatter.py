@@ -70,7 +70,8 @@ class Formatter(CFormatter):
     integers and does not convert to a real number.
 
     Kernels for a complex scalar type are templates over the scalar type
-    ``T``, and are for real scalars of the same precision too.
+    ``T``, and are for real scalars of the same precision too. The geometry
+    type is the real type of ``T``.
     """
 
     # The base method is a singledispatchmethod, called in the same way
@@ -97,7 +98,21 @@ class Formatter(CFormatter):
     @override
     def interface_scalar_name(self) -> str:
         """Name of the scalar type in the signature of a named kernel."""
-        return f"std::complex<{self.real_name}>" if self._is_complex else super().scalar_name
+        if not self._is_complex:
+            return super().scalar_name
+        return f"std::complex<{self.interface_real_name}>"
+
+    @property
+    @override
+    def real_name(self) -> str:
+        """Name of the real (geometry) type in generated code."""
+        return "ffcx_real_t<T>" if self._is_complex else super().real_name
+
+    @property
+    @override
+    def interface_real_name(self) -> str:
+        """Name of the real (geometry) type in the signature of a named kernel."""
+        return super().real_name
 
     @property
     @override
@@ -119,7 +134,7 @@ class Formatter(CFormatter):
         if not self._is_complex:
             return super().kernel_declaration(name)
         # The kernel type in ufcx.h is in terms of _Complex
-        T, U = self.interface_scalar_name, self.real_name
+        T, U = self.interface_scalar_name, self.interface_real_name
         return (
             f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
             "    const int* entity_local_index, const uint8_t* quadrature_permutation,\n"
@@ -140,7 +155,8 @@ class Formatter(CFormatter):
         """Values of the kernel pointer members of the UFCx structs."""
         pointers = super().kernel_pointers(name)
         if self.is_template and not complex_only:
-            pointers[f"tabulate_tensor_{self.real_type.name}"] = f"{name}<{self.real_name}>"
+            kernel = f"{name}<{self.interface_real_name}>"
+            pointers[f"tabulate_tensor_{self.real_type.name}"] = kernel
         return pointers
 
     @override
