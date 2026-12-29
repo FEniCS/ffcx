@@ -186,15 +186,6 @@ def _fw_cache_tile_size(n_fw: int, num_points: int) -> int | None:
     return tile
 
 
-def extract_dtype(v: ufl.core.expr.Expr, vops: Sequence[L.LExpr]) -> L.DataType:
-    """Extract dtype from ufl expression v and its operands."""
-    if isinstance(v, ufl.classes.Condition):
-        return L.DataType.BOOL
-    if isinstance(v, (ufl.classes.Real, ufl.classes.Imag)):
-        return L.DataType.REAL
-    return L.merge_dtypes([op.dtype for op in vops])
-
-
 def _contains_vectorizable_mathfunction(node: object) -> bool:
     """Return whether *node* contains a math call targeted by libmvec."""
     if isinstance(node, list):
@@ -3671,7 +3662,7 @@ class IntegralGenerator:
                     operand = self.get_var(quadrature_rule, domain, op)
                     assert operand is not None
                     vops.append(operand)
-                dtype = extract_dtype(v, vops)
+                dtype = L.extract_dtype(v, vops)
                 vexpr = L.ufl_to_lnodes(v, *vops)
                 vaccess = L.Symbol(f"{symbol.name}_{len(intermediates)}", dtype=dtype)
                 intermediates.append(L.VariableDecl(vaccess, vexpr))
