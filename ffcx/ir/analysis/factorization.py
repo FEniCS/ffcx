@@ -11,7 +11,6 @@ from functools import singledispatch
 
 from ufl import as_ufl, conditional
 from ufl.classes import (
-    Abs,
     Conditional,
     Conj,
     Division,
@@ -70,12 +69,14 @@ def graph_insert(F: ExpressionGraph, expr: Expr) -> int:
 def is_real(F: ExpressionGraph, expr: Expr) -> bool:
     """Check if an argument-free expression in the graph is real in complex mode.
 
-    Follows the types of the generated code: a function of real operands
-    is evaluated as a real function.
+    Must agree with ``extract_dtype`` in LNodes: a function of real operands
+    is evaluated as a real function, but the absolute value of a complex
+    operand has complex type, so that, e.g., the square root of an expression
+    that holds it can be complex.
     """
     if (terminal := strip_modified_terminal(expr)) is not None:
         return isinstance(terminal, (GeometricQuantity, RealValue, Zero))
-    if isinstance(expr, (Abs, Imag, Real)):
+    if isinstance(expr, (Imag, Real)):
         return True
     node = F.nodes[F.e2i[expr]]
     if "real" not in node:

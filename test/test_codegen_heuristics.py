@@ -9,6 +9,7 @@ import re
 
 import basix
 import basix.ufl
+import numpy as np
 import pytest
 import ufl
 
@@ -288,3 +289,17 @@ def test_conjugate_of_real_factor_is_dropped():
     assert num_tables == [3, 3]
     # The conjugate of a coefficient is kept
     assert "conj(w0)" in source(ufl.inner(u, f * v) * ufl.dx, "complex128")
+    # The square root is evaluated as a complex function, and can be imaginary
+    assert "conj(" in source(ufl.inner(u, ufl.sqrt(abs(f) - 2) * v) * ufl.dx, "complex128")
+
+
+def test_function_of_real_operands_is_real_in_expression():
+    """Expressions use the real function where the conjugate is dropped."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    v = ufl.TestFunction(ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 1)))
+    x = ufl.SpatialCoordinate(domain)
+    expression = (ufl.conj(ufl.sqrt(x[0] + 1) * v), np.array([[0.3, 0.3]]))
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([expression], options)
+    assert re.search(r"double \w+ = sqrt\(", implementation)
+    assert "csqrt" not in implementation
