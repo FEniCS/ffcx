@@ -13,6 +13,7 @@ from ufl import (
     Mesh,
     TestFunctions,
     TrialFunctions,
+    adjoint,
     dot,
     dS,
     ds,
@@ -45,10 +46,11 @@ def b(mu, v):
     n = FacetNormal(domain)
     return (
         inner(S(mu), grad(grad(v))) * dx
-        - dot(dot(S(mu("+")), n("+")), n("+")) * jump(grad(v), n) * dS
-        - dot(dot(S(mu), n), n) * dot(grad(v), n) * ds
+        - inner(dot(dot(S(mu("+")), n("+")), n("+")), jump(grad(v), n)) * dS
+        - inner(dot(dot(S(mu), n), n), dot(grad(v), n)) * ds
     )
 
 
-a = inner(S(sigma), S(tau)) * dx - b(tau, u) + b(sigma, v)
-L = f * v * dx
+B = b(sigma, v)
+a = inner(S(sigma), S(tau)) * dx - adjoint(B) + B
+L = inner(f, v) * dx
