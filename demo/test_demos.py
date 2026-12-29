@@ -16,8 +16,6 @@ ufl_files = [
     if f.suffix == ".py" and not f.stem.endswith("_numba") and f != Path(__file__)
 ]
 
-skip_complex = ["BiharmonicHHJ", "BiharmonicRegge", "StabilisedStokes"]
-
 
 def skip_unsupported(test):
     """Decorate test case to skip unsupported cases."""
@@ -25,9 +23,7 @@ def skip_unsupported(test):
     @functools.wraps(test)
     def check_skip(file, scalar_type, **kwargs):
         """Skip scalar_type file combinations not supported."""
-        if "complex" in scalar_type and file.stem in skip_complex:
-            pytest.skip(reason="Not implemented for complex types")
-        elif "Complex" in file.stem and scalar_type in ["float64", "float32"]:
+        if "Complex" in file.stem and scalar_type in ["float64", "float32"]:
             pytest.skip(reason="Not implemented for real types")
 
         return test(file, scalar_type, **kwargs)

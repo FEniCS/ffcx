@@ -5,7 +5,6 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """C implementation."""
 
-import warnings
 from functools import singledispatchmethod
 
 import numpy as np
@@ -450,13 +449,11 @@ class Formatter(FormatterInterface):
     @__call__.register
     def _(self, c: L.MathFunction) -> str:
         """Format a mathematical function."""
-        # Get a table of functions for this type, if available
-        arg_type = self.scalar_type
-        if hasattr(c.args[0], "dtype"):
-            if c.args[0].dtype == L.DataType.REAL:
-                arg_type = self.real_type
-        else:
-            warnings.warn(f"Syntax item without dtype {c.args[0]}")
+        # Get the table of functions for the type of the arguments. A
+        # function is complex if any argument is, e.g. the exponent of a
+        # power with a real base.
+        is_scalar = L.merge_dtypes([arg.dtype for arg in c.args]) == L.DataType.SCALAR
+        arg_type = self.scalar_type if is_scalar else self.real_type
 
         dtype_math_table = math_table[arg_type.name]
 
