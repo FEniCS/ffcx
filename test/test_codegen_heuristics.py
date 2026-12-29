@@ -15,6 +15,7 @@ import ufl
 import ffcx.codegeneration.integral_generator as integral_generator
 import ffcx.codegeneration.jit
 import ffcx.codegeneration.lnodes as L
+import ffcx.options
 from ffcx.codegeneration.definitions import _should_unroll_coordinate_dofs
 from ffcx.codegeneration.integral_generator import (
     _UNSUPPORTED_VECTOR_MATH_MIN_CONTRACTION_WORK,
@@ -30,6 +31,7 @@ from ffcx.codegeneration.optimizer import (
     reciprocal_cse_statements,
     scalar_declaration_names,
 )
+from ffcx.compiler import compile_ufl_objects
 from ffcx.ir.representationutils import QuadratureRule
 
 
@@ -238,3 +240,33 @@ def test_outer_loops_keep_long_inner_loops_vectorised(compile_args):
     assert "FFCX_NO_VECTORIZE\nfor (int iq" in source(f * v * ufl.dx)
     # Four dofs: vectorising across points remains Clang's choice
     assert "FFCX_NO_VECTORIZE" not in source(g * w * ufl.dx)
+
+
+@pytest.mark.parametrize("measure, dtype", [(ufl.dx, "double"), (ufl.ds, "double _Complex")])
+def test_shared_factor_is_complex_only_when_needed(measure, dtype):
+    """A factor shared by all blocks is real if it only has geometry and weights.
+
+    Point integrals have no geometry factor, so there the coefficient
+    multiplying both blocks is shared.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "interval", 1, shape=(2,)))
+    f, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    form = f[0] * ufl.inner(f, v) * measure
+
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]
+
+
+@pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
+def test_shared_integer_factor_is_real(scalar_type):
+    """An integer factor shared by all blocks is not stored as an int, which it can overflow."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "interval", 1, shape=(2,)))
+    f, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    form = 210000000000 * ufl.inner(f, v) * ufl.ds
+
+    options = ffcx.options.get_options({"scalar_type": scalar_type})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    assert re.findall(r"^\s*(\w+) fwscale0;", implementation, re.M) == ["double"]
