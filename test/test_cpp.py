@@ -20,7 +20,7 @@ import ufl
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import get_include_path, integral_generator
 from ffcx.codegeneration.cpp import Formatter
-from ffcx.codegeneration.jit import _compilation_signature, compile_expressions, compile_forms
+from ffcx.codegeneration.jit import compile_expressions, compile_forms
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
 from ffcx.options import get_options
@@ -198,8 +198,8 @@ def test_expression(dtype, compile_args):
     assert_close(*results)
 
 
-def test_cache(tmp_path, compile_args, monkeypatch):
-    """C and C++ kernels, and those of different C++ compilers, share a cache."""
+def test_cache(tmp_path, compile_args):
+    """C and C++ kernels share a cache."""
 
     def name(language):
         options = {"language": language}
@@ -213,14 +213,6 @@ def test_cache(tmp_path, compile_args, monkeypatch):
     c, cpp = name("C"), name("C++")
     assert c != cpp
     assert (tmp_path / f"{cpp}.cpp").stat().st_size > 0
-
-    signatures = {"C": set(), "C++": set()}
-    for cxx in ("g++", "clang++"):
-        monkeypatch.setenv("CXX", cxx)
-        for language, s in signatures.items():
-            s.add(_compilation_signature([], False, get_options({"language": language})))
-    assert len(signatures["C"]) == 1
-    assert len(signatures["C++"]) == 2
 
 
 def test_jit_unsupported_language():

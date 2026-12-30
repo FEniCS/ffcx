@@ -184,6 +184,16 @@ def _source_suffix(options: Options) -> str:
     return suffix
 
 
+# Environment variables that setuptools reads to build an extension, by source
+# suffix (ARCHFLAGS on macOS only). Depending on its version, it reads some of
+# those for C also for C++.
+_C_VARIABLES = ("ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
+_BUILD_VARIABLES = {
+    ".c": _C_VARIABLES,
+    ".cpp": (*_C_VARIABLES, "CXX", "CXXFLAGS", "LDCXXSHARED"),
+}
+
+
 def _compilation_signature(
     cffi_extra_compile_args: list[str], cffi_debug: bool, options: Options
 ) -> str:
@@ -195,15 +205,16 @@ def _compilation_signature(
       flags, e.g. ``.cpython-312-darwin.so``.
     - ``get_platform`` gives the architecture and, on macOS, the
       deployment target.
-    - ``CXX`` selects the compiler of C++ kernels.
+    - The build variables select the compiler and its flags. They are read
+      from the environment, not from ``sysconfig``, where setuptools
+      rewrites them on macOS.
     """
-    cxx = os.environ.get("CXX", "") if _source_suffix(options) == ".cpp" else ""
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
         + sysconfig.get_platform()
         + str(sysconfig.get_config_var("EXT_SUFFIX"))
-        + cxx
+        + str([os.environ.get(name) for name in _BUILD_VARIABLES[_source_suffix(options)]])
     )
 
 

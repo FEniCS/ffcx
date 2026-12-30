@@ -148,9 +148,7 @@ class Formatter(CFormatter):
         """Format an operand, converting it to the real type if an integer."""
         if isinstance(operand, L.LiteralInt):
             return self._format_number(float(operand.value))
-        # Functions are typed by their first argument, but are not integers, e.g.
-        # a power with an integer base and complex exponent
-        if operand.dtype == L.DataType.INT and not isinstance(operand, L.MathFunction):
+        if operand.dtype == L.DataType.INT:
             return f"static_cast<{self.real_name}>({self(operand)})"
         return self(operand)
 

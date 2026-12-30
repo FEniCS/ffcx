@@ -19,6 +19,7 @@ import ufl
 
 import ffcx.codegeneration.jit
 import ffcx.naming
+import ffcx.options
 
 
 def test_cache_modes(compile_args):
@@ -180,6 +181,30 @@ def test_repeated_compiles_hit_cache(compile_args, tmp_path):
             )
 
     assert compiled == [module.__name__]
+
+
+_C_VARIABLES = ["ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED"]
+_CXX_VARIABLES = ["CXX", "CXXFLAGS", "LDCXXSHARED"]
+
+
+@pytest.mark.parametrize("language", ["C", "C++"])
+@pytest.mark.parametrize("name", _C_VARIABLES + _CXX_VARIABLES)
+def test_signature_depends_on_build_variables(name, language, monkeypatch):
+    """Changing the compiler or its flags must not reuse a cached module.
+
+    The variables that are for C++ only do not affect C kernels.
+    """
+    options = ffcx.options.get_options({"language": language})
+
+    def signature():
+        return ffcx.codegeneration.jit._compilation_signature([], False, options)
+
+    monkeypatch.delenv(name, raising=False)
+    signatures = {signature()}
+    for value in ("first", "second"):
+        monkeypatch.setenv(name, value)
+        signatures.add(signature())
+    assert len(signatures) == (1 if language == "C" and name in _CXX_VARIABLES else 3)
 
 
 @pytest.mark.parametrize("module", [basix, ufl])
