@@ -19,6 +19,13 @@ complex kernels with ``std::complex`` arguments, so it can be included in
 C++ only. Complex kernels are not supported with MSVC, for which ``ufcx.h``
 does not declare them.
 
+With a complex scalar type, each kernel is a function template over the scalar
+type, which is instantiated for the requested type only. The type of
+``coordinate_dofs`` is the real type of the scalar type. The template can also
+be instantiated for the real type of the same precision by C++ code that
+includes ``poisson.cpp``, unless the form contains a complex number such as
+``1j``. With a real scalar type, kernels are not templates.
+
 Just-in-time compilation
 ------------------------
 

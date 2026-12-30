@@ -87,13 +87,22 @@ def generator(
         code["enabled_coefficients_init"] = ""
         code["enabled_coefficients"] = "NULL"
 
-    code["tabulate_tensor"] = body
-
-    scalar_type, geom_type = format.scalar_name, format.real_name
-    if kernel_name == hashed_kernel_name:
+    scalar_type, geom_type = format.interface_scalar_name, format.interface_real_name
+    # A template cannot have the C interface of a named kernel, which calls
+    # it instead
+    definition_name, alias_name = kernel_name, hashed_kernel_name
+    if format.is_template:
+        definition_name, alias_name = alias_name, definition_name
+    kernel = ufcx_integrals.kernel.format(
+        kernel_name=definition_name,
+        scalar_type=format.scalar_name,
+        geom_type=format.real_name,
+        tabulate_tensor=body,
+    )
+    if definition_name == alias_name:
         kernel_alias = ""
     else:
-        kernel_alias = f"""void {hashed_kernel_name}({scalar_type}* restrict A,
+        kernel_alias = f"""void {alias_name}({scalar_type}* restrict A,
                                     const {scalar_type}* restrict w,
                                     const {scalar_type}* restrict c,
                                     const {geom_type}* restrict coordinate_dofs,
@@ -101,7 +110,7 @@ def generator(
                                     const uint8_t* restrict quadrature_permutation,
                                     void* custom_data)
 {{
-  {kernel_name}(A, w, c, coordinate_dofs, entity_local_index,
+  {definition_name}(A, w, c, coordinate_dofs, entity_local_index,
                 quadrature_permutation, custom_data);
 }}"""
 
@@ -110,14 +119,11 @@ def generator(
         factory_name=factory_name,
         enabled_coefficients=code["enabled_coefficients"],
         enabled_coefficients_init=code["enabled_coefficients_init"],
-        tabulate_tensor=code["tabulate_tensor"],
+        kernel=format.kernel_definition(kernel),
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
-        scalar_type=scalar_type,
-        geom_type=geom_type,
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
-        **format.kernel_pointers(kernel_name),
+        **format.kernel_pointers(definition_name),
         kernel_alias=kernel_alias,
-        kernel_name=kernel_name,
         domain=int(domain),
     )
 

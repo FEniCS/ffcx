@@ -68,6 +68,11 @@ class Formatter(CFormatter):
     Formats as C, except that complex numbers are ``std::complex``.
     Unlike C's complex types, it has no operators that mix it with
     integers and does not convert to a real number.
+
+    Kernels for a complex scalar type are templates over the scalar type
+    ``T``, instantiated for the complex type only. The geometry type is the
+    real type of ``T``. The templates are valid for real ``T`` of the same
+    precision too, unless the kernel has a complex literal.
     """
 
     # The base method is a singledispatchmethod, called in the same way
@@ -78,6 +83,12 @@ class Formatter(CFormatter):
             return self._format_math_function(obj)
         if isinstance(obj, L.CallOp):
             return self._format_kernel_call(obj)
+        if isinstance(obj, L.ArrayDecl) and self._is_complex:
+            if obj.values is None and obj.symbol.dtype == L.DataType.SCALAR:
+                return self._format_uninitialised_array(obj)
+        if isinstance(obj, L.Assign | L.AssignAdd) and self._is_complex:
+            if obj.lhs.dtype == L.DataType.SCALAR:
+                return self._format_scalar_assignment(obj)
         return super().__call__(obj)
 
     @property
@@ -88,7 +99,41 @@ class Formatter(CFormatter):
     @override
     def scalar_name(self) -> str:
         """Name of the scalar type in generated code."""
-        return f"std::complex<{self.real_name}>" if self._is_complex else super().scalar_name
+        return "T" if self._is_complex else super().scalar_name
+
+    @property
+    @override
+    def interface_scalar_name(self) -> str:
+        """Name of the scalar type in the signature of a named kernel."""
+        if not self._is_complex:
+            return super().scalar_name
+        return f"std::complex<{self.interface_real_name}>"
+
+    @property
+    @override
+    def real_name(self) -> str:
+        """Name of the real (geometry) type in generated code."""
+        return "ffcx_real_t<T>" if self._is_complex else super().real_name
+
+    @property
+    @override
+    def interface_real_name(self) -> str:
+        """Name of the real (geometry) type in the signature of a named kernel."""
+        return super().real_name
+
+    @property
+    @override
+    def is_template(self) -> bool:
+        """Whether kernels are function templates over the scalar type."""
+        return self._is_complex
+
+    @override
+    def kernel_definition(self, definition: str) -> str:
+        """Finish the definition of a kernel."""
+        if not self.is_template:
+            return definition
+        # The generated code is in an extern "C" block, which cannot have templates
+        return f'extern "C++"\n{{\ntemplate <typename T>\n{definition}\n}}'
 
     @override
     def kernel_declaration(self, name: str) -> str:
@@ -96,7 +141,7 @@ class Formatter(CFormatter):
         if not self._is_complex:
             return super().kernel_declaration(name)
         # The kernel type in ufcx.h is in terms of _Complex
-        T, U = self.scalar_name, self.real_name
+        T, U = self.interface_scalar_name, self.interface_real_name
         return (
             f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
             "    const int* entity_local_index, const uint8_t* quadrature_permutation,\n"
@@ -109,12 +154,13 @@ class Formatter(CFormatter):
         if not self._is_complex:
             return super().kernel_pointer(name)
         # std::complex<T> and T _Complex have the same layout
-        return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({name})"
+        kernel = f"{name}<{self.interface_scalar_name}>"
+        return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({kernel})"
 
     @override
     def _format_complex(self, real: str, imag: str) -> str:
         """Format a complex literal from its formatted parts."""
-        return f"{self.scalar_name}({real}, {imag})"
+        return f"{self.interface_scalar_name}({real}, {imag})"
 
     @override
     def _format_operands(self, *operands: L.LExpr) -> list[str]:
@@ -130,6 +176,36 @@ class Formatter(CFormatter):
         if operand.dtype == L.DataType.INT:
             return f"static_cast<{self.real_name}>({self(operand)})"
         return self(operand)
+
+    def _format_uninitialised_array(self, arr: L.ArrayDecl) -> str:
+        """Format the declaration of a scalar array without values.
+
+        The constructor of ``std::complex`` would set the array to zero, so
+        declare storage for it. The array is a reference rather than a
+        pointer to keep its size, which GCC uses to vectorise loops.
+        """
+        T, name = self.scalar_name, self(arr.symbol)
+        dims = "".join(f"[{i}]" for i in arr.sizes)
+        return (
+            f"alignas({T}) std::byte {name}_storage[sizeof({T}{dims})];\n"
+            f"{T} (&{name}){dims} = reinterpret_cast<{T} (&){dims}>({name}_storage);\n"
+        )
+
+    def _format_scalar_assignment(self, expr: L.Assign | L.AssignAdd) -> str:
+        """Format an assignment to a scalar.
+
+        Compilers can generate slower code for ``std::complex`` than for C's
+        complex types. For work arrays, operating on the real and imaginary
+        parts avoids this: Clang is slower for ``a += b``, and GCC for a copy.
+        For the element tensor ``A``, ``+=`` is the faster form.
+        """
+        lhs, rhs = self._format_operands(expr.lhs, expr.rhs)
+        if isinstance(expr, L.AssignAdd):
+            if isinstance(expr.lhs, L.ArrayAccess) and expr.lhs.array.name != "A":
+                return f"ffcx_add<{self.scalar_name}>({lhs}, {rhs});\n"
+        elif isinstance(expr.rhs, L.ArrayAccess) and expr.rhs.dtype == L.DataType.SCALAR:
+            rhs = f"ffcx_copy({rhs})"
+        return f"{lhs} {expr.op} {rhs};\n"
 
     def _format_kernel_call(self, call: L.CallOp) -> str:
         """Format a call to a (sub-)kernel."""
