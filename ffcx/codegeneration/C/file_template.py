@@ -107,10 +107,14 @@ implementation_pre = """
 // inlined into C++ code. `restrict` is not a C++ keyword; map it to the
 // compiler extension, unless the includer already has. This follows the
 // system includes, as MSVC's <stdlib.h> uses `__declspec(restrict)`.
+// Not `__restrict` for GCC and Clang, as macOS system headers define it to
+// nothing in C++.
 #ifdef __cplusplus
 #ifndef restrict
 #define FFCX_UNDEF_RESTRICT
-#if defined(__GNUC__) || defined(_MSC_VER)
+#if defined(__GNUC__)
+#define restrict __restrict__
+#elif defined(_MSC_VER)
 #define restrict __restrict
 #else
 #define restrict
