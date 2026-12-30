@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import numbers
 import re
 import typing
 
@@ -748,6 +749,10 @@ def _compute_form_ir(
         integral_type = itg_data.integral_type
         subdomain_ids = [sid if sid != "otherwise" else -1 for sid in itg_data.subdomain_id]
 
+        if not all(isinstance(sid, numbers.Integral) for sid in subdomain_ids):
+            raise ValueError(
+                f"Integral subdomain IDs must be integers, got {itg_data.subdomain_id}."
+            )
         if min(subdomain_ids) < -1:
             raise ValueError("Integral subdomain IDs must be non-negative.")
         subdomain_ids_by_type[integral_type] += subdomain_ids
@@ -771,8 +776,11 @@ def _compute_form_ir(
         constant_shapes=[obj.ufl_shape for obj in constants],
         constant_names=[object_names.get(id(obj), f"c{j}") for j, obj in enumerate(constants)],
         original_coefficient_positions=form_data.original_coefficient_positions,
+        # One hash for each of the `rank` arguments, then the coefficients. The
+        # arguments share an element if only the diagonal is assembled.
         finite_element_hashes=[
-            e.basix_hash() for e in form_data.argument_elements + form_data.coefficient_elements
+            e.basix_hash()
+            for e in form_data.argument_elements[:rank] + form_data.coefficient_elements
         ],
         name_from_uflfile=f"form_{prefix}_{form_name}",
         integral_names=names_by_type,

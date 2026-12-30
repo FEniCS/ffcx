@@ -33,6 +33,8 @@ jobs:
     permissions:
       packages: write
     env:
+      # Measure coverage in one job only
+      COVERAGE: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14' }}
       VCPKG_EXE: C:/vcpkg/vcpkg
       FEED_URL: https://nuget.pkg.github.com/FEniCS/index.json
       VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/FEniCS/index.json,readwrite"
@@ -82,18 +84,45 @@ jobs:
           pip install git+https://github.com/${{ env.ufl_repository }}.git@${{ env.ufl_ref }}
           pip install git+https://github.com/${{ env.basix_repository }}.git@${{ env.basix_ref }}
 
-      - name: Install FEniCS dependencies (Python, Windows)
+      # Building Basix is slow on Windows, so its wheel is cached. The checkout
+      # is only used to get the commit. It is sparse so that ruff does not
+      # check the Basix source.
+      - name: Get Basix commit (Windows)
         if: runner.os == 'Windows'
+        id: basix
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.basix_repository }}
+          ref: ${{ env.basix_ref }}
+          path: basix-ref
+          sparse-checkout: .github
+      - name: Restore Basix wheel (Windows)
+        if: runner.os == 'Windows'
+        id: basix-wheel
+        uses: actions/cache/restore@v6
+        with:
+          path: basix-wheel
+          key: basix-${{ matrix.os }}-py${{ matrix.python-version }}-${{ steps.basix.outputs.commit }}
+      - name: Build Basix wheel (Windows)
+        if: runner.os == 'Windows' && steps.basix-wheel.outputs.cache-hit != 'true'
         run: |
-          pip install git+https://github.com/${{ env.ufl_repository }}.git@${{ env.ufl_ref }}
           $maxAttempts = 3
           for ($i = 1; $i -le $maxAttempts; $i++) {
-            pip install -v git+https://github.com/${{ env.basix_repository }}.git@${{ env.basix_ref }} --config-settings=cmake.args=-DINSTALL_RUNTIME_DEPENDENCIES=ON --config-settings=cmake.args=-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+            pip wheel -v --no-deps --wheel-dir basix-wheel git+https://github.com/${{ env.basix_repository }}.git@${{ steps.basix.outputs.commit }} --config-settings=cmake.args=-DINSTALL_RUNTIME_DEPENDENCIES=ON --config-settings=cmake.args=-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
             if ($LASTEXITCODE -eq 0) { break }
             if ($i -eq $maxAttempts) { exit $LASTEXITCODE }
             Write-Host "basix build failed (attempt $i/$maxAttempts), likely a transient Windows file-lock error during wheel build cleanup. Retrying..."
             Start-Sleep -Seconds 10
           }
+      - name: Save Basix wheel (Windows)
+        if: runner.os == 'Windows' && steps.basix-wheel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: basix-wheel
+          key: ${{ steps.basix-wheel.outputs.cache-primary-key }}
+      - name: Install FEniCS dependencies (Python, Windows)
+        if: runner.os == 'Windows'
+        run: pip install git+https://github.com/${{ env.ufl_repository }}.git@${{ env.ufl_ref }} (Get-ChildItem basix-wheel/*.whl).FullName
 
       - name: Install FFCx (Linux, with optional dependencies)
         if: runner.os == 'Linux'
@@ -117,15 +146,20 @@ jobs:
           arch: x64
 
       - name: Run unit tests
+        env:
+          # Use the environment from the cl.exe step. Without this, setuptools
+          # runs vcvarsall.bat for every form that is compiled.
+          DISTUTILS_USE_SDK: 1
         run: >
           python -m pytest -vs test/
           -n auto
+          --dist loadgroup
           -W error
-          --cov=ffcx/
+          ${{ env.COVERAGE == 'true' && '--cov=ffcx/' || '' }}
           --junitxml=junit/test-results-${{ matrix.os }}-${{ matrix.python-version }}.xml
 
       - name: Upload to Coveralls
-        if: ${{ github.repository == 'FEniCS/ffcx' && github.head_ref == '' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14' }}
+        if: ${{ github.repository == 'FEniCS/ffcx' && github.head_ref == '' && env.COVERAGE == 'true' }}
         env:
           COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
         run: coveralls
@@ -142,7 +176,7 @@ jobs:
 
       - name: Run FFCx demos
         run: |
-          pytest -vs demo/test_demos.py -W error
+          pytest -vs demo/test_demos.py -n auto -W error
 
       - name: Build documentation
         env:
