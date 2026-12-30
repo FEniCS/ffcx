@@ -165,6 +165,24 @@ def test_generated_source_compiled_as_cpp(poisson_dir, tmp_path):
         pytest.fail(f"{' '.join(cmd)} failed:\n{result.stdout}{result.stderr}")
 
 
+def test_restrict_in_cpp(poisson_dir):
+    """Kernel arguments are still restrict-qualified when compiled as C++.
+
+    Some system headers, e.g. on macOS, define `__restrict` to nothing in
+    C++, which is not an error but makes the kernels slower.
+    """
+    cxx = _find_compiler(cpp=True)
+    if cxx is None or Path(cxx).stem == "cl":
+        pytest.skip("no GCC-compatible C++ compiler found.")
+
+    include = Path(ffcx.codegeneration.__file__).parent
+    cmd = [cxx, "-std=c++20", f"-I{include}", "-x", "c++", "-E", str(poisson_dir / "poisson.c")]
+    source = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    # The kernel types in ufcx.h, and a generated kernel
+    assert "double* __restrict__ A, const double* __restrict__ w" in source
+    assert "_triangle(double* __restrict__ A," in source
+
+
 @pytest.mark.parametrize("value", ["auto", "always", "never"])
 def test_sum_factorization_flag(value):
     """The sum factorisation option takes one of its modes on the command line."""
