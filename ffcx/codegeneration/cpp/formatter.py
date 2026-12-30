@@ -85,6 +85,9 @@ class Formatter(CFormatter):
         if isinstance(obj, L.ArrayDecl) and self._is_complex:
             if obj.values is None and obj.symbol.dtype == L.DataType.SCALAR:
                 return self._format_uninitialised_array(obj)
+        if isinstance(obj, L.Assign | L.AssignAdd) and self._is_complex:
+            if obj.lhs.dtype == L.DataType.SCALAR:
+                return self._format_scalar_assignment(obj)
         return super().__call__(obj)
 
     @property
@@ -195,6 +198,22 @@ class Formatter(CFormatter):
             f"alignas({T}) std::byte {name}_storage[sizeof({T}{dims})];\n"
             f"{T} (&{name}){dims} = reinterpret_cast<{T} (&){dims}>({name}_storage);\n"
         )
+
+    def _format_scalar_assignment(self, expr: L.Assign | L.AssignAdd) -> str:
+        """Format an assignment to a scalar.
+
+        Compilers can generate slower code for ``std::complex`` than for C's
+        complex types. For work arrays, operating on the real and imaginary
+        parts avoids this: Clang is slower for ``a += b``, and GCC for a copy.
+        For the element tensor ``A``, ``+=`` is the faster form.
+        """
+        lhs, rhs = self._format_operands(expr.lhs, expr.rhs)
+        if isinstance(expr, L.AssignAdd):
+            if isinstance(expr.lhs, L.ArrayAccess) and expr.lhs.array.name != "A":
+                return f"ffcx_add<{self.scalar_name}>({lhs}, {rhs});\n"
+        elif isinstance(expr.rhs, L.ArrayAccess) and expr.rhs.dtype == L.DataType.SCALAR:
+            rhs = f"ffcx_copy({rhs})"
+        return f"{lhs} {expr.op} {rhs};\n"
 
     def _format_kernel_call(self, call: L.CallOp) -> str:
         """Format a call to a (sub-)kernel."""
