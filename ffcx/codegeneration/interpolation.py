@@ -142,9 +142,9 @@ def _call_kernel(
     return values, declarations, statements
 
 
-def _shift(pointer: L.Symbol, offset: int) -> L.LExpr:
-    """The pointer advanced by ``offset`` entries, to the data of the second cell."""
-    return pointer if offset == 0 else L.Add(pointer, offset)
+def _shift(array: L.Symbol, offset: int) -> L.LExpr:
+    """The entries of an array from ``offset`` on, the data of the second cell."""
+    return array if offset == 0 else L.ArrayOffset(array, offset)
 
 
 def _num_coordinate_dofs(kernel: SubKernelIR, backend: FFCXBackend) -> int:

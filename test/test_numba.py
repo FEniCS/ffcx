@@ -15,10 +15,11 @@ import numpy.typing as npt
 import pytest
 import ufl
 
+import ffcx.codegeneration.jit
 import ffcx.main
 import ffcx.options
 from ffcx.codegeneration.numba.utils import ufcx_kernel_signature
-from ffcx.codegeneration.utils import dtype_to_scalar_dtype
+from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
 
 numba = pytest.importorskip("numba")
@@ -211,3 +212,52 @@ def test_interpolation(dtype: str, element: tuple[str, int], tmp_path: Path) -> 
             None,
         )
         np.testing.assert_allclose(A, values, atol=10 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])  # TODO: complex limited by ctypes
+def test_interpolation_on_interior_facet(dtype: str, compile_args, tmp_path: Path) -> None:
+    """Interpolations on both cells of an interior facet agree with the C kernel."""
+    mesh = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(mesh, basix.ufl.element("Lagrange", "triangle", 2))
+    Q = ufl.FunctionSpace(mesh, basix.ufl.element("Lagrange", "triangle", 1))
+    v, f, x = ufl.TestFunction(V), ufl.Coefficient(Q), ufl.SpatialCoordinate(mesh)
+    interpolation = ufl.Interpolate(f * x[0] ** 2, V)
+    form = (interpolation("-") + 2 * interpolation("+")) * (v("+") + v("-")) * ufl.dS
+
+    options = ffcx.options.get_options({"language": "numba", "scalar_type": dtype})
+    (source,), (suffix,) = compile_ufl_objects(
+        [form], options, object_names={id(form): "form"}, namespace="facet"
+    )
+    path = tmp_path / f"facet{suffix}"
+    path.write_text(source)
+    module = load_module(path)
+    integral = module.form_facet_form.form_integrals[0]
+    kernel = wrap_kernel(dtype, dtype_to_scalar_dtype(dtype))(integral.tabulate_tensor)
+    (compiled,), module_c, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+
+    # Two triangles of different shape, sharing the facet (1, 0) -> (0, 1), which
+    # is local facet 0 of the first and 2 of the second
+    coords = np.array(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 0], [0, 1, 0], [1.2, 1.1, 0]],
+        dtype=dtype_to_scalar_dtype(dtype),
+    )
+    w = np.array([0.5, 1.5, -1.0, 1.5, -1.0, 2.0], dtype=dtype)
+    c = np.zeros(0, dtype=dtype)
+    entity_local_index = np.array([0, 2], dtype=np.intc)
+    quadrature_permutation = np.zeros(2, dtype=np.uint8)
+    arrays = (w, c, coords, entity_local_index, quadrature_permutation)
+
+    A = np.zeros(2 * V.ufl_element().dim, dtype=dtype)
+    kernel.ctypes(as_C_array(A), *(as_C_array(a) for a in arrays), None)
+    A_c = np.zeros_like(A)
+    ffi = module_c.ffi
+    c_types = (dtype_to_c_type(dtype),) * 2 + (dtype_to_c_type(coords.dtype), "int", "uint8_t")
+    getattr(compiled.form_integrals[0], f"tabulate_tensor_{dtype}")(
+        ffi.cast(f"{dtype_to_c_type(dtype)} *", A_c.ctypes.data),
+        *(ffi.cast(f"{t} *", a.ctypes.data) for t, a in zip(c_types, arrays)),
+        ffi.NULL,
+    )
+    assert np.abs(A_c).max() > 0.1
+    np.testing.assert_allclose(A, A_c, rtol=0, atol=50 * np.finfo(dtype).eps)

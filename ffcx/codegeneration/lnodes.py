@@ -825,6 +825,23 @@ class ArrayAccess(LExprOperator):
         return str(self.array) + "[" + ", ".join(str(i) for i in self.indices) + "]"
 
 
+class ArrayOffset(LExprOperator):
+    """The entries of an array from an offset on, as an argument of a `CallOp`."""
+
+    precedence = PRECEDENCE.ADD
+
+    def __init__(self, array: Symbol, offset: int):
+        """Initialise.
+
+        Args:
+            array: The array.
+            offset: The number of entries to skip.
+        """
+        self.array = array
+        self.offset = as_lexpr(offset)
+        self.dtype = array.dtype
+
+
 class Conditional(LExprOperator):
     """Conditional."""
 
