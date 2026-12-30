@@ -145,6 +145,25 @@ def test_isolated_library_call_integer_argument(language, monkeypatch):
 
 
 @pytest.mark.parametrize("dtype", dtypes)
+def test_isolated_power_integer_base(dtype, compile_args, monkeypatch):
+    """A power with an integer base has the type of its exponent."""
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
+    g = ufl.exp(x[0] + 1) * 2 ** (k * x[0]) * ufl.grad(f)
+    form = ufl.inner(g, ufl.grad(v)) * ufl.dx(metadata={"quadrature_degree": 8})
+
+    A = []
+    for language in ("C", "C++"):
+        (compiled,), module, (_, source) = compile_forms(
+            [form],
+            options={"scalar_type": dtype, "language": language},
+            cffi_extra_compile_args=compile_args,
+        )
+        assert re.search(r"call_value\d\[iq\] = .*pow", source)
+        A.append(tabulate(compiled.form_integrals[0], module, dtype, 6))
+    assert_close(*A)
+
+
+@pytest.mark.parametrize("dtype", dtypes)
 def test_interpolation_on_interior_facet(dtype, compile_args):
     """Sub-kernels are called with pointers to the data of the second cell."""
     form = ufl.interpolate(f**2, V)("-") * ufl.conj(v("+")) * ufl.dS
