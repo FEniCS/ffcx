@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 
 import basix.ufl
 import numpy as np
@@ -243,6 +244,8 @@ def test_jit_unsupported_language():
 @pytest.mark.parametrize("dtype", ["complex64", np.complex128])
 def test_complex_c_on_windows(dtype, monkeypatch):
     """The error for complex C kernels on Windows names the alternative."""
+    # Loads and caches the configuration of the real platform
+    sysconfig.get_config_vars()
     monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(NotImplementedError, match=r"'C\+\+'"):
         compile_forms([f * ufl.conj(v) * ufl.dx], options={"scalar_type": dtype})
