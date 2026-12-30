@@ -171,6 +171,10 @@ def get_cached_module(
         )
 
 
+# Environment variables that setuptools reads to build a C extension
+_BUILD_VARIABLES = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
+
+
 def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool) -> str:
     """Compute the compilation-inputs part of the signature.
 
@@ -180,12 +184,16 @@ def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool)
       flags, e.g. ``.cpython-312-darwin.so``.
     - ``get_platform`` gives the architecture and, on macOS, the
       deployment target.
+    - The build variables select the compiler and its flags. They are read
+      from the environment, not from ``sysconfig``, where setuptools
+      rewrites them on macOS.
     """
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
         + sysconfig.get_platform()
         + str(sysconfig.get_config_var("EXT_SUFFIX"))
+        + str([os.environ.get(name) for name in _BUILD_VARIABLES])
     )
 
 

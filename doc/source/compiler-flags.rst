@@ -82,7 +82,9 @@ Pass a list of C compiler arguments as ``cffi_extra_compile_args`` to
 the compiler arguments in its JIT signature, so changing them produces a
 different cached module. Use ``cffi_verbose=True`` to see the compiler
 invocation. Select the C compiler through the build environment, for
-example by setting ``CC=clang`` before starting Python.
+example by setting ``CC=clang`` before starting Python. The signature
+also includes ``CC``, ``CFLAGS``, ``CPPFLAGS``, ``LDFLAGS`` and
+``LDSHARED``, so changing one of these compiles the forms again.
 
 C compiler arguments are separate from FFCx code-generation options such
 as ``scalar_type`` and ``sum_factorization``, which belong in the
