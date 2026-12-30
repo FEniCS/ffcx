@@ -98,5 +98,5 @@ def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str, str]
     # <cstdlib> has std::abs and NULL
     c_includes = [*cmath, *complex_, *cstddef, "cstdlib", *type_traits, "ufcx.h"]
     # Kernels for complex scalars are templates
-    preamble = "".join([_real_t, *helpers]) if complex_ else ""
+    preamble = "".join([_real_t, *helpers] if complex_ else helpers)
     return file.generate(options, complex_, c_includes, preamble)
