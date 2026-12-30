@@ -13,6 +13,7 @@ from ufl import (
     Mesh,
     TestFunctions,
     TrialFunctions,
+    adjoint,
     dot,
     dS,
     ds,
@@ -40,15 +41,11 @@ def S(mu):
     return mu - Identity(3) * tr(mu)
 
 
-def b(mu, v):
-    """The form b."""
-    n = FacetNormal(domain)
-    return (
-        inner(S(mu), grad(grad(v))) * dx
-        - dot(dot(S(mu("+")), n("+")), n("+")) * jump(grad(v), n) * dS
-        - dot(dot(S(mu), n), n) * dot(grad(v), n) * ds
-    )
-
-
-a = inner(S(sigma), S(tau)) * dx - b(tau, u) + b(sigma, v)
-L = f * v * dx
+n = FacetNormal(domain)
+b = (
+    inner(S(sigma), grad(grad(v))) * dx
+    - inner(dot(dot(S(sigma("+")), n("+")), n("+")), jump(grad(v), n)) * dS
+    - inner(dot(dot(S(sigma), n), n), dot(grad(v), n)) * ds
+)
+a = inner(S(sigma), S(tau)) * dx - adjoint(b) + b
+L = inner(f, v) * dx

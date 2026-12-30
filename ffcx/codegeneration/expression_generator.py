@@ -348,15 +348,7 @@ class ExpressionGenerator:
 
                 vexpr = L.ufl_to_lnodes(v, *vops)
 
-                is_cond = isinstance(v, ufl.classes.Condition)
-                is_real = isinstance(v, (ufl.classes.Real, ufl.classes.Imag))
-                if is_cond:
-                    dtype = L.DataType.BOOL
-                elif is_real:
-                    dtype = L.DataType.REAL
-                else:
-                    dtype = L.DataType.SCALAR
-
+                dtype = L.extract_dtype(v, vops)
                 j = len(intermediates)
                 vaccess = L.Symbol(f"{symbol.name}_{j}", dtype=dtype)
                 intermediates.append(L.VariableDecl(vaccess, vexpr))
