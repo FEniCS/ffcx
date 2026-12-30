@@ -5,13 +5,20 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Tests of the C++ backend against the C backend."""
 
+import ctypes
+import os
+import re
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 
 import basix.ufl
 import numpy as np
 import pytest
 import ufl
 
+import ffcx.codegeneration
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration import integral_generator
 from ffcx.codegeneration.cpp import Formatter
@@ -254,7 +261,7 @@ def test_formatter_integers():
     w = L.Symbol("w", L.DataType.SCALAR)
     i = L.Symbol("i", L.DataType.INT)
     assert format(L.LiteralInt(1) / w) == "1.0f / w"
-    assert format(L.Mul(i, w)) == "static_cast<float>(i) * w"
+    assert format(L.Mul(i, w)) == "static_cast<ffcx_real_t<T>>(i) * w"
     assert format(L.Mul(L.LiteralInt(3), i)) == "3 * i"
     assert format(L.LiteralFloat(1 + 2j)) == "std::complex<float>(1.0f, 2.0f)"
 
@@ -271,3 +278,154 @@ def test_includes(g, cmath, scalar_type):
     assert ("#include <cmath>" in source) == cmath
     assert ("#include <complex>" in source) == ("complex" in scalar_type)
     assert "#include <cstdlib>" in source
+
+
+@pytest.mark.parametrize("scalar_type, real", [("complex64", "float"), ("complex128", "double")])
+def test_geometry_type(scalar_type, real):
+    """The geometry type of a kernel is the real type of its scalar type."""
+    options = get_options({"scalar_type": scalar_type, "language": "C++"})
+    (_, source), _ = compile_ufl_objects([f * ufl.conj(v) * ufl.dx], options=options)
+    assert source.index("using ffcx_real_t =") < source.index('extern "C"')
+    assert "const ffcx_real_t<T>* restrict coordinate_dofs" in source
+    assert f"_triangle<std::complex<{real}>>)" in source
+
+
+@pytest.mark.parametrize("g, uses_conj", [(f, False), (ufl.conj(f), True)])
+def test_conj(g, uses_conj):
+    """The conjugate helper is defined, outside of extern "C", only if needed."""
+    options = get_options({"scalar_type": "complex128", "language": "C++"})
+    (_, source), _ = compile_ufl_objects([g * ufl.conj(v) * ufl.dx], options=options)
+    assert "std::conj(w" not in source
+    assert ("#include <type_traits>" in source) == uses_conj
+    assert ("ffcx_conj(w" in source) == uses_conj
+    if uses_conj:
+        assert source.index("constexpr T ffcx_conj(T x)") < source.index('extern "C"')
+    else:
+        assert "ffcx_conj" not in source
+
+
+@pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
+def test_uninitialised_arrays(scalar_type):
+    """Work arrays are not set to zero by the constructor of std::complex."""
+    options = get_options({"scalar_type": scalar_type, "language": "C++"})
+    form = f * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+    (_, source), _ = compile_ufl_objects([form], options=options)
+    is_complex = "complex" in scalar_type
+    assert ("T (&temp_0)[6] = reinterpret_cast<T (&)[6]>(temp_0_storage);" in source) == is_complex
+    assert ("double temp_0[6];" in source) != is_complex
+    assert ("#include <cstddef>" in source) == is_complex
+
+
+def test_scalar_assignment():
+    """Scalars are added and copied in the forms that compilers optimise well."""
+    format = Formatter(np.complex128)
+    A, a, b = (L.Symbol(name, L.DataType.SCALAR) for name in "Aab")
+    x = L.Symbol("x", L.DataType.REAL)
+    i = L.Symbol("i", L.DataType.INT)
+    assert format(L.AssignAdd(a[i], b[i] * x)) == "ffcx_add<T>(a[i], b[i] * x);\n"
+    assert format(L.AssignAdd(A[i], b[i] * x)) == "A[i] += b[i] * x;\n"
+    assert format(L.AssignAdd(a, b[i] * x)) == "a += b[i] * x;\n"
+    assert format(L.Assign(a[i], b[i])) == "a[i] = ffcx_copy(b[i]);\n"
+    assert format(L.Assign(a[i], x[i])) == "a[i] = x[i];\n"
+    # Only for kernels that are templates
+    format = Formatter(np.float64)
+    assert format(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
+    assert format(L.Assign(a[i], b[i])) == "a[i] = b[i];\n"
+
+
+def test_assignment_helpers():
+    """The helpers are defined, outside of extern "C", only if needed."""
+    options = get_options({"scalar_type": "complex128", "language": "C++"})
+    W = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
+    p, q = ufl.TrialFunction(W), ufl.TestFunction(W)
+    elasticity = ufl.inner(ufl.sym(ufl.grad(p)), ufl.sym(ufl.grad(q))) * ufl.dx
+    hexahedron = ufl.Mesh(basix.ufl.element("Lagrange", "hexahedron", 1, shape=(3,)))
+    Q = ufl.FunctionSpace(hexahedron, basix.ufl.element("Lagrange", "hexahedron", 3))
+    laplace = ufl.inner(ufl.grad(ufl.TrialFunction(Q)), ufl.grad(ufl.TestFunction(Q))) * ufl.dx
+    for form, copy, add in (
+        (ufl.inner(f, v) * ufl.dx, False, False),
+        (elasticity, True, False),
+        (laplace, False, True),
+    ):
+        (_, source), _ = compile_ufl_objects([form], options=options)
+        assert ("= ffcx_copy(" in source) == copy
+        assert ("  ffcx_add<T>(" in source) == add
+        assert ("#include <type_traits>" in source) == (copy or add)
+        for used, name in ((copy, "T ffcx_copy("), (add, "void ffcx_add(")):
+            assert (name in source) == used
+            assert not used or source.index(name) < source.index('extern "C"')
+
+
+@pytest.mark.parametrize("scalar_type", ["complex64", "complex128"])
+def test_instantiation(scalar_type):
+    """Kernels are instantiated for the requested scalar type only."""
+    options = get_options({"scalar_type": scalar_type, "language": "C++"})
+    points = np.array([[0.2, 0.3]])
+    (_, source), _ = compile_ufl_objects(
+        [f * ufl.conj(v) * ufl.dx, (ufl.grad(f), points)], options=options
+    )
+    for name in ("float32", "float64", "complex64", "complex128"):
+        pointers = re.findall(rf"\.tabulate_tensor_{name} = (.*),", source)
+        assert len(pointers) == 2
+        assert all((pointer != "NULL") == (name == scalar_type) for pointer in pointers)
+
+
+@pytest.mark.parametrize("dtype, real", [("complex64", "float32"), ("complex128", "float64")])
+@no_complex
+def test_real_instantiation(dtype, real, compile_args, tmp_path):
+    """The template for complex scalars can be instantiated for real scalars."""
+    cxx = os.environ.get("CXX", "c++")
+    if shutil.which(cxx) is None:
+        pytest.skip("no C++ compiler found.")
+
+    forms = [g * ufl.conj(v) * ufl.dx for g in coefficients.values()]
+    forms += [
+        f * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx,
+        ufl.inner(f * u, f * v) * ufl.dx,
+        (ufl.conj(f) * f + f_re) * ufl.conj(v) * ufl.dx,
+        ufl.interpolate(f**2, V) * ufl.conj(v) * ufl.dx,
+        f * ufl.conj(v) * ufl.dx(metadata={"ffcx_kernel_name": "named"}),
+    ]
+    expression = (k * ufl.exp(f) * ufl.grad(f), np.array([[0.2, 0.3], [0.5, 0.1]]))
+    objects = [*forms, expression]
+    shapes = [(6,) * len(form.arguments()) for form in forms] + [(2, 2)]
+
+    # Instantiate the templates in one file that holds all generated code
+    options = get_options({"scalar_type": dtype, "language": "C++"})
+    U = dtype_to_c_type(real)
+    source = ""
+    for i, obj in enumerate(objects):
+        (_, code), _ = compile_ufl_objects([obj], options=options, namespace=f"n{i}")
+        (name,) = re.findall(r"^void (\w+)\(T\*", code, re.MULTILINE)
+        source += code + (
+            f'extern "C" void kernel{i}({U}* A, const {U}* w, const {U}* c, const {U}* x)\n'
+            f"{{ {name}<{U}>(A, w, c, x, nullptr, nullptr, nullptr); }}\n"
+        )
+    (tmp_path / "kernels.cpp").write_text(source)
+    include = Path(ffcx.codegeneration.__file__).parent
+    cmd = [cxx, "-std=c++20", *compile_args, f"-I{include}", "-shared", "-fPIC"]
+    library = tmp_path / "kernels.so"
+    subprocess.run([*cmd, "-o", library, tmp_path / "kernels.cpp"], check=True)
+    kernels = ctypes.CDLL(str(library))
+
+    # Compare with kernels generated for real scalars
+    kwargs = {
+        "options": {"scalar_type": real, "language": "C++"},
+        "cffi_extra_compile_args": compile_args,
+    }
+    compiled, form_module, _ = compile_forms(forms, **kwargs)
+    expected = [
+        tabulate(obj.form_integrals[0], form_module, real, shape)
+        for obj, shape in zip(compiled, shapes)
+    ]
+    compiled, expression_module, _ = compile_expressions([expression], **kwargs)
+    expected.append(tabulate(compiled[0], expression_module, real, shapes[-1]))
+
+    w = np.linspace(0.5, 1.5, 6).astype(real)
+    c = np.array([1.5], dtype=real)
+    coords = np.array([[0, 0, 0], [1, 0.1, 0], [0.2, 0.9, 0]], dtype=real)
+    for i, B in enumerate(expected):
+        A = np.zeros_like(B)
+        args = (ctypes.c_void_p(a.ctypes.data) for a in (A, w, c, coords))
+        getattr(kernels, f"kernel{i}")(*args)
+        assert_close(A, B)

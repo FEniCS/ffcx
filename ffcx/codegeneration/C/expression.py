@@ -55,9 +55,13 @@ def generator(
     parts = eg.generate()
 
     format = formatter(options["scalar_type"])
-    d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
-    d["scalar_type"] = format.scalar_name
-    d["geom_type"] = format.real_name
+    kernel = expression_template.kernel.format(
+        factory_name=factory_name,
+        tabulate_expression=textwrap.indent(format(parts), "  "),
+        scalar_type=format.scalar_name,
+        geom_type=format.real_name,
+    )
+    d["kernel"] = format.kernel_definition(f"static {kernel}" if ir.is_sub_kernel else kernel)
 
     if ir.is_sub_kernel:
         # Called by name from the kernels that hold the proxy coefficient,

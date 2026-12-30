@@ -33,7 +33,7 @@ def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str, str]
 
 
 def generate(
-    options: Options, h_includes: list[str], c_includes: list[str]
+    options: Options, h_includes: list[str], c_includes: list[str], preamble: str = ""
 ) -> tuple[tuple[str, str], tuple[str, str]]:
     """Generate UFCx code for file output, with the given includes.
 
@@ -41,6 +41,7 @@ def generate(
         options: Options to record in the generated files.
         h_includes: Headers for the declarations, in addition to ``ufcx.h``.
         c_includes: Headers for the implementation.
+        preamble: Code to place after the headers of the implementation.
 
     Returns:
         Code before and after the generated objects, each a tuple of
@@ -52,7 +53,7 @@ def generate(
     d = {"ffcx_version": FFCX_VERSION, "ufcx_version": UFC_VERSION}
     d["options"] = textwrap.indent(pprint.pformat(options), "//  ")
     d["extra_h_includes"] = "".join(f"#include <{header}>\n" for header in h_includes)
-    d["c_includes"] = "\n".join(f"#include <{header}>" for header in c_includes)
+    d["c_includes"] = "\n".join(f"#include <{header}>" for header in c_includes) + preamble
 
     # Format declaration code
     code_pre = (

@@ -9,10 +9,7 @@ extern ufcx_integral {factory_name};
 {kernel_declaration}
 """
 
-factory = """
-// Code for integral {factory_name}
-
-void {kernel_name}({scalar_type}* restrict A,
+kernel = """void {kernel_name}({scalar_type}* restrict A,
                    const {scalar_type}* restrict w,
                    const {scalar_type}* restrict c,
                    const {geom_type}* restrict coordinate_dofs,
@@ -21,7 +18,12 @@ void {kernel_name}({scalar_type}* restrict A,
                    void* custom_data)
 {{
 {tabulate_tensor}
-}}
+}}"""
+
+factory = """
+// Code for integral {factory_name}
+
+{kernel}
 
 {kernel_alias}
 
