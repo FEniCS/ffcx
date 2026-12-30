@@ -697,6 +697,8 @@ def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
     in which ``I(f u)`` is a proxy coefficient. Likewise for ``inner(g, I(f I(f v)))``,
     whose inner table is built in the sub-kernel of the outer one, and for
     ``g . I(conj(I(f v)))``, whose conjugate is in the expression of the outer one.
+    The expressions ``conj(I(f v))`` and ``I(conj(I(f v)))``, tabulated as ``M``,
+    must give ``M conj(w)`` for ``v`` replaced by ``u``.
     """
     cell = "triangle"
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
@@ -800,12 +802,50 @@ def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
         coefficients=w_fu,
     )[0]
 
+    points = np.array([[0.2, 0.3], [0.6, 0.1]], dtype=xdtype)
+    expressions = [
+        ufl.conj(interpolate(v)),
+        ufl.conj(interpolate(u)),
+        ufl.Interpolate(ufl.conj(interpolate(v)), T),
+        ufl.Interpolate(ufl.conj(interpolate(u)), T),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_expressions(
+        [(expression, points) for expression in expressions],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+    # The tensors of the expressions in v are [point][component][dof]
+    size = points.shape[0] * T.ufl_element().reference_value_size
+    matrices = [
+        tabulate_tensor(
+            module,
+            compiled[i],
+            np.zeros(size * n, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_f,
+        ).reshape(size, n)
+        for i in (0, 2)
+    ]
+    expression_values = [
+        tabulate_tensor(
+            module,
+            compiled[i],
+            np.zeros(size, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_fu,
+        )
+        for i in (1, 3)
+    ]
+
     tol = 100 * np.finfo(dtype).eps
     assert min(abs(quadratic), abs(linear), abs(nested), abs(inner_conjugate)) > 0.1
     np.testing.assert_allclose(np.conj(w) @ A @ w, quadratic, rtol=tol)
     np.testing.assert_allclose(np.conj(w) @ b, linear, rtol=tol)
     np.testing.assert_allclose(np.conj(w) @ b_nested, nested, rtol=tol)
     np.testing.assert_allclose(np.conj(w) @ b_inner_conjugate, inner_conjugate, rtol=tol)
+    for M, e in zip(matrices, expression_values):
+        assert np.abs(e).max() > 0.1
+        np.testing.assert_allclose(M @ np.conj(w), e, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
