@@ -10,16 +10,18 @@ extern ufcx_integral {factory_name};
 """
 
 # Also used for expressions
-kernel = """void {kernel_name}({scalar_type}* restrict A,
+signature = """void {kernel_name}({scalar_type}* restrict A,
                    const {scalar_type}* restrict w,
                    const {scalar_type}* restrict c,
                    const {geom_type}* restrict coordinate_dofs,
                    const int* restrict entity_local_index,
                    const uint8_t* restrict quadrature_permutation,
-                   void* custom_data)
-{{
-{tabulate_tensor}
-}}"""
+                   void* custom_data)"""
+
+kernel = f"""{signature}
+{{{{
+{{tabulate_tensor}}
+}}}}"""
 
 factory = """
 // Code for integral {factory_name}

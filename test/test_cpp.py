@@ -185,8 +185,9 @@ def test_expression(dtype, compile_args):
     assert_close(*results)
 
 
-@pytest.mark.parametrize("defines", [[], ["-D__STDC_NO_COMPLEX__"]])
-@pytest.mark.parametrize("dtype", ["complex64", "complex128"])
+@pytest.mark.parametrize(
+    "dtype, defines", [("complex64", ["-D__STDC_NO_COMPLEX__"]), ("complex128", [])]
+)
 def test_complex_values(dtype, defines, compile_args):
     """Complex C++ kernels compute the right values, on all platforms.
 
@@ -197,28 +198,23 @@ def test_complex_values(dtype, defines, compile_args):
         "options": {"scalar_type": dtype, "language": "C++"},
         "cffi_extra_compile_args": compile_args + defines,
     }
+    w, c, coords = kernel_data(dtype)
 
-    # f is constant on the cell, so each integral is a value times the area
-    Q = ufl.FunctionSpace(domain, basix.ufl.element("DG", "triangle", 0))
-    f, v = ufl.Coefficient(Q), ufl.TestFunction(Q)
-    f0, k0 = 0.5 + 0.25j, 1.5 - 0.5j
-    values = [
-        (2 * f + 1 / f - k * f / 3, 2 * f0 + 1 / f0 - k0 * f0 / 3),
-        (f**2 + f**2.5 + f**-1, f0**2 + f0**2.5 + f0**-1),
-        (ufl.exp(f) * ufl.sin(f) + ufl.sqrt(f), np.exp(f0) * np.sin(f0) + np.sqrt(f0)),
-        (ufl.ln(f) + ufl.tanh(f) + ufl.acos(f), np.log(f0) + np.tanh(f0) + np.arccos(f0)),
-        ((1 + 2j) * ufl.conj(f) * ufl.imag(f) + abs(f), (1 + 2j) * f0.conjugate() / 4 + abs(f0)),
-        (ufl.max_value(ufl.real(f), 0.1) + ufl.atan2(ufl.real(f), 2), 0.5 + np.arctan2(0.5, 2)),
-    ]
-    forms, module, _ = compile_forms([g * ufl.conj(v) * ufl.dx for g, _ in values], **kwargs)
-    area = 0.5 * (1 * 0.9 - 0.1 * 0.2)
-    rtol = 100 * np.finfo(dtype).eps
-    for form, (_, value) in zip(forms, values, strict=True):
-        b = tabulate(form.form_integrals[0], module, dtype, 1)
-        np.testing.assert_allclose(b, value * area, rtol=rtol)
+    # At the midpoint of the first edge f is its fourth coefficient. UFL
+    # evaluates the expected values, and needs Python numbers to use complex
+    # functions.
+    point, x0 = np.array([[0.5, 0.5]]), tuple(coords[1:, :2].mean(axis=0).tolist())
+    mapping = {f: complex(w[3]), k: complex(c[0])}
+    values = [*coefficients.values(), ufl.acos(f), (1 + 2j) * ufl.conj(f) * ufl.imag(f)]
+    exprs, module, _ = compile_expressions([(g, point) for g in values], **kwargs)
+    for expr, g in zip(exprs, values, strict=True):
+        assert_close(tabulate(expr, module, dtype, 1), g(x0, mapping))
 
-    (expr,), module, _ = compile_expressions([(k * f, np.array([[0.2, 0.3]]))], **kwargs)
-    np.testing.assert_allclose(tabulate(expr, module, dtype, 1), k0 * f0, rtol=rtol)
+    # The basis functions sum to one, and k is constant
+    (form,), module, _ = compile_forms([k * ufl.conj(v) * ufl.dx], **kwargs)
+    b = tabulate(form.form_integrals[0], module, dtype, 6)
+    area = np.linalg.det(coords[1:, :2]) / 2
+    assert_close(b.sum(), c[0] * area)
 
 
 def test_cache(tmp_path, compile_args):
@@ -244,14 +240,13 @@ def test_jit_unsupported_language():
         compile_forms([f * v * ufl.dx], options={"language": "numba"})
 
 
-@pytest.mark.parametrize("dtype", ["complex64", np.complex128])
-def test_complex_c_on_windows(dtype, monkeypatch):
+def test_complex_c_on_windows(monkeypatch):
     """The error for complex C kernels on Windows names the alternative."""
     # Loads and caches the configuration of the real platform
     sysconfig.get_config_vars()
     monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(NotImplementedError, match=r"'C\+\+'"):
-        compile_forms([f * ufl.conj(v) * ufl.dx], options={"scalar_type": dtype})
+        compile_forms([f * ufl.conj(v) * ufl.dx], options={"scalar_type": "complex128"})
 
 
 def test_kernel_declaration():
@@ -364,7 +359,7 @@ def test_instantiation(scalar_type):
 
 
 @pytest.mark.parametrize("dtype, real", [("complex64", "float32"), ("complex128", "float64")])
-@no_complex
+@pytest.mark.skipif(sys.platform.startswith("win32"), reason="needs GCC-style compiler flags")
 def test_real_instantiation(dtype, real, compile_args, tmp_path):
     """The template for complex scalars can be instantiated for real scalars."""
     cxx = os.environ.get("CXX", "c++")

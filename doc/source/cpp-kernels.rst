@@ -30,8 +30,7 @@ Complex numbers on Windows
 
 The Microsoft compiler does not support the C99 complex types, so on Windows
 complex kernels must be generated as C++. JIT compilation of a complex form
-as C raises ``NotImplementedError``. DOLFINx selects C++ for complex forms on
-Windows.
+as C raises ``NotImplementedError``.
 
 ``ufcx.h`` names the scalar types of the complex kernels ``ufcx_complex64``
 and ``ufcx_complex128``. With the Microsoft compiler these are structs that

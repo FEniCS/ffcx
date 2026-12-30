@@ -41,31 +41,13 @@ from ffcx.options import Options, _OptionValue, get_language
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
 
-# Get declarations directly from ufcx.h
-file_dir = os.path.dirname(os.path.abspath(__file__))
-with open(file_dir + "/ufcx.h") as f:
-    ufcx_h = "".join(f.readlines())
-
-header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
-header = header.replace("{", "{{").replace("}", "}}")
-UFC_HEADER_DECL = header + "\n"
-
-UFC_FORM_DECL = "\n".join(re.findall("typedef struct ufcx_form.*?ufcx_form;", ufcx_h, re.DOTALL))
-
-# The complex types are declared to CFFI, which supports them on all
-# platforms, as _Complex also where the compiler sees the structs of ufcx.h
-UFC_INTEGRAL_DECL = "\n".join(
-    re.findall(
-        r"typedef \w+ _Complex \w+;"
-        r"|typedef void ?\(ufcx_tabulate_tensor_\w+\).*?\);"
-        r"|typedef struct ufcx_integral.*?ufcx_integral;",
-        ufcx_h,
-        re.DOTALL,
-    )
-)
-
-UFC_EXPRESSION_DECL = "\n".join(
-    re.findall("typedef struct ufcx_expression.*?ufcx_expression;", ufcx_h, re.DOTALL)
+# Declarations of ufcx.h for CFFI. The complex types are declared as _Complex,
+# which CFFI supports on all platforms, also where the compiler sees the
+# structs of ufcx.h.
+_ufcx_h = (Path(__file__).parent / "ufcx.h").read_text()
+_UFCX_DECL = (
+    "typedef float _Complex ufcx_complex64;\ntypedef double _Complex ufcx_complex128;\n"
+    + _ufcx_h.split("// <HEADER_DECL>")[1].split("// </HEADER_DECL>")[0]
 )
 
 # CFFI checks the types of the struct members when its wrapper is compiled,
@@ -329,11 +311,7 @@ def compile_forms(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
-        decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + UFC_INTEGRAL_DECL
-            + UFC_FORM_DECL
-        )
+        decl = _UFCX_DECL
 
         form_template = "extern ufcx_form {name};\n"
         for name in form_names:
@@ -413,12 +391,7 @@ def compile_expressions(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
-        decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + UFC_INTEGRAL_DECL
-            + UFC_FORM_DECL
-            + UFC_EXPRESSION_DECL
-        )
+        decl = _UFCX_DECL
 
         expression_template = "extern ufcx_expression {name};\n"
         for name in expr_names:
@@ -476,20 +449,12 @@ def _compile_objects(
     std = _standards[source_suffix]
     code_body = code[1]
 
-    # Raise error immediately prior to compilation if no support for C99
-    # _Complex. Doing this here allows FFCx to be used for complex codegen on
-    # Windows.
-    if (
-        sys.platform.startswith("win32")
-        and source_suffix == ".c"
-        and np.issubdtype(options["scalar_type"], np.complexfloating)
-    ):
-        raise NotImplementedError(
-            "win32 platform does not support C99 _Complex numbers. "
-            "Set the FFCx option 'language' to 'C++' for complex kernels."
-        )
-
     if sys.platform.startswith("win32"):
+        if source_suffix == ".c" and np.issubdtype(options["scalar_type"], np.complexfloating):
+            raise NotImplementedError(
+                "win32 platform does not support C99 _Complex numbers. "
+                "Set the FFCx option 'language' to 'C++' for complex kernels."
+            )
         cffi_base_compile_args = [f"-std:{std}"]
     else:
         cffi_base_compile_args = [f"-std={std}"]

@@ -20,9 +20,9 @@
 /// array of length zero is null. The number of degrees of freedom (dofs) of
 /// an element, num_dofs, counts all components of a blocked element.
 
-// Note for maintainers: ffcx/codegeneration/jit.py extracts declarations
-// from this file by pattern matching. Preserve the header declaration
-// markers and the form of the typedefs.
+// Note for maintainers: ffcx/codegeneration/jit.py passes the text between
+// the HEADER_DECL markers to CFFI, which does not support preprocessor
+// directives.
 
 #pragma once
 
@@ -99,8 +99,6 @@ typedef double _Complex ufcx_complex128;
     ridge = 4,          ///< Entities of codimension 2, using data from one
                         ///< attached cell
   } ufcx_integral_type;
-
-  // </HEADER_DECL>
 
   /// Kernel that computes the element tensor of an integral over one entity,
   /// or the values of an expression on one entity, and adds the result to A.
@@ -367,6 +365,8 @@ typedef double _Complex ufcx_complex128;
     int* form_integral_offsets;
 
   } ufcx_form;
+
+  // </HEADER_DECL>
 
 #ifdef __cplusplus
 #undef restrict
