@@ -12,6 +12,7 @@ import numpy as np
 import numpy.typing as npt
 
 import ffcx.codegeneration.lnodes as L
+from ffcx.codegeneration.C import integral_template
 from ffcx.codegeneration.C.formatter import Formatter as CFormatter
 from ffcx.codegeneration.C.formatter import math_table
 
@@ -74,20 +75,22 @@ class Formatter(CFormatter):
         """Declare a kernel."""
         if not self.is_template:
             return super().kernel_declaration(name)
-        # The kernel type in ufcx.h is in terms of _Complex
-        T, U = self.interface_scalar_name, self.interface_real_name
-        return (
-            f"void {name}({T}* A, const {T}* w, const {T}* c, const {U}* coordinate_dofs,\n"
-            "    const int* entity_local_index, const uint8_t* quadrature_permutation,\n"
-            "    void* custom_data);"
+        # The kernel type in ufcx.h is not in terms of std::complex. Keep the
+        # qualifiers of the definition, which are part of the parameter types
+        # with MSVC. ufcx.h undefines restrict, so headers cannot use it.
+        signature = integral_template.signature.replace(" restrict ", " __restrict ").format(
+            kernel_name=name,
+            scalar_type=self.interface_scalar_name,
+            geom_type=self.interface_real_name,
         )
+        return f"{signature};"
 
     @override
     def kernel_pointer(self, name: str) -> str:
         """Pointer to a kernel, of the type held by the UFCx structs."""
         if not self.is_template:
             return super().kernel_pointer(name)
-        # std::complex<T> and T _Complex have the same layout
+        # std::complex has the same layout as the complex types of ufcx.h
         kernel = f"{name}<{self.interface_scalar_name}>"
         return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({kernel})"
 

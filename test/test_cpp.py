@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 
 import basix.ufl
 import numpy as np
@@ -25,6 +26,7 @@ from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.compiler import compile_ufl_objects
 from ffcx.options import get_options
 
+# These compare with kernels generated as C
 no_complex = pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
 dtypes = [
     "float32",
@@ -183,6 +185,38 @@ def test_expression(dtype, compile_args):
     assert_close(*results)
 
 
+@pytest.mark.parametrize(
+    "dtype, defines", [("complex64", ["-D__STDC_NO_COMPLEX__"]), ("complex128", [])]
+)
+def test_complex_values(dtype, defines, compile_args):
+    """Complex C++ kernels compute the right values, on all platforms.
+
+    With MSVC the complex types of ``ufcx.h`` are structs, as they are
+    elsewhere if ``__STDC_NO_COMPLEX__`` is defined.
+    """
+    kwargs = {
+        "options": {"scalar_type": dtype, "language": "C++"},
+        "cffi_extra_compile_args": compile_args + defines,
+    }
+    w, c, coords = kernel_data(dtype)
+
+    # At the midpoint of the first edge f is its fourth coefficient. UFL
+    # evaluates the expected values, and needs Python numbers to use complex
+    # functions.
+    point, x0 = np.array([[0.5, 0.5]]), tuple(coords[1:, :2].mean(axis=0).tolist())
+    mapping = {f: complex(w[3]), k: complex(c[0])}
+    values = [*coefficients.values(), ufl.acos(f), (1 + 2j) * ufl.conj(f) * ufl.imag(f)]
+    exprs, module, _ = compile_expressions([(g, point) for g in values], **kwargs)
+    for expr, g in zip(exprs, values, strict=True):
+        assert_close(tabulate(expr, module, dtype, 1), g(x0, mapping))
+
+    # The basis functions sum to one, and k is constant
+    (form,), module, _ = compile_forms([k * ufl.conj(v) * ufl.dx], **kwargs)
+    b = tabulate(form.form_integrals[0], module, dtype, 6)
+    area = np.linalg.det(coords[1:, :2]) / 2
+    assert_close(b.sum(), c[0] * area)
+
+
 def test_cache(tmp_path, compile_args):
     """C and C++ kernels share a cache."""
 
@@ -209,13 +243,22 @@ def test_jit_unsupported_language():
         compile_forms([f * v * ufl.dx], options={"language": "numba"})
 
 
+def test_complex_c_on_windows(monkeypatch):
+    """The error for complex C kernels on Windows names the alternative."""
+    # Loads and caches the configuration of the real platform
+    sysconfig.get_config_vars()
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(NotImplementedError, match=r"'C\+\+'"):
+        compile_forms([f * ufl.conj(v) * ufl.dx], options={"scalar_type": "complex128"})
+
+
 def test_kernel_declaration():
     """A named complex kernel is declared with the type it is defined with."""
     form = f * ufl.conj(v) * ufl.dx(metadata={"ffcx_kernel_name": "my_kernel"})
     options = get_options({"scalar_type": "complex128", "language": "C++"})
     (header, source), suffixes = compile_ufl_objects([form], options=options, namespace="ns")
     assert suffixes == (".h", ".cpp")
-    assert "void my_kernel(std::complex<double>* A," in header
+    assert "void my_kernel(std::complex<double>* __restrict A," in header
     assert "void my_kernel(std::complex<double>* restrict A," in source
 
 
@@ -319,7 +362,7 @@ def test_instantiation(scalar_type):
 
 
 @pytest.mark.parametrize("dtype, real", [("complex64", "float32"), ("complex128", "float64")])
-@no_complex
+@pytest.mark.skipif(sys.platform.startswith("win32"), reason="needs GCC-style compiler flags")
 def test_real_instantiation(dtype, real, compile_args, tmp_path):
     """The template for complex scalars can be instantiated for real scalars."""
     cxx = os.environ.get("CXX", "c++")

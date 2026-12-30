@@ -78,9 +78,6 @@ def test_C(file, scalar_type, tmp_path):
 @skip_unsupported
 def test_cpp(file, scalar_type, tmp_path):
     """Test C++ generation, including the generated header."""
-    if sys.platform.startswith("win32") and "complex" in scalar_type:
-        pytest.skip(reason="_Complex not supported on Windows")
-
     include = demo_dir.parent / "ffcx/codegeneration"
     opts = ["--language", "C++", "--scalar_type", scalar_type]
     subprocess.run(["ffcx", *opts, file], cwd=tmp_path, check=True)

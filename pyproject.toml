@@ -19,7 +19,7 @@ authors = [
 ]
 dependencies = [
     "numpy>=1.21",
-    "cffi",
+    "cffi>=1.17",
     "setuptools>=77.0.3",        # cffi with compilation support requires setuptools
     "fenics-basix>=0.13.0.dev0",
     "fenics-ufl>=2027.1.0.dev0",
@@ -38,7 +38,7 @@ ffcx = "ffcx:__main__.main"
 lint = ["ruff"]
 docs = ["sphinx", "pydata-sphinx-theme"]
 optional = ["numba", "pygraphviz>=2.0.0"]
-test = ["pytest >= 6.0", "sympy", "numba"]
+test = ["pytest >= 6.0", "scipy", "sympy", "numba"]
 ci = [
     "coveralls",
     "coverage>=7.0.0",

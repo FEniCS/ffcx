@@ -177,13 +177,7 @@ class Formatter(FormatterInterface):
         return name
 
     def kernel_pointers(self, name: str) -> dict[str, str]:
-        """Values of the kernel pointer members of the UFCx structs.
-
-        The complex members only exist when the compiler supports C99
-        complex numbers, so the templates guard them the same way ufcx.h
-        declares them. The guard is evaluated where the code is compiled,
-        which need not be where it was generated.
-        """
+        """Values of the kernel pointer members of the UFCx structs."""
         pointers = dict.fromkeys(("float32", "float64", "complex64", "complex128"), "NULL")
         pointers[self.scalar_type.name] = self.kernel_pointer(name)
         return {f"tabulate_tensor_{dtype}": pointer for dtype, pointer in pointers.items()}
