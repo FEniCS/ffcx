@@ -309,6 +309,14 @@ def _processed_argument(
     return argument, renumber_indices(interpolated_expression(processed))
 
 
+def _sub_element_sizes(element: basix.ufl._ElementBase) -> list[tuple[int, int]]:
+    """Get the reference value size and block size of each sub-element, see `sub_element_blocks`."""
+    return [
+        (block.reference_value_size, block.block_size)
+        for block, _, _ in sub_element_blocks(element)
+    ]
+
+
 def interpolated_argument(
     interpolation: ufl.Interpolate, processing: _Processing | None = None
 ) -> ufl.Argument | None:
@@ -339,14 +347,17 @@ def interpolated_argument(
     (argument,) = arguments
     source = argument.ufl_function_space()
     target = interpolation_target_space(interpolation)
-    # A table known at compile time maps between the reference elements, so
-    # they need the same cells, value shape, pull back and block size.
+    # A table known at compile time maps each component between the reference
+    # sub-elements holding it, so they need the same cells, value shape and
+    # pull back, and the same sub-elements: value size and block size of each.
     source_element, target_element = source.ufl_element(), target.ufl_element()
+    assert isinstance(source_element, basix.ufl._ElementBase)
+    assert isinstance(target_element, basix.ufl._ElementBase)
     if (
         source.ufl_domain() != target.ufl_domain()
         or source.value_shape != target.value_shape
         or source_element.pullback != target_element.pullback
-        or source_element.block_size != target_element.block_size
+        or _sub_element_sizes(source_element) != _sub_element_sizes(target_element)
     ):
         return None
     operand = interpolated_expression(interpolation)

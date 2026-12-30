@@ -1947,6 +1947,68 @@ def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
         np.testing.assert_allclose(value, value_ref, rtol=500 * np.finfo(dtype).eps)
 
 
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        ("vP1", "C"),
+        ("P1 x P1", "C"),
+        ("vP1 x P1", "C x P1"),
+        ("C", "P1 x P1"),
+        ("vP1 x P1", "P1 x P1 x P1"),
+        ("P1 x vP1", "vP1 x P1"),
+    ],
+)
+def test_interpolate_argument_between_layouts(compile_args, dtype, source, target):
+    """Interpolating an argument into a space laid out differently.
+
+    ``C`` is vector P1 as one element, which is not blocked, and ``vP1`` the
+    blocked one. Each target holds the source space, so ``c . I(v)`` is
+    ``c . v``. The table of ``I(v)`` is built at run time, as the components
+    of source and target are in sub-elements of different sizes. The tensor
+    is tabulated into an array of twice its size, to check what is written
+    past its end.
+    """
+    P = basix.create_element(basix.ElementFamily.P, basix.CellType.triangle, 1)
+    x = [list(xe) for xe in P.x]
+    M = [
+        [
+            np.concatenate([np.pad(m, ((0, 0), (c, 1 - c), (0, 0), (0, 0))) for c in range(2)])
+            for m in Me
+        ]
+        for Me in P.M
+    ]
+    C = basix.ufl.custom_element(
+        P.cell_type, [2], np.eye(2 * P.dim), x, M, 0, basix.MapType.identity,
+        basix.SobolevSpace.H1, False, 1, 1, basix.PolysetType.standard,
+    )  # fmt: skip
+    elements = {
+        "P1": basix.ufl.element("Lagrange", "triangle", 1),
+        "vP1": basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)),
+        "C": C,
+    }
+
+    def element(name):
+        sub_elements = [elements[part] for part in name.split(" x ")]
+        return sub_elements[0] if len(sub_elements) == 1 else basix.ufl.mixed_element(sub_elements)
+
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, element(source))
+    W = ufl.FunctionSpace(domain, element(target))
+    v = ufl.TestFunction(V)
+    c = ufl.as_vector([1.0 + i for i in range(v.ufl_shape[0])])
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [ufl.dot(c, ufl.Interpolate(v, W)) * ufl.dx, ufl.dot(c, v) * ufl.dx],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+    n = V.ufl_element().dim
+    b, b_ref = (_tabulate(module, _integral(module, form), 2 * n, dtype=dtype) for form in compiled)
+    tol = 100 * np.finfo(dtype).eps
+    np.testing.assert_allclose(b[:n], b_ref[:n], rtol=tol, atol=tol)
+    np.testing.assert_array_equal(b[n:], 0)
+
+
 def _integrate_interpolation(target, compile_args, *reference_forms):
     """Integrate ``c . I(g)`` on `_TRIANGLE`, with ``g = (x y, x y^2)``, and some forms."""
     domain = target.ufl_domain()
