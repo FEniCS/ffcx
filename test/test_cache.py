@@ -182,6 +182,19 @@ def test_repeated_compiles_hit_cache(compile_args, tmp_path):
     assert compiled == [module.__name__]
 
 
+@pytest.mark.parametrize("name", ["ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED"])
+def test_signature_depends_on_build_variables(name, monkeypatch):
+    """Changing the compiler or its flags must not reuse a cached module."""
+    signature = ffcx.codegeneration.jit._compilation_signature
+    monkeypatch.delenv(name, raising=False)
+    unset = signature([], False)
+    monkeypatch.setenv(name, "first")
+    first = signature([], False)
+    monkeypatch.setenv(name, "second")
+    second = signature([], False)
+    assert len({unset, first, second}) == 3
+
+
 @pytest.mark.parametrize("module", [basix, ufl])
 def test_signature_depends_on_dependency_version(module):
     element = basix.ufl.element("Lagrange", "triangle", 1)
