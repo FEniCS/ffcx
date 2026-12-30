@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import numbers
 import re
 import typing
 
@@ -740,6 +741,10 @@ def _compute_form_ir(
         integral_type = itg_data.integral_type
         subdomain_ids = [sid if sid != "otherwise" else -1 for sid in itg_data.subdomain_id]
 
+        if not all(isinstance(sid, numbers.Integral) for sid in subdomain_ids):
+            raise ValueError(
+                f"Integral subdomain IDs must be integers, got {itg_data.subdomain_id}."
+            )
         if min(subdomain_ids) < -1:
             raise ValueError("Integral subdomain IDs must be non-negative.")
         subdomain_ids_by_type[integral_type] += subdomain_ids
