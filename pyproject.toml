@@ -19,7 +19,7 @@ authors = [
 ]
 dependencies = [
     "numpy>=1.21",
-    "cffi>=1.17",
+    "cffi",
     "setuptools>=77.0.3",        # cffi with compilation support requires setuptools
     "fenics-basix>=0.13.0.dev0",
     "fenics-ufl>=2027.1.0.dev0",
