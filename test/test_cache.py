@@ -195,6 +195,61 @@ def test_signature_depends_on_build_variables(name, monkeypatch):
     assert len({unset, first, second}) == 3
 
 
+@pytest.mark.parametrize(
+    "flag, host",
+    [
+        ("-march=native", True),
+        ("-mcpu=native", True),
+        ("-xHost", True),
+        ("-O2", False),
+        ("-march=haswell", False),
+    ],
+)
+@pytest.mark.parametrize("source", ["argument", "environment", "python"])
+def test_signature_depends_on_host_cpu(flag, host, source, monkeypatch):
+    """Code for the host CPU must not be reused on a different CPU.
+
+    Code for any other target can be shared between CPUs.
+    """
+    jit = ffcx.codegeneration.jit
+    for name in jit._BUILD_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    if source == "environment":
+        monkeypatch.setenv("CFLAGS", f"-g {flag}")
+    real = sysconfig.get_config_var
+    python_flags = flag if source == "python" else ""
+    monkeypatch.setattr(
+        sysconfig, "get_config_var", lambda name: python_flags if name == "CFLAGS" else real(name)
+    )
+    args = [flag] if source == "argument" else []
+
+    signatures = set()
+    for cpu in ("first", "second"):
+        monkeypatch.setattr(jit, "_host_cpu", lambda cpu=cpu: cpu)
+        signatures.add(jit._compilation_signature(args, False))
+    assert len(signatures) == (2 if host else 1)
+
+
+def test_host_cpu():
+    """The CPU can be identified on the platform that runs the tests."""
+    assert ffcx.codegeneration.jit._host_cpu()
+
+
+def test_host_cpu_linux(monkeypatch):
+    """The CPU type and features identify a CPU, but not its current state."""
+    host_cpu = ffcx.codegeneration.jit._host_cpu.__wrapped__
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def identify(mhz, flags):
+        core = f"processor\t: 0\nmodel\t\t: 85\ncpu MHz\t\t: {mhz}\nflags\t\t: {flags}\n\n"
+        with mock.patch("builtins.open", mock.mock_open(read_data=2 * core)):
+            return host_cpu()
+
+    assert identify(1200, "fma avx2") == "model:85;flags:fma avx2"
+    assert identify(3000, "fma avx2") == identify(1200, "fma avx2")
+    assert identify(1200, "fma avx2 avx512f") != identify(1200, "fma avx2")
+
+
 @pytest.mark.parametrize("module", [basix, ufl])
 def test_signature_depends_on_dependency_version(module):
     element = basix.ufl.element("Lagrange", "triangle", 1)

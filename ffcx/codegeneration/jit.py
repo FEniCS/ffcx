@@ -7,12 +7,16 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import logging
 import os
+import platform
 import re
+import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -176,6 +180,47 @@ def get_cached_module(
 _BUILD_VARIABLES = ("ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
 
 
+# Flags that select the CPU of the machine that compiles, e.g.
+# -march=native, -mcpu=native and -xHost (Intel)
+_HOST_CPU_FLAG = re.compile(r"=native\b|[-/]Q?xHost\b")
+
+# Entries of /proc/cpuinfo that identify the type of a CPU and its
+# instruction sets. The names depend on the architecture.
+_CPUINFO_KEYS = {
+    "vendor_id",
+    "cpu family",
+    "model",
+    "flags",
+    "CPU implementer",
+    "CPU part",
+    "Features",
+    "features",
+    "cpu",
+    "isa",
+    "uarch",
+}
+
+
+@functools.cache
+def _host_cpu() -> str:
+    """Identify the type of the host CPU and its instruction sets."""
+    cpu = ""
+    if sys.platform == "linux":
+        entries = []
+        with open("/proc/cpuinfo") as f:
+            # The first block describes the first core
+            for line in itertools.takewhile(str.strip, f):
+                key, _, value = line.partition(":")
+                if key.strip() in _CPUINFO_KEYS:
+                    entries.append(f"{key.strip()}:{value.strip()}")
+        cpu = ";".join(entries)
+    elif sys.platform == "darwin":
+        # The model name implies the instruction sets
+        command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
+        cpu = subprocess.run(command, capture_output=True, text=True).stdout.strip()
+    return cpu or platform.processor()
+
+
 def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool) -> str:
     """Compute the compilation-inputs part of the signature.
 
@@ -188,13 +233,22 @@ def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool)
     - The build variables select the compiler and its flags. They are read
       from the environment, not from ``sysconfig``, where setuptools
       rewrites them on macOS.
+    - The host CPU is included only if a flag selects it, e.g.
+      ``-march=native``. The flag is the same on every machine, but the
+      compiled code may not run on a different CPU. Without such a flag,
+      machines with different CPUs can share modules.
     """
+    variables = [os.environ.get(name) for name in _BUILD_VARIABLES]
+    # setuptools also uses the flags that Python was built with
+    flags = [*cffi_extra_compile_args, *variables, sysconfig.get_config_var("CFLAGS")]
+    host_cpu = _host_cpu() if any(_HOST_CPU_FLAG.search(f) for f in flags if f) else ""
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
         + sysconfig.get_platform()
         + str(sysconfig.get_config_var("EXT_SUFFIX"))
-        + str([os.environ.get(name) for name in _BUILD_VARIABLES])
+        + str(variables)
+        + host_cpu
     )
 
 
