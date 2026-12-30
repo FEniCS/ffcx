@@ -300,6 +300,28 @@ def test_blocked_tensor_arrays(cell, degree, factor, expected):
     assert set(declarations) == expected
 
 
+@pytest.mark.parametrize("factor", ["real", "complex", "mixed"])
+def test_quadrature_loop_arrays(factor):
+    """Arrays of the quadrature loop are complex only if they hold complex values."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    k = ufl.Constant(domain)
+    form = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    if factor == "complex":
+        form = k * form
+    elif factor == "mixed":
+        form += k * ufl.inner(u[0], v[1]) * ufl.dx
+
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    pattern = r"^\s*(double(?: _Complex)?) (fw|temp_|A_local_)\d+\b"
+    types = {"real": ["double"], "complex": ["double _Complex"]}
+    types["mixed"] = types["real"] + types["complex"]
+    expected = {(t, name) for t in types[factor] for name in ("fw", "temp_", "A_local_")}
+    assert set(re.findall(pattern, implementation, re.M)) == expected
+
+
 @pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
 def test_shared_integer_factor_is_real(scalar_type):
     """An integer factor shared by all blocks is not stored as an int, which it can overflow."""

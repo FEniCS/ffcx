@@ -1556,7 +1556,8 @@ class IntegralGenerator:
             for g, (lhs, rhs) in enumerate(groups.values()):
                 if g in equivalent:
                     continue
-                local = self.new_temp_symbol("A_local_")
+                dtype = L.merge_dtypes([L.DataType.REAL, *(r.dtype for r in rhs)])
+                local = self.new_temp_symbol("A_local_", dtype)
                 locals_[g] = local
                 label = f"{local.name}[{']['.join(names)}]"
                 prologue.append(L.Comment(f"{label} accumulates {entries[g]}."))
@@ -3996,7 +3997,8 @@ class IntegralGenerator:
             else:
                 # Define and cache scalar temp variable
                 key = (quadrature_rule, factor_index, blockdata.all_factors_piecewise)
-                fw, defined = self.get_temp_symbol("fw", key)
+                dtype = L.merge_dtypes([fw_rhs.dtype, L.DataType.REAL])
+                fw, defined = self.get_temp_symbol("fw", key, dtype)
                 if not defined:
                     input = [f, weight]
                     # filter only L.Symbol in input

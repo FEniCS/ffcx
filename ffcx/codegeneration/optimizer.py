@@ -594,7 +594,8 @@ def licm(section: L.Section, quadrature_rule: QuadratureRule) -> L.Section:
                 # Create new temp holding the sum of the hoisted terms
                 name = f"temp_{counter}"
                 counter += 1
-                temp = L.Symbol(name, L.DataType.SCALAR)
+                dtype = L.merge_dtypes([rhs_hoisted.dtype, L.DataType.REAL])
+                temp = L.Symbol(name, dtype)
                 # No initialiser: every entry is written unconditionally by
                 # the loop just below (a plain Assign, not AssignAdd), so a
                 # zero-fill here would be a pure dead store.
