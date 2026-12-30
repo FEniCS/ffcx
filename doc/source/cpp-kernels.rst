@@ -50,4 +50,6 @@ The same option selects C++ in the JIT interface:
 
 or, with DOLFINx, ``form_compiler_options={"language": "C++"}``. Set the
 compiler through the build environment, for example ``CXX=clang++``. Extra
-compiler arguments are passed as for C, see :doc:`compiler-flags`.
+compiler arguments are passed as for C, see :doc:`compiler-flags`. For C++
+kernels the JIT signature also includes the ``CXX``, ``CXXFLAGS`` and
+``LDCXXSHARED`` environment variables.

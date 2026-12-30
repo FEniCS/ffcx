@@ -78,11 +78,18 @@ Pass a list of C compiler arguments as ``cffi_extra_compile_args`` to
        cffi_extra_compile_args=compiler_flags,
    )
 
-``compile_expressions`` accepts the same keyword argument. FFCx includes
-the compiler arguments in its JIT signature, so changing them produces a
-different cached module. Use ``cffi_verbose=True`` to see the compiler
-invocation. Select the C compiler through the build environment, for
-example by setting ``CC=clang`` before starting Python.
+``compile_expressions`` accepts the same keyword argument. Select the C
+compiler through the build environment, for example by setting
+``CC=clang`` before starting Python. FFCx includes the compiler arguments
+and the ``ARCHFLAGS``, ``CC``, ``CFLAGS``, ``CPPFLAGS``, ``LDFLAGS`` and
+``LDSHARED`` environment variables in its JIT signature, so changing any
+of them produces a different cached module. Use ``cffi_verbose=True`` to
+see the compiler invocation.
+
+Set these variables to the same values on every MPI process, and when
+reusing a cache that was filled earlier. A process with different values
+does not find the cached module and compiles its own. Launchers may not
+forward the environment to other nodes.
 
 To compile the kernels as C++, see :doc:`cpp-kernels`.
 
