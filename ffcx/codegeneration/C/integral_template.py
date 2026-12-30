@@ -9,10 +9,8 @@ extern ufcx_integral {factory_name};
 {kernel_declaration}
 """
 
-factory = """
-// Code for integral {factory_name}
-
-void {kernel_name}({scalar_type}* restrict A,
+# Also used for expressions
+kernel = """void {kernel_name}({scalar_type}* restrict A,
                    const {scalar_type}* restrict w,
                    const {scalar_type}* restrict c,
                    const {geom_type}* restrict coordinate_dofs,
@@ -21,7 +19,12 @@ void {kernel_name}({scalar_type}* restrict A,
                    void* custom_data)
 {{
 {tabulate_tensor}
-}}
+}}"""
+
+factory = """
+// Code for integral {factory_name}
+
+{kernel}
 
 {kernel_alias}
 
@@ -30,11 +33,11 @@ void {kernel_name}({scalar_type}* restrict A,
 ufcx_integral {factory_name} =
 {{
   .enabled_coefficients = {enabled_coefficients},
-  {tabulate_tensor_float32}
-  {tabulate_tensor_float64}
+  .tabulate_tensor_float32 = {tabulate_tensor_float32},
+  .tabulate_tensor_float64 = {tabulate_tensor_float64},
 #ifndef UFCX_NO_COMPLEX
-  {tabulate_tensor_complex64}
-  {tabulate_tensor_complex128}
+  .tabulate_tensor_complex64 = {tabulate_tensor_complex64},
+  .tabulate_tensor_complex128 = {tabulate_tensor_complex128},
 #endif
   .needs_facet_permutations = {needs_facet_permutations},
   .coordinate_element_hash = {coordinate_element_hash},
