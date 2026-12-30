@@ -704,7 +704,8 @@ class MathFunction(LExprOperator):
         """Initialise."""
         self.function = func
         self.args = [as_lexpr(arg) for arg in args]
-        # A power may have a real base and a complex exponent
+        # The type of the arguments, which selects the variant of the
+        # function. A power may have a real base and a complex exponent.
         self.dtype = merge_dtypes([arg.dtype for arg in self.args])
 
     @override

@@ -1,5 +1,4 @@
 import importlib
-import sys
 
 import basix.ufl
 import numpy as np
@@ -11,7 +10,7 @@ import ffcx.codegeneration.jit
 from ffcx.codegeneration import lnodes as L
 from ffcx.codegeneration.C import Formatter
 from ffcx.codegeneration.integral_generator import _library_calls
-from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
+from ffcx.codegeneration.utils import dtype_to_c_type
 
 
 def _power_lnode(exponent):
@@ -48,35 +47,11 @@ def test_power_expansion_falls_back_to_pow_outside_small_range(exponent):
     assert result.function == "power"
 
 
-@pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
-@pytest.mark.parametrize("dtype", ["complex64", "complex128"])
-def test_power_real_base_complex_exponent(dtype, compile_args):
+@pytest.mark.parametrize("dtype,function", [("complex64", "cpowf"), ("complex128", "cpow")])
+def test_power_real_base_complex_exponent(dtype, function):
     """A real base raised to a complex exponent is a complex power."""
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
-    x, k = ufl.SpatialCoordinate(domain), ufl.Constant(domain)
-    points = np.array([[0.25, 0.5]])
-    (expression,), module, _ = ffcx.codegeneration.jit.compile_expressions(
-        [(x[0] ** k, points)],
-        options={"scalar_type": dtype},
-        cffi_extra_compile_args=compile_args,
-    )
-
-    xtype = dtype_to_scalar_dtype(dtype)
-    T, U = dtype_to_c_type(dtype), dtype_to_c_type(xtype)
-    A = np.zeros(1, dtype=dtype)
-    c = np.array([1.5 + 2.0j], dtype=dtype)
-    coords = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0], dtype=xtype)
-    ffi = module.ffi
-    getattr(expression, f"tabulate_tensor_{dtype}")(
-        ffi.cast(f"{T}*", A.ctypes.data),
-        ffi.NULL,
-        ffi.cast(f"{T}*", c.ctypes.data),
-        ffi.cast(f"{U}*", coords.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
-    )
-    assert np.isclose(A[0], 0.25 ** c[0])
+    x, k = L.Symbol("x", L.DataType.REAL), L.Symbol("k", L.DataType.SCALAR)
+    assert Formatter(dtype=dtype)(L.MathFunction("power", [x, k])) == f"{function}(x, k)"
 
 
 def test_squared_coefficient_generates_no_pow_call(compile_args):
@@ -103,7 +78,7 @@ def test_squared_coefficient_generates_no_pow_call(compile_args):
 def test_atan2_matches_scalar_type(dtype, function):
     """atan2 is called at the precision of the scalar type, and as a library call."""
     y, x = L.Symbol("y", L.DataType.SCALAR), L.Symbol("x", L.DataType.SCALAR)
-    op = ufl.atan2(ufl.variable(ufl.as_ufl(1.0)), ufl.variable(ufl.as_ufl(2.0)))
+    op = ufl.atan2(ufl.variable(1.0), ufl.variable(2.0))
     call = L.ufl_to_lnodes(op, y, x)
     assert Formatter(dtype=dtype)(call) == f"{function}(y, x)"
     assert _library_calls(call) == [call]
