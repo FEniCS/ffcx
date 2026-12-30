@@ -57,9 +57,9 @@
 extern "C"
 {
 
-#if defined(__clang__)
-#define restrict __restrict
-#elif defined(__GNUG__)
+// Not __restrict for GCC and Clang, as macOS system headers define it to
+// nothing in C++
+#if defined(__clang__) || defined(__GNUG__)
 #define restrict __restrict__
 #elif defined(_MSC_VER)
 #define restrict __restrict
