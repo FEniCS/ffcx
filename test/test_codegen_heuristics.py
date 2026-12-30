@@ -283,13 +283,24 @@ def test_shared_factor_is_complex_only_when_needed(measure, dtype):
     assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]
 
 
-@pytest.mark.parametrize("cell, arrays", [("triangle", "rows"), ("tetrahedron", "block")])
+@pytest.mark.parametrize(
+    "cell, degree, real_arrays, complex_arrays",
+    [
+        ("triangle", 2, set(), {"rows", "row"}),
+        ("tetrahedron", 2, {"block"}, {"block", "row"}),
+        ("tetrahedron", 3, {"rows"}, {"rows", "row"}),
+    ],
+)
 @pytest.mark.parametrize("is_complex", [False, True])
-def test_blocked_row_buffers_are_complex_only_when_needed(cell, arrays, is_complex):
-    """The arrays that hold rows of a blocked tensor are real if their values are."""
+def test_blocked_tensor_arrays(cell, degree, real_arrays, complex_arrays, is_complex):
+    """Real values of a blocked complex tensor are held in real arrays, if any.
+
+    They are added to the tensor directly. A row buffer is for contiguous
+    updates, and the real parts of a complex tensor are not contiguous.
+    """
     gdim = {"triangle": 2, "tetrahedron": 3}[cell]
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,)))
-    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=(gdim,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(gdim,)))
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
     k = ufl.Constant(domain) if is_complex else 2.0
     form = k * ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
@@ -297,9 +308,8 @@ def test_blocked_row_buffers_are_complex_only_when_needed(cell, arrays, is_compl
     options = ffcx.options.get_options({"scalar_type": "complex128"})
     (_, implementation), _ = compile_ufl_objects([form], options)
     declarations = re.findall(r"(double.*) A_(row|rows|block)_\d+\[.*\];", implementation)
-    assert {name for _, name in declarations} == {"row", arrays}
-    dtype = "double _Complex" if is_complex else "double"
-    assert {declared for declared, _ in declarations} == {dtype}
+    dtype, arrays = ("double _Complex", complex_arrays) if is_complex else ("double", real_arrays)
+    assert set(declarations) == {(dtype, name) for name in arrays}
 
 
 @pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
