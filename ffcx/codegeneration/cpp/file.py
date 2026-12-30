@@ -40,17 +40,6 @@ constexpr T ffcx_conj(T x)
   else
     return std::conj(x);
 }""",
-    # GCC can generate slower code for a copy of a std::complex than of its
-    # real and imaginary parts
-    "ffcx_copy": """// Copy of x, by real and imaginary parts if complex
-template <typename T>
-constexpr T ffcx_copy(const T& x)
-{
-  if constexpr (std::is_floating_point_v<T>)
-    return x;
-  else
-    return T(std::real(x), std::imag(x));
-}""",
 }
 
 

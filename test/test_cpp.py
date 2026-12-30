@@ -289,30 +289,17 @@ def test_uninitialised_arrays(scalar_type):
 
 
 def test_scalar_copy():
-    """Scalars are copied in the form that GCC optimises well."""
+    """Scalars are copied by value, which compilers optimise better."""
     format = Formatter(np.complex128)
     a, b = (L.Symbol(name, L.DataType.SCALAR) for name in "ab")
     x = L.Symbol("x", L.DataType.REAL)
     i = L.Symbol("i", L.DataType.INT)
-    assert format(L.Assign(a[i], b[i])) == "a[i] = ffcx_copy(b[i]);\n"
+    assert format(L.Assign(a[i], b[i])) == "a[i] = +b[i];\n"
     assert format(L.Assign(a[i], b[i] * x)) == "a[i] = b[i] * x;\n"
     assert format(L.Assign(a[i], x[i])) == "a[i] = x[i];\n"
     assert format(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
     # Only for kernels that are templates
     assert Formatter(np.float64)(L.Assign(a[i], b[i])) == "a[i] = b[i];\n"
-
-
-def test_copy_helper():
-    """The copy helper is defined, outside of extern "C", only if needed."""
-    W = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
-    p, q = ufl.TrialFunction(W), ufl.TestFunction(W)
-    elasticity = ufl.inner(ufl.sym(ufl.grad(p)), ufl.sym(ufl.grad(q))) * ufl.dx
-    for form, copy in ((ufl.inner(f, v) * ufl.dx, False), (elasticity, True)):
-        source = cpp_source([form], "complex128")
-        assert ("= ffcx_copy(" in source) == copy
-        assert ("#include <type_traits>" in source) == copy
-        assert ("T ffcx_copy(" in source) == copy
-        assert not copy or source.index("T ffcx_copy(") < source.index('extern "C"')
 
 
 @pytest.mark.parametrize("scalar_type", ["complex64", "complex128"])

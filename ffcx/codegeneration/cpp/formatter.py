@@ -180,13 +180,14 @@ class Formatter(CFormatter):
     def _format_assign(self, expr: L.Assign) -> str:
         """Format an assignment.
 
-        GCC can generate slower code for a copy of a ``std::complex`` than of
-        a C complex number. Copying the real and imaginary parts avoids this.
+        A copy of a ``std::complex`` array entry is a copy of a struct, which
+        compilers can fail to vectorise. Unary plus returns the entry by value,
+        so that the real and imaginary parts are copied as numbers.
         """
         is_copy = isinstance(expr.rhs, L.ArrayAccess) and expr.rhs.dtype == L.DataType.SCALAR
         if not self.is_template or expr.lhs.dtype != L.DataType.SCALAR or not is_copy:
             return super().__call__(expr)
-        return f"{self(expr.lhs)} {expr.op} ffcx_copy({self(expr.rhs)});\n"
+        return f"{self(expr.lhs)} {expr.op} +{self(expr.rhs)};\n"
 
     @__call__.register
     def _format_kernel_call(self, call: L.CallOp) -> str:
