@@ -34,7 +34,7 @@ math_table = {
         "exp": "exp",
         "ln": "log",
         "erf": "erf",
-        "atan_2": "atan2",
+        "atan2": "atan2",
         "min_value": "fmin",
         "max_value": "fmax",
         "bessel_y": "yn",
@@ -59,7 +59,7 @@ math_table = {
         "exp": "expf",
         "ln": "logf",
         "erf": "erff",
-        "atan_2": "atan2f",
+        "atan2": "atan2f",
         "min_value": "fminf",
         "max_value": "fmaxf",
         "bessel_y": "yn",
@@ -84,7 +84,7 @@ math_table = {
         "exp": "expl",
         "ln": "logl",
         "erf": "erfl",
-        "atan_2": "atan2l",
+        "atan2": "atan2l",
         "min_value": "fminl",
         "max_value": "fmaxl",
     },
@@ -109,6 +109,7 @@ math_table = {
         "real": "creal",
         "imag": "cimag",
         "conj": "conj",
+        "atan2": "atan2",
         "max_value": "fmax",
         "min_value": "fmin",
         "bessel_y": "yn",
@@ -135,6 +136,7 @@ math_table = {
         "real": "crealf",
         "imag": "cimagf",
         "conj": "conjf",
+        "atan2": "atan2f",
         "max_value": "fmaxf",
         "min_value": "fminf",
         "bessel_y": "yn",
@@ -394,13 +396,9 @@ class Formatter(FormatterInterface):
     @__call__.register
     def _(self, c: L.MathFunction) -> str:
         """Format a mathematical function."""
-        # Get the table of functions for the type of the arguments. A
-        # function is complex if any argument is, e.g. the exponent of a
-        # power with a real base.
-        is_scalar = L.merge_dtypes([arg.dtype for arg in c.args]) == L.DataType.SCALAR
-        arg_type = self.scalar_type if is_scalar else self.real_type
-
-        dtype_math_table = math_table[arg_type.name]
+        # Table of functions for the type of the arguments
+        dtype = self.scalar_type if c.dtype == L.DataType.SCALAR else self.real_type
+        dtype_math_table = math_table[dtype.name]
 
         # Get a function from the table, if available, else just use bare name
         func = dtype_math_table.get(c.function, c.function)

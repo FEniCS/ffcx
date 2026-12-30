@@ -219,7 +219,7 @@ def _contains_vectorizable_mathfunction(node: object) -> bool:
 # instructions. Without -ffast-math (which declares the glibc SIMD variants
 # and drops errno), a call stops the vectorisation of its whole loop.
 _LIBRARY_MATH_FUNCTIONS = frozenset(
-    _VECTORIZABLE_MATH_FUNCTIONS | {"sqrt", "power", "atan_2", "bessel_j", "bessel_y"}
+    _VECTORIZABLE_MATH_FUNCTIONS | {"sqrt", "power", "atan2", "bessel_j", "bessel_y"}
 )
 
 
@@ -3511,22 +3511,27 @@ class IntegralGenerator:
                 elif isinstance(arg, (L.LiteralFloat, L.LiteralInt)):
                     arguments.append(arg)
                 else:
-                    array = self.new_temp_symbol("call_arg", dtype=L.DataType.SCALAR)
+                    dtype = L.merge_dtypes([arg.dtype, L.DataType.REAL])
+                    array = self.new_temp_symbol("call_arg", dtype=dtype)
                     loops.append(L.ArrayDecl(array, sizes=points))
                     slice_.append(L.Assign(array[index], arg))
                     arguments.append(array[index])
-            value = self.new_temp_symbol("call_value", dtype=L.DataType.SCALAR)
-            loops += [
-                L.ArrayDecl(value, sizes=points),
-                L.ForRange(index, 0, points, slice_, vectorize_across=True),
+            # A call with real arguments has a real value in complex kernels
+            dtype = L.merge_dtypes([call.dtype, L.DataType.REAL])
+            value = self.new_temp_symbol("call_value", dtype=dtype)
+            loops.append(L.ArrayDecl(value, sizes=points))
+            # Earlier calls may have stored all the arguments already
+            if slice_:
+                loops.append(L.ForRange(index, 0, points, slice_, vectorize_across=True))
+            loops.append(
                 L.ForRange(
                     index,
                     0,
                     points,
                     [L.Assign(value[index], L.MathFunction(call.function, arguments))],
                     vectorize_across=True,
-                ),
-            ]
+                )
+            )
             results[key] = value[index]
         # Bound the stack taken by the stored values, as for the fw cache
         if len(stored) * points * _FW_CACHE_BYTES_PER_SCALAR > _FW_CACHE_BUDGET_BYTES:
