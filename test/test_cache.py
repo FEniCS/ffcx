@@ -196,32 +196,30 @@ def test_signature_depends_on_build_variables(name, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "flag, host",
+    "args, env, python, host",
     [
-        ("-march=native", True),
-        ("-mcpu=native", True),
-        ("-xHost", True),
-        ("-O2", False),
-        ("-march=haswell", False),
+        (["-march=native"], "", "", True),
+        (["-mcpu=native"], "", "", True),
+        (["-xHost"], "", "", True),
+        ([], "-g -march=native", "", True),
+        ([], "", "-g -march=native", True),
+        (["-O2", "-march=haswell"], "-O2", "-O2", False),
     ],
 )
-@pytest.mark.parametrize("source", ["argument", "environment", "python"])
-def test_signature_depends_on_host_cpu(flag, host, source, monkeypatch):
+def test_signature_depends_on_host_cpu(args, env, python, host, monkeypatch):
     """Code for the host CPU must not be reused on a different CPU.
 
-    Code for any other target can be shared between CPUs.
+    The flag can be an argument, or in the ``CFLAGS`` of the environment
+    or of Python. Code for any other target can be shared between CPUs.
     """
     jit = ffcx.codegeneration.jit
     for name in jit._BUILD_VARIABLES:
         monkeypatch.delenv(name, raising=False)
-    if source == "environment":
-        monkeypatch.setenv("CFLAGS", f"-g {flag}")
+    monkeypatch.setenv("CFLAGS", env)
     real = sysconfig.get_config_var
-    python_flags = flag if source == "python" else ""
     monkeypatch.setattr(
-        sysconfig, "get_config_var", lambda name: python_flags if name == "CFLAGS" else real(name)
+        sysconfig, "get_config_var", lambda name: python if name == "CFLAGS" else real(name)
     )
-    args = [flag] if source == "argument" else []
 
     signatures = set()
     for cpu in ("first", "second"):
@@ -237,17 +235,11 @@ def test_host_cpu():
 
 def test_host_cpu_linux(monkeypatch):
     """The CPU type and features identify a CPU, but not its current state."""
-    host_cpu = ffcx.codegeneration.jit._host_cpu.__wrapped__
     monkeypatch.setattr(sys, "platform", "linux")
-
-    def identify(mhz, flags):
-        core = f"processor\t: 0\nmodel\t\t: 85\ncpu MHz\t\t: {mhz}\nflags\t\t: {flags}\n\n"
-        with mock.patch("builtins.open", mock.mock_open(read_data=2 * core)):
-            return host_cpu()
-
-    assert identify(1200, "fma avx2") == "model:85;flags:fma avx2"
-    assert identify(3000, "fma avx2") == identify(1200, "fma avx2")
-    assert identify(1200, "fma avx2 avx512f") != identify(1200, "fma avx2")
+    core = "processor\t: 0\nmodel\t\t: 85\ncpu MHz\t\t: 1200\nflags\t\t: fma avx2\n\n"
+    with mock.patch("builtins.open", mock.mock_open(read_data=2 * core)):
+        cpu = ffcx.codegeneration.jit._host_cpu.__wrapped__()
+    assert cpu == "model\t\t: 85\nflags\t\t: fma avx2\n"
 
 
 @pytest.mark.parametrize("module", [basix, ufl])

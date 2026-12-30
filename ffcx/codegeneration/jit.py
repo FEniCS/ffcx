@@ -206,14 +206,10 @@ def _host_cpu() -> str:
     """Identify the type of the host CPU and its instruction sets."""
     cpu = ""
     if sys.platform == "linux":
-        entries = []
         with open("/proc/cpuinfo") as f:
             # The first block describes the first core
-            for line in itertools.takewhile(str.strip, f):
-                key, _, value = line.partition(":")
-                if key.strip() in _CPUINFO_KEYS:
-                    entries.append(f"{key.strip()}:{value.strip()}")
-        cpu = ";".join(entries)
+            core = itertools.takewhile(str.strip, f)
+            cpu = "".join(x for x in core if x.partition(":")[0].strip() in _CPUINFO_KEYS)
     elif sys.platform == "darwin":
         # The model name implies the instruction sets
         command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
@@ -240,8 +236,8 @@ def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool)
     """
     variables = [os.environ.get(name) for name in _BUILD_VARIABLES]
     # setuptools also uses the flags that Python was built with
-    flags = [*cffi_extra_compile_args, *variables, sysconfig.get_config_var("CFLAGS")]
-    host_cpu = _host_cpu() if any(_HOST_CPU_FLAG.search(f) for f in flags if f) else ""
+    flags = str([cffi_extra_compile_args, variables, sysconfig.get_config_var("CFLAGS")])
+    host_cpu = _host_cpu() if _HOST_CPU_FLAG.search(flags) else ""
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
