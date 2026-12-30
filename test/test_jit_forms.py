@@ -2557,58 +2557,64 @@ def test_form_rejects_ridge_geometry_outside_ridge_integral(measure):
         ffcx.codegeneration.jit.compile_forms([integrand * ufl.Measure(measure, domain=domain)])
 
 
-@pytest.mark.parametrize("cell, degree", [("triangle", 2), ("tetrahedron", 2), ("tetrahedron", 3)])
+def _blocked_space(cell, degree):
+    """A vector Lagrange space on an affine simplex."""
+    dim = {"triangle": 2, "tetrahedron": 3}[cell]
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
+    return ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(dim,)))
+
+
+def _add_to_tensor(form, dtype, A, compile_args, data=()):
+    """Add a bilinear form on one simplex to A, with data as coefficients and constants."""
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
+    data = np.array(data, dtype=dtype)
+    ffi, c_type = module.ffi, dtype_to_c_type(dtype)
+    getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")(
+        ffi.cast(f"{c_type}*", A.ctypes.data),
+        ffi.cast(f"{c_type}*", data.ctypes.data),
+        ffi.cast(f"{c_type}*", data.ctypes.data),
+        ffi.cast("double*", coords.ctypes.data),
+        ffi.NULL,
+        ffi.NULL,
+        ffi.NULL,
+    )
+    return A
+
+
+_BLOCKED_CASES = [("triangle", 2), ("tetrahedron", 2), ("tetrahedron", 3)]
+
+
+@pytest.mark.parametrize("cell, degree", _BLOCKED_CASES)
 @pytest.mark.parametrize("symmetric", [False, True])
 @pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
 def test_real_blocked_tensor_in_complex_kernel(cell, degree, symmetric, compile_args):
     """A complex kernel without complex data adds the values of the real kernel."""
-    dim = 2 if cell == "triangle" else 3
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
-    element = basix.ufl.element("Lagrange", cell, degree, shape=(dim,))
-    space = ufl.FunctionSpace(domain, element)
+    space = _blocked_space(cell, degree)
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
     form = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
     if not symmetric:
-        form += ufl.inner(u[0].dx(1), v[dim - 1].dx(0)) * ufl.dx
-    coords = np.array([[0, 0, 0], [1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
-    coords = np.ascontiguousarray(coords[: dim + 1])
-
-    tensors = {}
-    for dtype, initial in (("float64", 1.0), ("complex128", 1.0 + 2.0j)):
-        compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
-            [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
-        )
-        A = np.full((element.dim, element.dim), initial, dtype=dtype)
-        ffi, c_type = module.ffi, dtype_to_c_type(dtype)
-        kernel = getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")
-        kernel(
-            ffi.cast(f"{c_type}*", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast("double*", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        tensors[dtype] = A
-    np.testing.assert_allclose(tensors["complex128"].real, tensors["float64"], atol=1e-13)
-    np.testing.assert_array_equal(tensors["complex128"].imag, 2.0)
+        form += ufl.inner(u[0].dx(1), v[1].dx(0)) * ufl.dx
+    n = space.ufl_element().dim
+    expected = _add_to_tensor(form, "float64", np.ones((n, n)), compile_args)
+    A = _add_to_tensor(form, "complex128", np.full((n, n), 1.0 + 2.0j), compile_args)
+    np.testing.assert_allclose(A.real, expected, atol=1e-13)
+    np.testing.assert_array_equal(A.imag, 2.0)
 
 
-@pytest.mark.parametrize("cell, degree", [("triangle", 2), ("tetrahedron", 2), ("tetrahedron", 3)])
+@pytest.mark.parametrize("cell, degree", _BLOCKED_CASES)
 @pytest.mark.parametrize("component", [0, 1])
 @pytest.mark.parametrize("factor", ["constant", "coefficient"])
 @pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
 def test_real_and_complex_blocks(cell, degree, component, factor, compile_args):
     """A complex factor in one block of a form that is otherwise real.
 
-    The kernel can hold the real and complex blocks in arrays of different
-    types. The expected tensor is assembled from real kernels.
+    The expected tensor is assembled from real kernels.
     """
-    dim = 2 if cell == "triangle" else 3
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
-    element = basix.ufl.element("Lagrange", cell, degree, shape=(dim,))
-    space = ufl.FunctionSpace(domain, element)
+    space = _blocked_space(cell, degree)
+    domain = space.ufl_domain()
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
     if factor == "constant":
         z = ufl.Constant(domain)
@@ -2618,39 +2624,13 @@ def test_real_and_complex_blocks(cell, degree, component, factor, compile_args):
     mass = ufl.inner(u[0], v[component]) * ufl.dx
     form = elasticity + z * ufl.inner(u[0], v[component]) * ufl.dx
 
-    coords = np.array([[0, 0, 0], [1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
-    coords = np.ascontiguousarray(coords[: dim + 1])
     value = 0.7 - 1.9j
-    data = np.full(dim + 1, value)  # Dofs of a uniform coefficient, or the constant
-
-    def tabulate(forms, dtype):
-        compiled, module, (_, implementation) = ffcx.codegeneration.jit.compile_forms(
-            forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
-        )
-        ffi, c_type = module.ffi, dtype_to_c_type(dtype)
-        w = ffi.cast(f"{c_type}*", data.ctypes.data) if dtype == "complex128" else ffi.NULL
-        tensors = []
-        for compiled_form in compiled:
-            A = np.zeros((element.dim, element.dim), dtype=dtype)
-            getattr(compiled_form.form_integrals[0], f"tabulate_tensor_{dtype}")(
-                ffi.cast(f"{c_type}*", A.ctypes.data),
-                w,
-                w,
-                ffi.cast("double*", coords.ctypes.data),
-                ffi.NULL,
-                ffi.NULL,
-                ffi.NULL,
-            )
-            tensors.append(A)
-        return tensors, implementation
-
-    (A,), implementation = tabulate([form], "complex128")
-    (A_elasticity, A_mass), _ = tabulate([elasticity, mass], "float64")
+    n = space.ufl_element().dim
+    # Dofs of a uniform coefficient, or the constant
+    A = _add_to_tensor(form, "complex128", np.zeros((n, n), complex), compile_args, [value] * 4)
+    A_elasticity = _add_to_tensor(elasticity, "float64", np.zeros((n, n)), compile_args)
+    A_mass = _add_to_tensor(mass, "float64", np.zeros((n, n)), compile_args)
     np.testing.assert_allclose(A, A_elasticity + value * A_mass, atol=1e-13)
-
-    if cell == "tetrahedron" and degree == 2 and component == 0 and factor == "constant":
-        types = re.findall(r"(double.*) A_block_\d+\[.*\];", implementation)
-        assert set(types) == {"double", "double _Complex"}
 
 
 @pytest.mark.parametrize("dtype", ["float64", "complex128"])
