@@ -70,8 +70,9 @@ class Formatter(CFormatter):
     integers and does not convert to a real number.
 
     Kernels for a complex scalar type are templates over the scalar type
-    ``T``, and are for real scalars of the same precision too. The geometry
-    type is the real type of ``T``.
+    ``T``, instantiated for the complex type only. The geometry type is the
+    real type of ``T``. The templates are valid for real ``T`` of the same
+    precision too, unless the kernel has a complex literal.
     """
 
     # The base method is a singledispatchmethod, called in the same way
@@ -155,15 +156,6 @@ class Formatter(CFormatter):
         # std::complex<T> and T _Complex have the same layout
         kernel = f"{name}<{self.interface_scalar_name}>"
         return f"reinterpret_cast<ufcx_tabulate_tensor_{self.scalar_type.name}*>({kernel})"
-
-    @override
-    def kernel_pointers(self, name: str, complex_only: bool = False) -> dict[str, str]:
-        """Values of the kernel pointer members of the UFCx structs."""
-        pointers = super().kernel_pointers(name)
-        if self.is_template and not complex_only:
-            kernel = f"{name}<{self.interface_real_name}>"
-            pointers[f"tabulate_tensor_{self.real_type.name}"] = kernel
-        return pointers
 
     @override
     def _format_complex(self, real: str, imag: str) -> str:

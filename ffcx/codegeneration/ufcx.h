@@ -189,10 +189,8 @@ extern "C"
     /// but space for them does. Dimension: [ufcx_form::num_coefficients].
     const bool* enabled_coefficients;
 
-    /// Kernels. The kernel for the scalar type that the form was compiled
-    /// for is set. C++ code for a complex scalar type also sets the kernel for
-    /// the real type of the same precision, unless the integral has complex
-    /// literals. The others are null.
+    /// Kernels. Only the kernel for the scalar type that the form was
+    /// compiled for is set. The others are null.
     ufcx_tabulate_tensor_float32* tabulate_tensor_float32;
     ufcx_tabulate_tensor_float64* tabulate_tensor_float64;
 #ifndef UFCX_NO_COMPLEX
@@ -227,10 +225,8 @@ extern "C"
   /// is num_dofs for the element of argument i.
   typedef struct ufcx_expression
   {
-    /// Kernels. The kernel for the scalar type that the expression was compiled
-    /// for is set. C++ code for a complex scalar type also sets the kernel for
-    /// the real type of the same precision, unless the expression has complex
-    /// literals. The others are null.
+    /// Kernels. Only the kernel for the scalar type that the expression was
+    /// compiled for is set. The others are null.
     ufcx_tabulate_tensor_float32* tabulate_tensor_float32;
     ufcx_tabulate_tensor_float64* tabulate_tensor_float64;
 #ifndef UFCX_NO_COMPLEX

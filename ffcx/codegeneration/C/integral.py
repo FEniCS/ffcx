@@ -14,7 +14,6 @@ import basix
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import integral_template as ufcx_integrals
 from ffcx.codegeneration.C.formatter import Formatter
-from ffcx.codegeneration.common import has_complex_literal
 from ffcx.codegeneration.integral_generator import IntegralGenerator
 from ffcx.ir.representation import IntegralIR
 from ffcx.options import Options
@@ -123,7 +122,7 @@ def generator(
         kernel=format.kernel_definition(kernel),
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
-        **format.kernel_pointers(definition_name, has_complex_literal(ir)),
+        **format.kernel_pointers(definition_name),
         kernel_alias=kernel_alias,
         domain=int(domain),
     )

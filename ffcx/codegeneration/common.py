@@ -12,7 +12,6 @@ from typing import NamedTuple
 
 import basix
 import numpy as np
-import ufl
 
 from ffcx.ir.representation import ExpressionIR, FormIR, IntegralIR
 
@@ -20,25 +19,6 @@ from ffcx.ir.representation import ExpressionIR, FormIR, IntegralIR
 def template_keys(template: str) -> set[str]:
     """Set of expected data keys of a template."""
     return set(fname for _, fname, _, _ in string.Formatter().parse(template) if fname)
-
-
-def has_complex_literal(ir: IntegralIR | ExpressionIR) -> bool:
-    """Check if a kernel, or a sub-kernel it calls, has a complex literal."""
-    if any(
-        isinstance(node["expression"], ufl.classes.ComplexValue)
-        for integrand in ir.expression.integrand.values()
-        for node in integrand["factorization"].nodes.values()
-    ):
-        return True
-    operands = (
-        t.ufl_operands[0] if isinstance(t, ufl.Interpolate) else t.operand
-        for t in (sub_kernel.target for sub_kernel in ir.sub_kernels)
-    )
-    return any(
-        isinstance(e, ufl.classes.ComplexValue)
-        for operand in operands
-        for e in ufl.corealg.traversal.unique_pre_traversal(operand)
-    )
 
 
 class IntegralData(NamedTuple):
