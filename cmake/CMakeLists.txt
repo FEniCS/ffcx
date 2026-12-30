@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 # Development version: x.x.x.0
 # Release version: x.x.x
-project(ufcx VERSION 0.12.0.0 DESCRIPTION "UFCx interface header for finite element kernels"
+project(ufcx VERSION 0.13.0.0 DESCRIPTION "UFCx interface header for finite element kernels"
   LANGUAGES C
   HOMEPAGE_URL https://github.com/fenics/ffcx)
 include(GNUInstallDirs)
