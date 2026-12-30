@@ -1803,7 +1803,7 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
         return tabulate_tensor(
             module,
             form.form_integrals[offsets[module.lib.interior_facet]],
-            np.zeros(2 * element_f.dim, dtype=dtype),
+            np.zeros(2 * element_v.dim, dtype=dtype),
             coordinates=coords,
             coefficients=np.concatenate(w).astype(dtype),
             entities=entity,
