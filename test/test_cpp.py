@@ -11,16 +11,14 @@ import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import basix.ufl
 import numpy as np
 import pytest
 import ufl
 
-import ffcx.codegeneration
 import ffcx.codegeneration.lnodes as L
-from ffcx.codegeneration import integral_generator
+from ffcx.codegeneration import get_include_path, integral_generator
 from ffcx.codegeneration.cpp import Formatter
 from ffcx.codegeneration.jit import _compilation_signature, compile_expressions, compile_forms
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
@@ -54,18 +52,23 @@ coefficients = {
 }
 
 
-def tabulate(obj, module, dtype, shape):
-    """Call the kernel held by a UFCx integral or expression."""
-    ffi = module.ffi
-    xtype = dtype_to_scalar_dtype(dtype)
-    A = np.zeros(shape, dtype=dtype)
+def kernel_data(dtype):
+    """Coefficients, constants and coordinates to call kernels with."""
     w = np.linspace(0.5, 1.5, 6).astype(dtype)
     c = np.array([1.5], dtype=dtype)
     if np.issubdtype(dtype, np.complexfloating):
         w += 0.25j
         c -= 0.5j
-    coords = np.array([[0, 0, 0], [1, 0.1, 0], [0.2, 0.9, 0]], dtype=xtype)
-    T, U = dtype_to_c_type(dtype), dtype_to_c_type(xtype)
+    xtype = dtype_to_scalar_dtype(dtype)
+    return w, c, np.array([[0, 0, 0], [1, 0.1, 0], [0.2, 0.9, 0]], dtype=xtype)
+
+
+def tabulate(obj, module, dtype, shape):
+    """Call the kernel held by a UFCx integral or expression."""
+    ffi = module.ffi
+    A = np.zeros(shape, dtype=dtype)
+    w, c, coords = kernel_data(dtype)
+    T, U = dtype_to_c_type(dtype), dtype_to_c_type(coords.dtype)
     getattr(obj, f"tabulate_tensor_{dtype}")(
         ffi.cast(f"{T}*", A.ctypes.data),
         ffi.cast(f"{T}*", w.ctypes.data),
@@ -357,8 +360,7 @@ def test_real_instantiation(dtype, real, compile_args, tmp_path):
             f"{{ {name}<{U}>(A, w, c, x, nullptr, nullptr, nullptr); }}\n"
         )
     (tmp_path / "kernels.cpp").write_text(source)
-    include = Path(ffcx.codegeneration.__file__).parent
-    cmd = [cxx, "-std=c++20", *compile_args, f"-I{include}", "-shared", "-fPIC"]
+    cmd = [cxx, "-std=c++20", *compile_args, f"-I{get_include_path()}", "-shared", "-fPIC"]
     library = tmp_path / "kernels.so"
     subprocess.run([*cmd, "-o", library, tmp_path / "kernels.cpp"], check=True)
     kernels = ctypes.CDLL(str(library))
@@ -376,11 +378,9 @@ def test_real_instantiation(dtype, real, compile_args, tmp_path):
     compiled, expression_module, _ = compile_expressions([expression], **kwargs)
     expected.append(tabulate(compiled[0], expression_module, real, shapes[-1]))
 
-    w = np.linspace(0.5, 1.5, 6).astype(real)
-    c = np.array([1.5], dtype=real)
-    coords = np.array([[0, 0, 0], [1, 0.1, 0], [0.2, 0.9, 0]], dtype=real)
+    data = kernel_data(real)
     for i, B in enumerate(expected):
         A = np.zeros_like(B)
-        args = (ctypes.c_void_p(a.ctypes.data) for a in (A, w, c, coords))
+        args = (ctypes.c_void_p(a.ctypes.data) for a in (A, *data))
         getattr(kernels, f"kernel{i}")(*args)
         assert_close(A, B)
