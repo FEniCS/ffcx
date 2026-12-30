@@ -172,14 +172,14 @@ def get_cached_module(
         )
 
 
-# Name and standard of the languages that can be compiled, by source suffix
-_languages = {".c": ("C", "c17"), ".cpp": ("C++", "c++20")}
+# Standard of the languages that can be compiled, by source suffix
+_standards = {".c": "c17", ".cpp": "c++20"}
 
 
 def _source_suffix(options: Options) -> str:
     """Return the suffix of the generated source, which selects the compiler."""
     suffix = import_module(get_language(options)).file.suffixes[-1]
-    if suffix not in _languages:
+    if suffix not in _standards:
         raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
     return suffix
 
@@ -432,7 +432,7 @@ def _compile_objects(
         ufl_objects, namespace=module_name, options=options, visualise=visualise
     )
     source_suffix = suffixes[-1]
-    language, std = _languages[source_suffix]
+    std = _standards[source_suffix]
     code_body = code[1]
 
     # Raise error immediately prior to compilation if no support for C99
@@ -473,7 +473,7 @@ def _compile_objects(
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     logger.info(79 * "#")
-    logger.info(f"Calling JIT {language} compiler")
+    logger.info(f"Calling JIT {options['language']} compiler")
     logger.info(79 * "#")
 
     t0 = time.time()

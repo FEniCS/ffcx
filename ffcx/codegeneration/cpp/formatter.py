@@ -9,58 +9,34 @@ import sys
 from functools import singledispatchmethod
 
 import numpy as np
+import numpy.typing as npt
 
 import ffcx.codegeneration.lnodes as L
 from ffcx.codegeneration.C.formatter import Formatter as CFormatter
+from ffcx.codegeneration.C.formatter import math_table
 
 if sys.version_info >= (3, 12):
     from typing import override
 else:
     from typing_extensions import override
 
-# Functions with std:: overloads for real and complex arguments
-_std_functions = {
-    "sqrt": "std::sqrt",
+# Most functions have the name of C's function for double, with overloads
+_functions = {name: f"std::{c_name}" for name, c_name in math_table["float64"].items()} | {
     "abs": "std::abs",
-    "cos": "std::cos",
-    "sin": "std::sin",
-    "tan": "std::tan",
-    "acos": "std::acos",
-    "asin": "std::asin",
-    "atan": "std::atan",
-    "cosh": "std::cosh",
-    "sinh": "std::sinh",
-    "tanh": "std::tanh",
-    "acosh": "std::acosh",
-    "asinh": "std::asinh",
-    "atanh": "std::atanh",
-    "power": "std::pow",
-    "exp": "std::exp",
-    "ln": "std::log",
     "real": "std::real",
     "imag": "std::imag",
     "conj": "ffcx_conj",
-}
-
-# Functions of real arguments only. The Bessel functions are POSIX, not
-# C++, so are not in std::.
-_real_functions = {
-    "erf": "std::erf",
-    "atan2": "std::atan2",
-    "min_value": "std::fmin",
-    "max_value": "std::fmax",
+    # The Bessel functions are POSIX, not C++, so are not in std::
     "bessel_y": "yn",
     "bessel_j": "jn",
 }
 
+# Functions without overloads for complex arguments
+_real_functions = {"erf", "atan2", "min_value", "max_value", "bessel_y", "bessel_j"}
+
 # Functions that need <cmath>. The others are in <cstdlib> and <complex>,
 # or defined in the generated file.
-cmath_functions = {*_std_functions.values(), *_real_functions.values()} - {
-    "std::abs",
-    "std::real",
-    "std::imag",
-    "ffcx_conj",
-}
+cmath_functions = {*_functions.values()} - {"std::abs", "std::real", "std::imag", "ffcx_conj"}
 
 
 class Formatter(CFormatter):
@@ -76,31 +52,14 @@ class Formatter(CFormatter):
     precision too, unless the kernel has a complex literal.
     """
 
-    @property
     @override
-    def is_template(self) -> bool:
-        """Whether kernels are function templates over the scalar type."""
-        return np.issubdtype(self.scalar_type, np.complexfloating)
-
-    @property
-    @override
-    def scalar_name(self) -> str:
-        """Name of the scalar type in generated code."""
-        return "T" if self.is_template else super().scalar_name
-
-    @property
-    @override
-    def real_name(self) -> str:
-        """Name of the real (geometry) type in generated code."""
-        return "ffcx_real_t<T>" if self.is_template else super().real_name
-
-    @property
-    @override
-    def interface_scalar_name(self) -> str:
-        """Name of the scalar type in the signature of a named kernel."""
-        if not self.is_template:
-            return super().interface_scalar_name
-        return f"std::complex<{self.interface_real_name}>"
+    def __init__(self, dtype: npt.DTypeLike) -> None:
+        """Initialise."""
+        super().__init__(dtype)
+        self.is_template = np.issubdtype(self.scalar_type, np.complexfloating)
+        if self.is_template:
+            self.scalar_name, self.real_name = "T", "ffcx_real_t<T>"
+            self.interface_scalar_name = f"std::complex<{self.interface_real_name}>"
 
     @override
     def kernel_definition(self, definition: str) -> str:
@@ -222,12 +181,9 @@ class Formatter(CFormatter):
             # The order is an integer
             args[0] = self(c.args[0])
 
-        if c.function in _std_functions:
-            return f"{_std_functions[c.function]}({', '.join(args)})"
-
-        if self.is_template:
+        if self.is_template and c.function in _real_functions:
             args = [
                 f"std::real({arg})" if a.dtype == L.DataType.SCALAR else arg
                 for a, arg in zip(c.args, args)
             ]
-        return f"{_real_functions[c.function]}({', '.join(args)})"
+        return f"{_functions[c.function]}({', '.join(args)})"
