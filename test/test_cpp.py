@@ -297,9 +297,26 @@ def test_scalar_copy():
     assert format(L.Assign(a[i], b[i])) == "a[i] = +b[i];\n"
     assert format(L.Assign(a[i], b[i] * x)) == "a[i] = b[i] * x;\n"
     assert format(L.Assign(a[i], x[i])) == "a[i] = x[i];\n"
-    assert format(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
     # Only for kernels that are templates
     assert Formatter(np.float64)(L.Assign(a[i], b[i])) == "a[i] = b[i];\n"
+
+
+def test_scalar_update():
+    """Scalars are updated in the form that compilers optimise better."""
+    format = Formatter(np.complex128)
+    a, b, c = (L.Symbol(name, L.DataType.SCALAR) for name in "abc")
+    x = L.Symbol("x", L.DataType.REAL)
+    i = L.Symbol("i", L.DataType.INT)
+    assert format(L.AssignAdd(a[i], b[i])) == "a[i] = a[i] + b[i];\n"
+    assert format(L.AssignAdd(a[i], L.Sum([b[i] * x, c]))) == "a[i] = a[i] + (b[i] * x + c);\n"
+    # Products
+    assert format(L.AssignAdd(a[i], b[i] * x)) == "a[i] += b[i] * x;\n"
+    assert format(L.AssignAdd(a[i], L.Product([b[i], x, c]))) == "a[i] += b[i] * x * c;\n"
+    # Real numbers
+    assert format(L.AssignAdd(a[i], x)) == "a[i] += x;\n"
+    assert format(L.AssignAdd(x, x)) == "x += x;\n"
+    # Only for kernels that are templates
+    assert Formatter(np.float64)(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
 
 
 @pytest.mark.parametrize("scalar_type", ["complex64", "complex128"])

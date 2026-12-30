@@ -29,23 +29,18 @@ includes ``poisson.cpp``, unless the form contains a complex number such as
 Performance of complex kernels
 ------------------------------
 
-Clang can generate slower code for sums of ``std::complex`` than for sums of
-C complex numbers. Most complex C++ kernels are as fast as C, but in tests on
-an Arm64 CPU a few were 20% to 40% slower at ``-O2``. Allowing Clang to
-reorder floating-point additions removes most of this difference:
+Complex C++ kernels are on average as fast as C kernels, and need no extra
+compiler options. Generated code writes some operations on ``std::complex`` in
+a form that compilers optimise better:
 
-.. code-block:: console
+- ``a = +b`` copies an array entry. GCC does not vectorise ``a = b``, which
+  copies a struct.
+- ``a = a + b`` updates an entry, unless ``b`` is a product. Clang does not
+  vectorise some loops with ``a += b``.
 
-   clang++ -std=c++20 -O2 -ffp-contract=fast \
-       -fassociative-math -fno-signed-zeros -fno-trapping-math -c poisson.cpp
-
-``-ffast-math`` includes the last three options. It has a similar effect, but
-also lets the compiler assume that there are no NaNs or infinities. Either
-choice changes results in their last bits, and also makes C kernels faster.
-See :doc:`compiler-flags` before using them.
-
-GCC does not need extra options. On average, its complex C++ kernels were as
-fast as C at ``-O2`` and ``-O3``, although individual kernels differ.
+In tests on an Arm64 CPU with Clang at ``-O2``, no kernel was more than about
+10% slower than C. Individual kernels can differ more with GCC: one was 20%
+slower at ``-O2``, and 90% slower in single precision at ``-O3``.
 
 Just-in-time compilation
 ------------------------

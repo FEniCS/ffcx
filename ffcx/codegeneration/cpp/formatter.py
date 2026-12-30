@@ -190,6 +190,21 @@ class Formatter(CFormatter):
         return f"{self(expr.lhs)} {expr.op} +{self(expr.rhs)};\n"
 
     @__call__.register
+    def _format_assign_add(self, expr: L.AssignAdd) -> str:
+        """Format an update.
+
+        ``a += b`` stores the real part of a ``std::complex`` before it reads
+        the imaginary part, and ``a = a + b`` reads both parts first, as C
+        does. Clang can fail to vectorise the first form. GCC generates slower
+        code for the second form if ``b`` is a product.
+        """
+        is_product = isinstance(expr.rhs, L.Mul | L.Product)
+        is_scalar = expr.lhs.dtype == expr.rhs.dtype == L.DataType.SCALAR
+        if not self.is_template or not is_scalar or is_product:
+            return super().__call__(expr)
+        return self(L.Assign(expr.lhs, L.Add(expr.lhs, expr.rhs)))
+
+    @__call__.register
     def _format_kernel_call(self, call: L.CallOp) -> str:
         """Format a call to a (sub-)kernel."""
         # The arguments are pointers, possibly advanced by an integer offset
