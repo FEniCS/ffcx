@@ -1,4 +1,5 @@
 import importlib
+import re
 
 import basix.ufl
 import numpy as np
@@ -7,10 +8,13 @@ import ufl
 from cffi import FFI
 
 import ffcx.codegeneration.jit
+from ffcx.codegeneration import integral_generator
 from ffcx.codegeneration import lnodes as L
 from ffcx.codegeneration.C import Formatter
 from ffcx.codegeneration.integral_generator import _library_calls
 from ffcx.codegeneration.utils import dtype_to_c_type
+from ffcx.compiler import compile_ufl_objects
+from ffcx.options import get_options
 
 
 def _power_lnode(exponent):
@@ -82,6 +86,28 @@ def test_atan2_matches_scalar_type(dtype, function):
     call = L.ufl_to_lnodes(op, y, x)
     assert Formatter(dtype=dtype)(call) == f"{function}(y, x)"
     assert _library_calls(call) == [call]
+
+
+@pytest.mark.parametrize("dtype", ["float64", "complex128"])
+def test_isolated_atan2_numba(dtype, monkeypatch):
+    """atan2 moved out of the evaluation loop gives valid, real-valued Numba code."""
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    x = ufl.SpatialCoordinate(domain)
+    # exp, cos and atan2 share arguments, and sin takes the value of atan2
+    theta = ufl.atan2(x[1], x[0])
+    f = ufl.exp(x[0]) * ufl.cos(x[1]) * ufl.sin(theta)
+    form = f * ufl.inner(u, v) * ufl.dx(degree=8)
+
+    options = get_options({"scalar_type": dtype, "language": "numba"})
+    code, _ = compile_ufl_objects([form], options=options)
+    source = "\n".join(code)
+    compile(source, "kernel", "exec")
+    declarations = re.findall(r"call_value\d+ = np\.empty.*", source)
+    assert len(declarations) == 4
+    assert all("np.float64" in line for line in declarations)
 
 
 @pytest.mark.parametrize("dtype", ("float32", "float64", "intc"))
