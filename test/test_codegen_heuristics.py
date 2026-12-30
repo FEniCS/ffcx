@@ -9,12 +9,14 @@ import re
 
 import basix
 import basix.ufl
+import numpy as np
 import pytest
 import ufl
 
 import ffcx.codegeneration.integral_generator as integral_generator
 import ffcx.codegeneration.jit
 import ffcx.codegeneration.lnodes as L
+import ffcx.options
 from ffcx.codegeneration.definitions import _should_unroll_coordinate_dofs
 from ffcx.codegeneration.integral_generator import (
     _UNSUPPORTED_VECTOR_MATH_MIN_CONTRACTION_WORK,
@@ -30,6 +32,7 @@ from ffcx.codegeneration.optimizer import (
     reciprocal_cse_statements,
     scalar_declaration_names,
 )
+from ffcx.compiler import compile_ufl_objects
 from ffcx.ir.representationutils import QuadratureRule
 
 
@@ -198,9 +201,9 @@ def test_licm_single_factor(axis):
 def test_library_calls_leave_the_evaluation_loop(compile_args, monkeypatch):
     """A library math call moves to a loop of its own, so evaluation can vectorise."""
     # The evaluation loop of this small contraction is only split on a host
-    # whose compiler can call vector math functions
-    monkeypatch.setattr(integral_generator.sys, "platform", "linux")
-    monkeypatch.setattr(integral_generator.platform, "machine", lambda: "x86_64")
+    # whose compiler can call vector math functions. Patch the host check, not
+    # the global sys.platform, which the JIT compilation below depends on.
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
     element = basix.ufl.element("Lagrange", "tetrahedron", 2, shape=(3,))
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "tetrahedron", 1, shape=(3,)))
     space = ufl.FunctionSpace(domain, element)
@@ -238,3 +241,65 @@ def test_outer_loops_keep_long_inner_loops_vectorised(compile_args):
     assert "FFCX_NO_VECTORIZE\nfor (int iq" in source(f * v * ufl.dx)
     # Four dofs: vectorising across points remains Clang's choice
     assert "FFCX_NO_VECTORIZE" not in source(g * w * ufl.dx)
+
+
+@pytest.mark.parametrize("measure, dtype", [(ufl.dx, "double"), (ufl.ds, "double _Complex")])
+def test_shared_factor_is_complex_only_when_needed(measure, dtype):
+    """A factor shared by all blocks is real if it only has geometry and weights.
+
+    Point integrals have no geometry factor, so there the coefficient
+    multiplying both blocks is shared.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "interval", 1, shape=(2,)))
+    f, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    form = f[0] * ufl.inner(f, v) * measure
+
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]
+
+
+@pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
+def test_shared_integer_factor_is_real(scalar_type):
+    """An integer factor shared by all blocks is not stored as an int, which it can overflow."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "interval", 1, shape=(2,)))
+    f, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    form = 210000000000 * ufl.inner(f, v) * ufl.ds
+
+    options = ffcx.options.get_options({"scalar_type": scalar_type})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    assert re.findall(r"^\s*(\w+) fwscale0;", implementation, re.M) == ["double"]
+
+
+def test_conjugate_of_real_factor_is_dropped():
+    """Symmetric geometry factors are found for complex scalars too."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2))
+    f, u, v = ufl.Coefficient(space), ufl.TrialFunction(space), ufl.TestFunction(space)
+
+    def source(form, scalar_type):
+        options = ffcx.options.get_options({"scalar_type": scalar_type})
+        (_, implementation), _ = compile_ufl_objects([form], options)
+        return implementation
+
+    laplace = ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+    num_tables = [source(laplace, s).count("double RI_") for s in ("float64", "complex128")]
+    assert num_tables == [3, 3]
+    # The conjugate of a coefficient is kept
+    assert "conj(w0)" in source(ufl.inner(u, f * v) * ufl.dx, "complex128")
+    # The square root is evaluated as a complex function, and can be imaginary
+    assert "conj(" in source(ufl.inner(u, ufl.sqrt(abs(f) - 2) * v) * ufl.dx, "complex128")
+
+
+def test_function_of_real_operands_is_real_in_expression():
+    """Expressions use the real function where the conjugate is dropped."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    v = ufl.TestFunction(ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 1)))
+    x = ufl.SpatialCoordinate(domain)
+    expression = (ufl.conj(ufl.sqrt(x[0] + 1) * v), np.array([[0.3, 0.3]]))
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([expression], options)
+    assert re.search(r"double \w+ = sqrt\(", implementation)
+    assert "csqrt" not in implementation

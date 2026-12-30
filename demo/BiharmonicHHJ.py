@@ -13,6 +13,7 @@ from ufl import (
     Mesh,
     TestFunctions,
     TrialFunctions,
+    adjoint,
     dot,
     dS,
     ds,
@@ -33,16 +34,11 @@ p_space = FunctionSpace(domain, P)
 (tau, v) = TestFunctions(mixed_space)
 f = Coefficient(p_space)
 
-
-def b(sigma, v):
-    """The form b."""
-    n = FacetNormal(domain)
-    return (
-        inner(sigma, grad(grad(v))) * dx
-        - dot(dot(sigma("+"), n("+")), n("+")) * jump(grad(v), n) * dS
-        - dot(dot(sigma, n), n) * dot(grad(v), n) * ds
-    )
-
-
-a = inner(sigma, tau) * dx - b(tau, u) + b(sigma, v)
-L = f * v * dx
+n = FacetNormal(domain)
+b = (
+    inner(sigma, grad(grad(v))) * dx
+    - inner(dot(dot(sigma("+"), n("+")), n("+")), jump(grad(v), n)) * dS
+    - inner(dot(dot(sigma, n), n), dot(grad(v), n)) * ds
+)
+a = inner(sigma, tau) * dx - adjoint(b) + b
+L = inner(f, v) * dx
