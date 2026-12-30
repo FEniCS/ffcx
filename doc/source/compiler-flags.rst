@@ -86,6 +86,11 @@ and the ``ARCHFLAGS``, ``CC``, ``CFLAGS``, ``CPPFLAGS``, ``LDFLAGS`` and
 of them produces a different cached module. Use ``cffi_verbose=True`` to
 see the compiler invocation.
 
+Set these variables to the same values on every MPI process, and when
+reusing a cache that was filled earlier. A process with different values
+does not find the cached module and compiles its own. Launchers may not
+forward the environment to other nodes.
+
 C compiler arguments are separate from FFCx code-generation options such
 as ``scalar_type`` and ``sum_factorization``, which belong in the
 ``options`` dictionary. :doc:`sum-factorisation` is used by default
