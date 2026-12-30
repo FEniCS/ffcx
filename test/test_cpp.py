@@ -123,22 +123,26 @@ def test_forms(dtype, compile_args):
 
 @pytest.mark.parametrize("dtype", dtypes)
 def test_isolated_library_calls(dtype, compile_args, monkeypatch):
-    """Library calls moved out of a loop store real results as real numbers."""
+    """Library calls moved out of a loop have the type of their arguments."""
     # By default only on hosts whose compiler can call vector math functions
     monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
-    g = ufl.exp(x[0] + 1) * ufl.exp(k * x[1]) * ufl.grad(f)
-    form = ufl.inner(g, ufl.grad(v)) * ufl.dx(metadata={"quadrature_degree": 8})
+    # Real calls in complex kernels, and a power with an integer base
+    calls = [ufl.exp(x[0] + 1) * ufl.exp(k * x[1]), ufl.exp(x[0] + 1) * 2 ** (k * x[0])]
+    dx = ufl.dx(metadata={"quadrature_degree": 8})
+    forms = [ufl.inner(g * ufl.grad(f), ufl.grad(v)) * dx for g in calls]
 
-    A = []
+    results = []
     for language in ("C", "C++"):
-        (compiled,), module, (_, source) = compile_forms(
-            [form],
+        objs, module, (_, source) = compile_forms(
+            forms,
             options={"scalar_type": dtype, "language": language},
             cffi_extra_compile_args=compile_args,
         )
-        assert "call_value1" in source
-        A.append(tabulate(compiled.form_integrals[0], module, dtype, 6))
-    assert_close(*A)
+        assert len(re.findall(r"call_value\d\[iq\] = .*exp", source)) == 3
+        assert len(re.findall(r"call_value\d\[iq\] = .*pow", source)) == 1
+        results.append([tabulate(obj.form_integrals[0], module, dtype, 6) for obj in objs])
+    for A, B in zip(*results, strict=True):
+        assert_close(A, B)
 
 
 @pytest.mark.parametrize("language", ["C", "C++", "numba"])
@@ -151,25 +155,6 @@ def test_isolated_library_call_integer_argument(language, monkeypatch):
     # The array is declared before it is assigned to
     declaration = next(line for line in code[-1].splitlines() if "call_value0" in line)
     assert ("float64" if language == "numba" else "double") in declaration
-
-
-@pytest.mark.parametrize("dtype", dtypes)
-def test_isolated_power_integer_base(dtype, compile_args, monkeypatch):
-    """A power with an integer base has the type of its exponent."""
-    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
-    g = ufl.exp(x[0] + 1) * 2 ** (k * x[0]) * ufl.grad(f)
-    form = ufl.inner(g, ufl.grad(v)) * ufl.dx(metadata={"quadrature_degree": 8})
-
-    A = []
-    for language in ("C", "C++"):
-        (compiled,), module, (_, source) = compile_forms(
-            [form],
-            options={"scalar_type": dtype, "language": language},
-            cffi_extra_compile_args=compile_args,
-        )
-        assert re.search(r"call_value\d\[iq\] = .*pow", source)
-        A.append(tabulate(compiled.form_integrals[0], module, dtype, 6))
-    assert_close(*A)
 
 
 @pytest.mark.parametrize("dtype", dtypes)
@@ -337,30 +322,34 @@ def test_uninitialised_arrays(scalar_type):
 
 
 def test_scalar_copy():
-    """Scalars are copied in the form that GCC optimises well."""
+    """Scalars are copied by value, which compilers optimise better."""
     format = Formatter(np.complex128)
     a, b = (L.Symbol(name, L.DataType.SCALAR) for name in "ab")
     x = L.Symbol("x", L.DataType.REAL)
     i = L.Symbol("i", L.DataType.INT)
-    assert format(L.Assign(a[i], b[i])) == "a[i] = ffcx_copy(b[i]);\n"
+    assert format(L.Assign(a[i], b[i])) == "a[i] = +b[i];\n"
     assert format(L.Assign(a[i], b[i] * x)) == "a[i] = b[i] * x;\n"
     assert format(L.Assign(a[i], x[i])) == "a[i] = x[i];\n"
-    assert format(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
     # Only for kernels that are templates
     assert Formatter(np.float64)(L.Assign(a[i], b[i])) == "a[i] = b[i];\n"
 
 
-def test_copy_helper():
-    """The copy helper is defined, outside of extern "C", only if needed."""
-    W = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
-    p, q = ufl.TrialFunction(W), ufl.TestFunction(W)
-    elasticity = ufl.inner(ufl.sym(ufl.grad(p)), ufl.sym(ufl.grad(q))) * ufl.dx
-    for form, copy in ((ufl.inner(f, v) * ufl.dx, False), (elasticity, True)):
-        source = cpp_source([form], "complex128")
-        assert ("= ffcx_copy(" in source) == copy
-        assert ("#include <type_traits>" in source) == copy
-        assert ("T ffcx_copy(" in source) == copy
-        assert not copy or source.index("T ffcx_copy(") < source.index('extern "C"')
+def test_scalar_update():
+    """Scalars are updated in the form that compilers optimise better."""
+    format = Formatter(np.complex128)
+    a, b, c = (L.Symbol(name, L.DataType.SCALAR) for name in "abc")
+    x = L.Symbol("x", L.DataType.REAL)
+    i = L.Symbol("i", L.DataType.INT)
+    assert format(L.AssignAdd(a[i], b[i])) == "a[i] = a[i] + b[i];\n"
+    assert format(L.AssignAdd(a[i], L.Sum([b[i] * x, c]))) == "a[i] = a[i] + (b[i] * x + c);\n"
+    # Products
+    assert format(L.AssignAdd(a[i], b[i] * x)) == "a[i] += b[i] * x;\n"
+    assert format(L.AssignAdd(a[i], L.Product([b[i], x, c]))) == "a[i] += b[i] * x * c;\n"
+    # Real numbers
+    assert format(L.AssignAdd(a[i], x)) == "a[i] += x;\n"
+    assert format(L.AssignAdd(x, x)) == "x += x;\n"
+    # Only for kernels that are templates
+    assert Formatter(np.float64)(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
 
 
 @pytest.mark.parametrize("scalar_type", ["complex64", "complex128"])

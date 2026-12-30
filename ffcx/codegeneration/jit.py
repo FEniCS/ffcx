@@ -7,12 +7,16 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import logging
 import os
+import platform
 import re
+import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -163,14 +167,14 @@ def get_cached_module(
         )
 
 
-# Name and standard of the languages that can be compiled, by source suffix
-_languages = {".c": ("C", "c17"), ".cpp": ("C++", "c++20")}
+# Standard of the languages that can be compiled, by source suffix
+_standards = {".c": "c17", ".cpp": "c++20"}
 
 
 def _source_suffix(options: Options) -> str:
     """Return the suffix of the generated source, which selects the compiler."""
     suffix = import_module(get_language(options)).file.suffixes[-1]
-    if suffix not in _languages:
+    if suffix not in _standards:
         raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
     return suffix
 
@@ -183,6 +187,43 @@ _BUILD_VARIABLES = {
     ".c": _C_VARIABLES,
     ".cpp": (*_C_VARIABLES, "CXX", "CXXFLAGS", "LDCXXSHARED"),
 }
+
+
+# Flags that select the CPU of the machine that compiles, e.g.
+# -march=native, -mcpu=native and -xHost (Intel)
+_HOST_CPU_FLAG = re.compile(r"=native\b|[-/]Q?xHost\b")
+
+# Entries of /proc/cpuinfo that identify the type of a CPU and its
+# instruction sets. The names depend on the architecture.
+_CPUINFO_KEYS = {
+    "vendor_id",
+    "cpu family",
+    "model",
+    "flags",
+    "CPU implementer",
+    "CPU part",
+    "Features",
+    "features",
+    "cpu",
+    "isa",
+    "uarch",
+}
+
+
+@functools.cache
+def _host_cpu() -> str:
+    """Identify the type of the host CPU and its instruction sets."""
+    cpu = ""
+    if sys.platform == "linux":
+        with open("/proc/cpuinfo") as f:
+            # The first block describes the first core
+            core = itertools.takewhile(str.strip, f)
+            cpu = "".join(x for x in core if x.partition(":")[0].strip() in _CPUINFO_KEYS)
+    elif sys.platform == "darwin":
+        # The model name implies the instruction sets
+        command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
+        cpu = subprocess.run(command, capture_output=True, text=True).stdout.strip()
+    return cpu or platform.processor()
 
 
 def _compilation_signature(
@@ -199,13 +240,22 @@ def _compilation_signature(
     - The build variables select the compiler and its flags. They are read
       from the environment, not from ``sysconfig``, where setuptools
       rewrites them on macOS.
+    - The host CPU is included only if a flag selects it, e.g.
+      ``-march=native``. The flag is the same on every machine, but the
+      compiled code may not run on a different CPU. Without such a flag,
+      machines with different CPUs can share modules.
     """
+    variables = [os.environ.get(name) for name in _BUILD_VARIABLES[_source_suffix(options)]]
+    # setuptools also uses the flags that Python was built with
+    flags = str([cffi_extra_compile_args, variables, sysconfig.get_config_var("CFLAGS")])
+    host_cpu = _host_cpu() if _HOST_CPU_FLAG.search(flags) else ""
     return (
         str(cffi_extra_compile_args)
         + str(cffi_debug)
         + sysconfig.get_platform()
         + str(sysconfig.get_config_var("EXT_SUFFIX"))
-        + str([os.environ.get(name) for name in _BUILD_VARIABLES[_source_suffix(options)]])
+        + str(variables)
+        + host_cpu
     )
 
 
@@ -423,7 +473,7 @@ def _compile_objects(
         ufl_objects, namespace=module_name, options=options, visualise=visualise
     )
     source_suffix = suffixes[-1]
-    language, std = _languages[source_suffix]
+    std = _standards[source_suffix]
     code_body = code[1]
 
     # Raise error immediately prior to compilation if no support for C99
@@ -468,7 +518,7 @@ def _compile_objects(
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     logger.info(79 * "#")
-    logger.info(f"Calling JIT {language} compiler")
+    logger.info(f"Calling JIT {options['language']} compiler")
     logger.info(79 * "#")
 
     t0 = time.time()

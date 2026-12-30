@@ -207,6 +207,59 @@ def test_signature_depends_on_build_variables(name, language, monkeypatch):
     assert len(signatures) == (1 if language == "C" and name in _CXX_VARIABLES else 3)
 
 
+@pytest.mark.parametrize("language", ["C", "C++"])
+@pytest.mark.parametrize(
+    "args, env, python, host",
+    [
+        (["-march=native"], {}, "", ["C", "C++"]),
+        (["-mcpu=native"], {}, "", ["C", "C++"]),
+        (["-xHost"], {}, "", ["C", "C++"]),
+        ([], {"CFLAGS": "-g -march=native"}, "", ["C", "C++"]),
+        ([], {"CXXFLAGS": "-g -march=native"}, "", ["C++"]),
+        ([], {}, "-g -march=native", ["C", "C++"]),
+        (["-O2", "-march=haswell"], {"CFLAGS": "-O2"}, "-O2", []),
+    ],
+)
+def test_signature_depends_on_host_cpu(args, env, python, host, language, monkeypatch):
+    """Code for the host CPU must not be reused on a different CPU.
+
+    The flag can be an argument, or in the flags of the environment for
+    the ``language`` or in the ``CFLAGS`` of Python. Code for any other
+    target can be shared between CPUs. ``host`` lists the languages that
+    are compiled for the host CPU.
+    """
+    jit = ffcx.codegeneration.jit
+    options = ffcx.options.get_options({"language": language})
+    for name in _C_VARIABLES + _CXX_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    real = sysconfig.get_config_var
+    monkeypatch.setattr(
+        sysconfig, "get_config_var", lambda name: python if name == "CFLAGS" else real(name)
+    )
+
+    signatures = set()
+    for cpu in ("first", "second"):
+        monkeypatch.setattr(jit, "_host_cpu", lambda cpu=cpu: cpu)
+        signatures.add(jit._compilation_signature(args, False, options))
+    assert len(signatures) == (2 if language in host else 1)
+
+
+def test_host_cpu():
+    """The CPU can be identified on the platform that runs the tests."""
+    assert ffcx.codegeneration.jit._host_cpu()
+
+
+def test_host_cpu_linux(monkeypatch):
+    """The CPU type and features identify a CPU, but not its current state."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    core = "processor\t: 0\nmodel\t\t: 85\ncpu MHz\t\t: 1200\nflags\t\t: fma avx2\n\n"
+    with mock.patch("builtins.open", mock.mock_open(read_data=2 * core)):
+        cpu = ffcx.codegeneration.jit._host_cpu.__wrapped__()
+    assert cpu == "model\t\t: 85\nflags\t\t: fma avx2\n"
+
+
 @pytest.mark.parametrize("module", [basix, ufl])
 def test_signature_depends_on_dependency_version(module):
     element = basix.ufl.element("Lagrange", "triangle", 1)

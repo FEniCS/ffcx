@@ -157,31 +157,12 @@ class Formatter(FormatterInterface):
         """Initialise."""
         self.scalar_type = np.dtype(dtype)
         self.real_type = dtype_to_scalar_dtype(dtype)
-
-    @property
-    def scalar_name(self) -> str:
-        """Name of the scalar type in generated code."""
-        return self.interface_scalar_name
-
-    @property
-    def real_name(self) -> str:
-        """Name of the real (geometry) type in generated code."""
-        return self.interface_real_name
-
-    @property
-    def interface_scalar_name(self) -> str:
-        """Name of the scalar type in the signature of a named kernel."""
-        return dtype_to_c_type(self.scalar_type)
-
-    @property
-    def interface_real_name(self) -> str:
-        """Name of the real (geometry) type in the signature of a named kernel."""
-        return dtype_to_c_type(self.real_type)
-
-    @property
-    def is_template(self) -> bool:
-        """Whether kernels are function templates over the scalar type."""
-        return False
+        # Whether kernels are function templates over the scalar type
+        self.is_template = False
+        # Names of the scalar and real (geometry) types in generated code, and
+        # in the signature of a named kernel
+        self.scalar_name = self.interface_scalar_name = dtype_to_c_type(self.scalar_type)
+        self.real_name = self.interface_real_name = dtype_to_c_type(self.real_type)
 
     def kernel_definition(self, definition: str) -> str:
         """Finish the definition of a kernel."""

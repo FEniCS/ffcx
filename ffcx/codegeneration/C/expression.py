@@ -11,7 +11,7 @@ import logging
 import textwrap
 
 from ffcx.codegeneration.backend import FFCXBackend
-from ffcx.codegeneration.C import expression_template
+from ffcx.codegeneration.C import expression_template, integral_template
 from ffcx.codegeneration.C.formatter import Formatter
 from ffcx.codegeneration.common import template_keys
 from ffcx.codegeneration.expression_generator import ExpressionGenerator
@@ -55,11 +55,11 @@ def generator(
     parts = eg.generate()
 
     format = formatter(options["scalar_type"])
-    kernel = expression_template.kernel.format(
-        factory_name=factory_name,
-        tabulate_expression=textwrap.indent(format(parts), "  "),
+    kernel = integral_template.kernel.format(
+        kernel_name=f"tabulate_tensor_{factory_name}",
         scalar_type=format.scalar_name,
         geom_type=format.real_name,
+        tabulate_tensor=textwrap.indent(format(parts), "  "),
     )
     d["kernel"] = format.kernel_definition(f"static {kernel}" if ir.is_sub_kernel else kernel)
 

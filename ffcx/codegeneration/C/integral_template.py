@@ -9,6 +9,7 @@ extern ufcx_integral {factory_name};
 {kernel_declaration}
 """
 
+# Also used for expressions
 kernel = """void {kernel_name}({scalar_type}* restrict A,
                    const {scalar_type}* restrict w,
                    const {scalar_type}* restrict c,
