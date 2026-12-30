@@ -46,7 +46,9 @@ def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str, str]
 
     cmath = ["cmath"] if any(used(f"{name}(") for name in cmath_functions) else []
     cstddef = ["cstddef"] if used("std::byte") else []
-    complex_, type_traits, preamble = [], [], ""
+    complex_: list[str] = []
+    type_traits: list[str] = []
+    preamble = ""
     if np.issubdtype(options["scalar_type"], np.complexfloating):
         # Named complex kernels are declared in terms of std::complex
         complex_ = ["complex"]
