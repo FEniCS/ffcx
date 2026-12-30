@@ -1,7 +1,7 @@
 Compiler flags
 ==============
 
-FFCx generates C kernels. The C compiler flags used to build those kernels
+FFCx generates C kernels by default. The C compiler flags used to build those kernels
 can have a substantial effect on performance. Set these flags through the
 JIT compilation interface, or through your build system when compiling
 generated C files.
@@ -122,7 +122,7 @@ corresponding file setting.
 Compiling generated C files
 ---------------------------
 
-The ``ffcx`` command generates C source and header files. Apply compiler
+By default, the ``ffcx`` command generates C source and header files. Apply compiler
 flags when building that source, for example in a CMake target:
 
 .. code-block:: cmake

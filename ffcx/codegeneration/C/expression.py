@@ -66,7 +66,6 @@ def generator(
     if ir.is_sub_kernel:
         # Called by name from the kernels that hold the proxy coefficient,
         # which are generated after it in the same file, so nothing is declared.
-        d = {key: d[key] for key in template_keys(expression_template.sub_kernel)}
         return "", expression_template.sub_kernel.format_map(d)
 
     if len(ir.original_coefficient_positions) > 0:
