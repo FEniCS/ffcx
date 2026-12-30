@@ -44,7 +44,7 @@ root_logger = logging.getLogger()
 # Declarations of ufcx.h for CFFI. The complex types are declared as _Complex,
 # which CFFI supports on all platforms, also where the compiler sees the
 # structs of ufcx.h.
-_ufcx_h = (Path(__file__).parent / "ufcx.h").read_text()
+_ufcx_h = Path(get_include_path(), "ufcx.h").read_text()
 _UFCX_DECL = (
     "typedef float _Complex ufcx_complex64;\ntypedef double _Complex ufcx_complex128;\n"
     + _ufcx_h.split("// <HEADER_DECL>")[1].split("// </HEADER_DECL>")[0]
@@ -311,11 +311,7 @@ def compile_forms(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
-        decl = _UFCX_DECL
-
-        form_template = "extern ufcx_form {name};\n"
-        for name in form_names:
-            decl += form_template.format(name=name)
+        decl = _UFCX_DECL + "".join(f"extern ufcx_form {name};\n" for name in form_names)
 
         impl = _compile_objects(
             decl,
@@ -391,11 +387,7 @@ def compile_expressions(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
-        decl = _UFCX_DECL
-
-        expression_template = "extern ufcx_expression {name};\n"
-        for name in expr_names:
-            decl += expression_template.format(name=name)
+        decl = _UFCX_DECL + "".join(f"extern ufcx_expression {name};\n" for name in expr_names)
 
         impl = _compile_objects(
             decl,
