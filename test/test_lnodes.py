@@ -230,3 +230,13 @@ def test_float_literals_suffixed_for_float_real_type(dtype, suffix):
 
     # Integer literals are never suffixed
     assert fmt(L.LiteralInt(2)) == "2"
+
+
+@pytest.mark.parametrize(
+    "dtype,function",
+    [("float32", "erff"), ("complex64", "erff"), ("float64", "erf"), ("complex128", "erf")],
+)
+def test_erf_matches_real_type(dtype, function):
+    """The error function is called at the precision of the real type."""
+    call = L.MathFunction("erf", [L.Symbol("x", L.DataType.SCALAR)])
+    assert Formatter(np.dtype(dtype))(call) == f"{function}(x)"
