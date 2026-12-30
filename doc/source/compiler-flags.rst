@@ -33,10 +33,13 @@ following configurations on representative forms and polynomial degrees:
      - Evaluate when the application's numerical requirements allow it.
 
 On x86-64, ``-march=native`` can also be added to either O3 configuration.
-It can produce binaries that do not run on other processors. Omit it or
-select an explicit CPU target supported by every machine that will run the
-kernel, including machines sharing a JIT cache. Other architectures have
-their own CPU-target options.
+It can produce binaries that do not run on other processors. For generated
+files that you compile yourself, omit it or select an explicit CPU target
+supported by every machine that will run the kernel. The JIT signature
+includes the type of the host CPU when a flag such as ``-march=native``
+selects it, so machines with different CPUs can share a JIT cache and each
+type of CPU compiles its own module. Other architectures have their own
+CPU-target options.
 
 ``-ffp-contract=fast`` permits the compiler to combine multiplication and
 addition into a fused multiply-add (FMA) instruction when the target CPU
