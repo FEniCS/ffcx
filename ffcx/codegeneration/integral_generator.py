@@ -1202,7 +1202,9 @@ class IntegralGenerator:
             return None
         test, trial = indices
         n0, n1 = sizes
-        local = self.new_temp_symbol("A_rows_")
+        # Real in complex kernels too, unless a factor is complex
+        dtype = L.merge_dtypes([L.DataType.REAL, *(rhs.dtype for _, rhs, _ in updates)])
+        local = self.new_temp_symbol("A_rows_", dtype=dtype)
         rows: dict[int, dict[int, L.LExpr]] = {
             row: {o: L.ArrayAccess(local, [L.LiteralInt(k), trial]) for o, k in cols.items()}
             for row, cols in layout[2].items()
@@ -1296,7 +1298,13 @@ class IntegralGenerator:
         rhs = {pq: _map_expressions(updates[blocks[pq]][1], flatten) for pq in kept}
         if any(_references(r, test) or _references(r, trial) for r in rhs.values()):
             return None
-        locals_ = {pq: self.new_temp_symbol("A_block_") for pq in kept}
+        # Real in complex kernels too, unless a factor is complex
+        locals_ = {
+            pq: self.new_temp_symbol(
+                "A_block_", dtype=L.merge_dtypes([L.DataType.REAL, rhs[pq].dtype])
+            )
+            for pq in kept
+        }
         compute = L.ForRange(
             entry,
             0,
@@ -1341,7 +1349,8 @@ class IntegralGenerator:
         bs0, bs1, _ = layout
         test, trial = indices
         n1 = sizes[1]
-        buffer = self.new_temp_symbol("A_row_")
+        dtype = L.merge_dtypes([value.dtype for row in rows.values() for value in row.values()])
+        buffer = self.new_temp_symbol("A_row_", dtype=dtype)
         column = L.Symbol(f"{trial.name}b", L.DataType.INT)
         code: list[L.LNode] = []
         for row in sorted(rows):
