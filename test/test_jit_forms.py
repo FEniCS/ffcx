@@ -3408,3 +3408,46 @@ def test_rules_do_not_share_values_at_their_points(
         [forms[0] + forms[1], *forms], backend, compile_args, tmp_path
     )
     np.testing.assert_allclose(combined, sum(separate), rtol=1e-13)
+
+
+def test_integral_offsets_multiple_facet_types(compile_args):
+    """Integrals that follow one over several facet types are not lost."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "prism", 1, shape=(3,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "prism", 1))
+    v = ufl.TestFunction(V)
+    form = v * ufl.dx + v * ufl.ds(1) + 2 * v * ufl.ds(2) + v * ufl.dP
+
+    compiled_forms, _, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], cffi_extra_compile_args=compile_args
+    )
+    ufcx_form = compiled_forms[0]
+
+    # Cell, exterior facet (2 IDs x 2 facet types), interior facet, vertex, ridge
+    offsets = [ufcx_form.form_integral_offsets[i] for i in range(6)]
+    assert offsets == [0, 1, 5, 5, 6, 6]
+    assert [ufcx_form.form_integral_ids[i] for i in range(6)] == [-1, 1, 1, 2, 2, -1]
+
+    domains = [ufcx_form.form_integrals[i].domain for i in range(6)]
+    facets = {int(basix.CellType.triangle), int(basix.CellType.quadrilateral)}
+    assert domains[0] == int(basix.CellType.prism)
+    assert set(domains[1:3]) == set(domains[3:5]) == facets
+    assert domains[5] == int(basix.CellType.point)
+
+
+@pytest.mark.parametrize("part", ["full", "diagonal"])
+def test_finite_element_hashes(compile_args, part):
+    """Coefficient element hashes start at index `rank`."""
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    e0 = basix.ufl.element("Lagrange", "triangle", 1)
+    e1 = basix.ufl.element("Lagrange", "triangle", 2)
+    V = ufl.FunctionSpace(domain, e0)
+    f = ufl.Coefficient(ufl.FunctionSpace(domain, e1))
+    form = f * ufl.TrialFunction(V) * ufl.TestFunction(V) * ufl.dx
+
+    compiled_forms, _, _ = ffcx.codegeneration.jit.compile_forms(
+        [form], options={"part": part}, cffi_extra_compile_args=compile_args
+    )
+    ufcx_form = compiled_forms[0]
+    assert ufcx_form.rank == (1 if part == "diagonal" else 2)
+    hashes = [ufcx_form.finite_element_hashes[i] for i in range(ufcx_form.rank + 1)]
+    assert hashes == [e0.basix_hash()] * ufcx_form.rank + [e1.basix_hash()]

@@ -1,4 +1,5 @@
 import importlib
+import re
 
 import basix.ufl
 import numpy as np
@@ -7,9 +8,13 @@ import ufl
 from cffi import FFI
 
 import ffcx.codegeneration.jit
+from ffcx.codegeneration import integral_generator
 from ffcx.codegeneration import lnodes as L
 from ffcx.codegeneration.C import Formatter
+from ffcx.codegeneration.integral_generator import _library_calls
 from ffcx.codegeneration.utils import dtype_to_c_type
+from ffcx.compiler import compile_ufl_objects
+from ffcx.options import get_options
 
 
 def _power_lnode(exponent):
@@ -46,6 +51,13 @@ def test_power_expansion_falls_back_to_pow_outside_small_range(exponent):
     assert result.function == "power"
 
 
+@pytest.mark.parametrize("dtype,function", [("complex64", "cpowf"), ("complex128", "cpow")])
+def test_power_real_base_complex_exponent(dtype, function):
+    """A real base raised to a complex exponent is a complex power."""
+    x, k = L.Symbol("x", L.DataType.REAL), L.Symbol("k", L.DataType.SCALAR)
+    assert Formatter(dtype=dtype)(L.MathFunction("power", [x, k])) == f"{function}(x, k)"
+
+
 def test_squared_coefficient_generates_no_pow_call(compile_args):
     """A squared term in a form compiles without a pow() call in the generated code.
 
@@ -64,6 +76,38 @@ def test_squared_coefficient_generates_no_pow_call(compile_args):
         [form], options={"scalar_type": "float64"}, cffi_extra_compile_args=compile_args
     )
     assert "pow(" not in impl
+
+
+@pytest.mark.parametrize("dtype,function", [("float32", "atan2f"), ("float64", "atan2")])
+def test_atan2_matches_scalar_type(dtype, function):
+    """atan2 is called at the precision of the scalar type, and as a library call."""
+    y, x = L.Symbol("y", L.DataType.SCALAR), L.Symbol("x", L.DataType.SCALAR)
+    op = ufl.atan2(ufl.variable(1.0), ufl.variable(2.0))
+    call = L.ufl_to_lnodes(op, y, x)
+    assert Formatter(dtype=dtype)(call) == f"{function}(y, x)"
+    assert _library_calls(call) == [call]
+
+
+@pytest.mark.parametrize("dtype", ["float64", "complex128"])
+def test_isolated_atan2_numba(dtype, monkeypatch):
+    """atan2 moved out of the evaluation loop gives valid, real-valued Numba code."""
+    monkeypatch.setattr(integral_generator, "_supports_vector_math_loop_split", lambda: True)
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    x = ufl.SpatialCoordinate(domain)
+    # exp, cos and atan2 share arguments, and sin takes the value of atan2
+    theta = ufl.atan2(x[1], x[0])
+    f = ufl.exp(x[0]) * ufl.cos(x[1]) * ufl.sin(theta)
+    form = f * ufl.inner(u, v) * ufl.dx(degree=8)
+
+    options = get_options({"scalar_type": dtype, "language": "numba"})
+    code, _ = compile_ufl_objects([form], options=options)
+    source = "\n".join(code)
+    compile(source, "kernel", "exec")
+    declarations = re.findall(r"call_value\d+ = np\.empty.*", source)
+    assert len(declarations) == 4
+    assert all("np.float64" in line for line in declarations)
 
 
 @pytest.mark.parametrize("dtype", ("float32", "float64", "intc"))

@@ -175,8 +175,10 @@ jobs:
           python -m pytest -n auto -m serial --durations=10 dolfinx-src/python/demo/test.py
           python -m pytest -m mpi --num-proc=3 dolfinx-src/python/demo/test.py
 
-      - name: Push test cache and update index
+      # The push after the install step leaves out the packages added directly
+      # to the environment, so PETSc and the test dependencies are pushed here.
+      - name: Push PETSc and test cache, and update index
         if: ${{ !cancelled() && env.IS_TRUSTED == 'true' }}
         run: |
           spack -e ci buildcache push --base-image ubuntu:26.04 --allow-missing --update-index local-buildcache \
-            $TEST_DEPS
+            petsc $TEST_DEPS
