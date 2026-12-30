@@ -6,6 +6,7 @@
 """C++ formatter."""
 
 import sys
+from functools import singledispatchmethod
 
 import numpy as np
 
@@ -75,57 +76,31 @@ class Formatter(CFormatter):
     precision too, unless the kernel has a complex literal.
     """
 
-    # The base method is a singledispatchmethod, called in the same way
-    @override
-    def __call__(self, obj: L.LNode) -> str:  # pyrefly: ignore[bad-override]
-        """Format an L Node."""
-        if isinstance(obj, L.MathFunction):
-            return self._format_math_function(obj)
-        if isinstance(obj, L.CallOp):
-            return self._format_kernel_call(obj)
-        if isinstance(obj, L.ArrayDecl) and self._is_complex:
-            if obj.values is None and obj.symbol.dtype == L.DataType.SCALAR:
-                return self._format_uninitialised_array(obj)
-        if isinstance(obj, L.Assign | L.AssignAdd) and self._is_complex:
-            if obj.lhs.dtype == L.DataType.SCALAR:
-                return self._format_scalar_assignment(obj)
-        return super().__call__(obj)
-
     @property
-    def _is_complex(self) -> bool:
+    @override
+    def is_template(self) -> bool:
+        """Whether kernels are function templates over the scalar type."""
         return np.issubdtype(self.scalar_type, np.complexfloating)
 
     @property
     @override
     def scalar_name(self) -> str:
         """Name of the scalar type in generated code."""
-        return "T" if self._is_complex else super().scalar_name
-
-    @property
-    @override
-    def interface_scalar_name(self) -> str:
-        """Name of the scalar type in the signature of a named kernel."""
-        if not self._is_complex:
-            return super().scalar_name
-        return f"std::complex<{self.interface_real_name}>"
+        return "T" if self.is_template else super().scalar_name
 
     @property
     @override
     def real_name(self) -> str:
         """Name of the real (geometry) type in generated code."""
-        return "ffcx_real_t<T>" if self._is_complex else super().real_name
+        return "ffcx_real_t<T>" if self.is_template else super().real_name
 
     @property
     @override
-    def interface_real_name(self) -> str:
-        """Name of the real (geometry) type in the signature of a named kernel."""
-        return super().real_name
-
-    @property
-    @override
-    def is_template(self) -> bool:
-        """Whether kernels are function templates over the scalar type."""
-        return self._is_complex
+    def interface_scalar_name(self) -> str:
+        """Name of the scalar type in the signature of a named kernel."""
+        if not self.is_template:
+            return super().interface_scalar_name
+        return f"std::complex<{self.interface_real_name}>"
 
     @override
     def kernel_definition(self, definition: str) -> str:
@@ -138,7 +113,7 @@ class Formatter(CFormatter):
     @override
     def kernel_declaration(self, name: str) -> str:
         """Declare a kernel."""
-        if not self._is_complex:
+        if not self.is_template:
             return super().kernel_declaration(name)
         # The kernel type in ufcx.h is not in terms of std::complex. Qualify
         # the pointers as in the definition: __restrict is part of the
@@ -154,7 +129,7 @@ class Formatter(CFormatter):
     @override
     def kernel_pointer(self, name: str) -> str:
         """Pointer to a kernel, of the type held by the UFCx structs."""
-        if not self._is_complex:
+        if not self.is_template:
             return super().kernel_pointer(name)
         # std::complex has the same layout as the complex types of ufcx.h
         kernel = f"{name}<{self.interface_scalar_name}>"
@@ -180,13 +155,23 @@ class Formatter(CFormatter):
             return f"static_cast<{self.real_name}>({self(operand)})"
         return self(operand)
 
-    def _format_uninitialised_array(self, arr: L.ArrayDecl) -> str:
-        """Format the declaration of a scalar array without values.
+    @singledispatchmethod
+    @override
+    def __call__(self, obj: L.LNode) -> str:
+        """Format an L Node, as in C unless there is a handler below."""
+        return super().__call__(obj)
 
-        The constructor of ``std::complex`` would set the array to zero, so
-        declare storage for it. The array is a reference rather than a
-        pointer to keep its size, which GCC uses to vectorise loops.
+    @__call__.register
+    def _format_array_decl(self, arr: L.ArrayDecl) -> str:
+        """Format an array declaration.
+
+        The constructor of ``std::complex`` would set an array without
+        values to zero, so declare storage for it. The array is a reference
+        rather than a pointer to keep its size, which GCC uses to vectorise
+        loops.
         """
+        if not self.is_template or arr.values is not None or arr.symbol.dtype != L.DataType.SCALAR:
+            return super().__call__(arr)
         T, name = self.scalar_name, self(arr.symbol)
         dims = "".join(f"[{i}]" for i in arr.sizes)
         return (
@@ -194,14 +179,18 @@ class Formatter(CFormatter):
             f"{T} (&{name}){dims} = reinterpret_cast<{T} (&){dims}>({name}_storage);\n"
         )
 
-    def _format_scalar_assignment(self, expr: L.Assign | L.AssignAdd) -> str:
-        """Format an assignment to a scalar.
+    @__call__.register(L.Assign)
+    @__call__.register(L.AssignAdd)
+    def _format_assignment(self, expr: L.Assign | L.AssignAdd) -> str:
+        """Format an assignment.
 
         Compilers can generate slower code for ``std::complex`` than for C's
         complex types. For work arrays, operating on the real and imaginary
         parts avoids this: Clang is slower for ``a += b``, and GCC for a copy.
         For the element tensor ``A``, ``+=`` is the faster form.
         """
+        if not self.is_template or expr.lhs.dtype != L.DataType.SCALAR:
+            return super().__call__(expr)
         lhs, rhs = self._format_operands(expr.lhs, expr.rhs)
         if isinstance(expr, L.AssignAdd):
             if isinstance(expr.lhs, L.ArrayAccess) and expr.lhs.array.name != "A":
@@ -210,6 +199,7 @@ class Formatter(CFormatter):
             rhs = f"ffcx_copy({rhs})"
         return f"{lhs} {expr.op} {rhs};\n"
 
+    @__call__.register
     def _format_kernel_call(self, call: L.CallOp) -> str:
         """Format a call to a (sub-)kernel."""
         # The arguments are pointers, possibly advanced by an integer offset
@@ -219,6 +209,7 @@ class Formatter(CFormatter):
         ]
         return f"tabulate_tensor_{call.func}({', '.join(args)});\n"
 
+    @__call__.register
     def _format_math_function(self, c: L.MathFunction) -> str:
         """Format a call to a mathematical function."""
         args = [self._format_real(arg) for arg in c.args]
@@ -229,7 +220,7 @@ class Formatter(CFormatter):
         if c.function in _std_functions:
             return f"{_std_functions[c.function]}({', '.join(args)})"
 
-        if self._is_complex:
+        if self.is_template:
             args = [
                 f"std::real({arg})" if a.dtype == L.DataType.SCALAR else arg
                 for a, arg in zip(c.args, args)

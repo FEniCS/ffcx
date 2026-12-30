@@ -73,21 +73,15 @@ def generator(
     # Format code as string
     body = textwrap.indent(format(parts), "  ")
 
-    # Generate generic FFCx code snippets and add specific parts
-    code = {}
-
     if len(ir.enabled_coefficients) > 0:
         values = ", ".join("1" if i else "0" for i in ir.enabled_coefficients)
         sizes = len(ir.enabled_coefficients)
-        code["enabled_coefficients_init"] = (
-            f"bool enabled_coefficients_{ir.expression.name}_{domain.name}[{sizes}] = {{{values}}};"
-        )
-        code["enabled_coefficients"] = f"enabled_coefficients_{ir.expression.name}_{domain.name}"
+        enabled_coefficients = f"enabled_coefficients_{factory_name}"
+        enabled_coefficients_init = f"bool {enabled_coefficients}[{sizes}] = {{{values}}};"
     else:
-        code["enabled_coefficients_init"] = ""
-        code["enabled_coefficients"] = "NULL"
+        enabled_coefficients = "NULL"
+        enabled_coefficients_init = ""
 
-    scalar_type, geom_type = format.interface_scalar_name, format.interface_real_name
     # A template cannot have the C interface of a named kernel, which calls
     # it instead
     definition_name, alias_name = kernel_name, hashed_kernel_name
@@ -102,23 +96,19 @@ def generator(
     if definition_name == alias_name:
         kernel_alias = ""
     else:
-        kernel_alias = f"""void {alias_name}({scalar_type}* restrict A,
-                                    const {scalar_type}* restrict w,
-                                    const {scalar_type}* restrict c,
-                                    const {geom_type}* restrict coordinate_dofs,
-                                    const int* restrict entity_local_index,
-                                    const uint8_t* restrict quadrature_permutation,
-                                    void* custom_data)
-{{
-  {definition_name}(A, w, c, coordinate_dofs, entity_local_index,
-                quadrature_permutation, custom_data);
-}}"""
+        kernel_alias = ufcx_integrals.kernel.format(
+            kernel_name=alias_name,
+            scalar_type=format.interface_scalar_name,
+            geom_type=format.interface_real_name,
+            tabulate_tensor=f"  {definition_name}(A, w, c, coordinate_dofs, entity_local_index,\n"
+            "                quadrature_permutation, custom_data);",
+        )
 
     assert ir.expression.coordinate_element_hash is not None
     implementation = ufcx_integrals.factory.format(
         factory_name=factory_name,
-        enabled_coefficients=code["enabled_coefficients"],
-        enabled_coefficients_init=code["enabled_coefficients_init"],
+        enabled_coefficients=enabled_coefficients,
+        enabled_coefficients_init=enabled_coefficients_init,
         kernel=format.kernel_definition(kernel),
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
