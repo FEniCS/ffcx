@@ -22,7 +22,7 @@ import sysconfig
 import tempfile
 import time
 from collections.abc import Sequence
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -131,10 +131,16 @@ def _load_extension_module(module_name: str, cache_dir: Path) -> ModuleType | No
     return None
 
 
-def _cache_markers(cache_dir: str | os.PathLike[str], module_name: str) -> tuple[Path, Path]:
+def _cache_markers(cache_dir: Path, module_name: str) -> tuple[Path, Path]:
     """Get the files that lock a cache entry while it compiles, and mark it compiled."""
-    cache_dir = Path(cache_dir)
     return cache_dir / f"{module_name}.lock", cache_dir / f"{module_name}.ready"
+
+
+def _unlock(cache_dir: Path, module_name: str) -> None:
+    """Unlock a cache entry that failed to compile, so that the next attempt does not time out."""
+    lock_name, _ = _cache_markers(cache_dir, module_name)
+    with suppress(OSError):
+        os.replace(lock_name, lock_name.with_suffix(".failed"))
 
 
 def get_cached_module(
@@ -366,14 +372,9 @@ def compile_forms(
             cffi_libraries,
             visualise=visualise,
         )
-    except Exception as e:
-        try:
-            # Unlock, so that the next compilation does not time out
-            lock_name, _ = _cache_markers(cache_dir, module_name)
-            os.replace(lock_name, lock_name.with_suffix(".failed"))
-        except Exception:
-            pass
-        raise e
+    except Exception:
+        _unlock(cache_dir, module_name)
+        raise
 
     obj, module = _load_objects(cache_dir, module_name, form_names, persistent_cache)
     return obj, module, (decl, impl)
@@ -451,14 +452,9 @@ def compile_expressions(
             cffi_libraries,
             visualise=visualise,
         )
-    except Exception as e:
-        try:
-            # Unlock, so that the next compilation does not time out
-            lock_name, _ = _cache_markers(cache_dir, module_name)
-            os.replace(lock_name, lock_name.with_suffix(".failed"))
-        except Exception:
-            pass
-        raise e
+    except Exception:
+        _unlock(cache_dir, module_name)
+        raise
 
     obj, module = _load_objects(cache_dir, module_name, expr_names, persistent_cache)
     return obj, module, (decl, impl)

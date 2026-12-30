@@ -44,19 +44,17 @@ def generator(options: Options, kernels: Sequence[str]) -> tuple[tuple[str, str]
     def used(name: str) -> bool:
         return any(name in kernel for kernel in kernels)
 
+    # Kernels for complex scalars are templates, and named ones are declared
+    # in terms of std::complex
+    is_complex = np.issubdtype(options["scalar_type"], np.complexfloating)
+    uses_conj = used("ffcx_conj")
+    preamble = _guard("ffcx_real_t", _real_t) if is_complex else ""
+    preamble += _guard("ffcx_conj", _conj) if uses_conj else ""
+
     cmath = ["cmath"] if any(used(f"{name}(") for name in cmath_functions) else []
+    complex_ = ["complex"] if is_complex else []
     cstddef = ["cstddef"] if used("std::byte") else []
-    complex_: list[str] = []
-    type_traits: list[str] = []
-    preamble = ""
-    if np.issubdtype(options["scalar_type"], np.complexfloating):
-        # Named complex kernels are declared in terms of std::complex
-        complex_ = ["complex"]
-        # Kernels for complex scalars are templates
-        preamble = _guard("ffcx_real_t", _real_t)
-        if used("ffcx_conj"):
-            type_traits = ["type_traits"]
-            preamble += _guard("ffcx_conj", _conj)
+    type_traits = ["type_traits"] if uses_conj else []
     # <cstdlib> has std::abs and NULL
     c_includes = [*cmath, *complex_, *cstddef, "cstdlib", *type_traits, "ufcx.h"]
     return file.generate(options, complex_, c_includes, preamble)
