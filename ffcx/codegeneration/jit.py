@@ -22,7 +22,7 @@ import sysconfig
 import tempfile
 import time
 from collections.abc import Sequence
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -104,10 +104,22 @@ def _load_extension_module(module_name: str, cache_dir: Path) -> ModuleType | No
     return None
 
 
+def _cache_markers(cache_dir: Path, module_name: str) -> tuple[Path, Path]:
+    """Get the files that lock a cache entry while it compiles, and mark it compiled."""
+    return cache_dir / f"{module_name}.lock", cache_dir / f"{module_name}.ready"
+
+
+def _unlock(cache_dir: Path, module_name: str) -> None:
+    """Unlock a cache entry that failed to compile, so that the next attempt does not time out."""
+    lock_name, _ = _cache_markers(cache_dir, module_name)
+    with suppress(OSError):
+        os.replace(lock_name, lock_name.with_suffix(".failed"))
+
+
 def get_cached_module(
     module_name: str, object_names: Sequence[str], cache_dir: str | os.PathLike[str], timeout: int
 ) -> _CompiledModule | tuple[None, None]:
-    """Look for an existing C file and wait for compilation, or if it does not exist, create it."""
+    """Wait for a cache entry to compile, or lock it if it does not exist."""
     cache_dir = Path(cache_dir)
 
     # Re-use an imported module rather than repeating the
@@ -116,19 +128,18 @@ def get_cached_module(
     if (cached := _loaded_modules.get(key)) is not None:
         return cached
 
-    c_filename = cache_dir.joinpath(module_name).with_suffix(".c")
-    ready_name = c_filename.with_suffix(".c.cached")
+    lock_name, ready_name = _cache_markers(cache_dir, module_name)
 
     # Ensure cache dir exists
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     try:
-        # Create C file with exclusive access
-        with open(c_filename, "x"):
+        # Lock with exclusive access
+        with open(lock_name, "x"):
             pass
         return None, None
     except FileExistsError:
-        logger.info("Cached C file already exists: " + str(c_filename))
+        logger.info("Cache entry is locked: " + str(lock_name))
 
         # Now, wait for ready
         for i in range(timeout):
@@ -145,7 +156,7 @@ def get_cached_module(
             time.sleep(1)
         raise TimeoutError(
             "JIT compilation timed out, probably due to a failed previous compile. "
-            f"Try cleaning cache (e.g. remove {c_filename}) or increase timeout option."
+            f"Try cleaning cache (e.g. remove {lock_name}) or increase timeout option."
         )
 
 
@@ -326,14 +337,9 @@ def compile_forms(
             cffi_libraries,
             visualise=visualise,
         )
-    except Exception as e:
-        try:
-            # remove c file so that it will not timeout next time
-            c_filename = cache_dir.joinpath(module_name + ".c")
-            os.replace(c_filename, c_filename.with_suffix(".c.failed"))
-        except Exception:
-            pass
-        raise e
+    except Exception:
+        _unlock(cache_dir, module_name)
+        raise
 
     obj, module = _load_objects(cache_dir, module_name, form_names, persistent_cache)
     return obj, module, (decl, impl)
@@ -402,14 +408,9 @@ def compile_expressions(
             cffi_libraries,
             visualise=visualise,
         )
-    except Exception as e:
-        try:
-            # remove c file so that it will not timeout next time
-            c_filename = cache_dir.joinpath(module_name + ".c")
-            os.replace(c_filename, c_filename.with_suffix(".c.failed"))
-        except Exception:
-            pass
-        raise e
+    except Exception:
+        _unlock(cache_dir, module_name)
+        raise
 
     obj, module = _load_objects(cache_dir, module_name, expr_names, persistent_cache)
     return obj, module, (decl, impl)
@@ -466,10 +467,7 @@ def _compile_objects(
 
     ffibuilder.cdef(decl)
 
-    # The .c file locks the cache entry (see get_cached_module), also for
-    # C++, where CFFI writes the source next to it
-    c_filename = cache_dir.joinpath(module_name + ".c")
-    ready_name = c_filename.with_suffix(".c.cached")
+    _, ready_name = _cache_markers(cache_dir, module_name)
 
     # Compile (ensuring that compile dir exists)
     cache_dir.mkdir(exist_ok=True, parents=True)
@@ -478,7 +476,7 @@ def _compile_objects(
     logger.info(f"Calling JIT {options['language']} compiler")
     logger.info(79 * "#")
 
-    t0 = time.time()
+    t0 = time.perf_counter()
     f = io.StringIO()
     # Temporarily set root logger handlers to string buffer only
     # since CFFI logs into root logger
@@ -490,7 +488,7 @@ def _compile_objects(
     if cffi_verbose:
         print(s)
 
-    logger.info(f"JIT compiler finished in {time.time() - t0:.4f}")
+    logger.info(f"JIT compiler finished in {time.perf_counter() - t0:.4f}")
 
     # Create a "status ready" file. If this fails, it is an error,
     # because it should not exist yet.

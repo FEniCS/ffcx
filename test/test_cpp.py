@@ -232,6 +232,9 @@ def test_cache(tmp_path, compile_args):
     c, cpp = name("C"), name("C++")
     assert c != cpp
     assert (tmp_path / f"{cpp}.cpp").stat().st_size > 0
+    # The cache entry is locked by a file of its own, whatever the language
+    assert not (tmp_path / f"{cpp}.c").exists()
+    assert (tmp_path / f"{cpp}.ready").exists()
 
 
 def test_jit_unsupported_language():
