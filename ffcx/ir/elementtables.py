@@ -919,7 +919,9 @@ def build_optimized_tables(
             _, source_offset, source_stride = dof_element.get_component_element(flat_component)
             t = {
                 "array": t["array"] @ _interpolation_operator(interpolation, flat_component),
-                "offset": source_offset,
+                # As in `get_ffcx_table_values`, the offset may be a NumPy integer
+                # pyrefly: ignore[unnecessary-type-conversion]
+                "offset": int(source_offset),
                 "stride": source_stride,
             }
 
