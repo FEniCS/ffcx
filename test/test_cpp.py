@@ -226,3 +226,17 @@ def test_includes(g, cmath, scalar_type):
     assert ("#include <cmath>" in source) == cmath
     assert ("#include <complex>" in source) == ("complex" in scalar_type)
     assert "#include <cstdlib>" in source
+
+
+@pytest.mark.parametrize("g, uses_conj", [(f, False), (ufl.conj(f), True)])
+def test_conj(g, uses_conj):
+    """The conjugate helper is defined, outside of extern "C", only if needed."""
+    options = get_options({"scalar_type": "complex128", "language": "C++"})
+    (_, source), _ = compile_ufl_objects([g * ufl.conj(v) * ufl.dx], options=options)
+    assert "std::conj(w" not in source
+    assert ("#include <type_traits>" in source) == uses_conj
+    assert ("ffcx_conj(w" in source) == uses_conj
+    if uses_conj:
+        assert source.index("constexpr T ffcx_conj(T x)") < source.index('extern "C"')
+    else:
+        assert "ffcx_conj" not in source

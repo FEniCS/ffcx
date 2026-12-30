@@ -38,7 +38,7 @@ _std_functions = {
     "ln": "std::log",
     "real": "std::real",
     "imag": "std::imag",
-    "conj": "std::conj",
+    "conj": "ffcx_conj",
 }
 
 # Functions of real arguments only. The Bessel functions are POSIX, not
@@ -52,12 +52,13 @@ _real_functions = {
     "bessel_j": "jn",
 }
 
-# Functions that need <cmath>. The others are in <cstdlib> and <complex>.
+# Functions that need <cmath>. The others are in <cstdlib> and <complex>,
+# or defined in the generated file.
 cmath_functions = {*_std_functions.values(), *_real_functions.values()} - {
     "std::abs",
     "std::real",
     "std::imag",
-    "std::conj",
+    "ffcx_conj",
 }
 
 
