@@ -2557,6 +2557,44 @@ def test_form_rejects_ridge_geometry_outside_ridge_integral(measure):
         ffcx.codegeneration.jit.compile_forms([integrand * ufl.Measure(measure, domain=domain)])
 
 
+@pytest.mark.parametrize("cell, degree", [("triangle", 2), ("tetrahedron", 2), ("tetrahedron", 3)])
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
+def test_real_blocked_tensor_in_complex_kernel(cell, degree, symmetric, compile_args):
+    """A complex kernel without complex data adds the values of the real kernel."""
+    dim = 2 if cell == "triangle" else 3
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
+    element = basix.ufl.element("Lagrange", cell, degree, shape=(dim,))
+    space = ufl.FunctionSpace(domain, element)
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    form = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    if not symmetric:
+        form += ufl.inner(u[0].dx(1), v[dim - 1].dx(0)) * ufl.dx
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
+    coords = np.ascontiguousarray(coords[: dim + 1])
+
+    tensors = {}
+    for dtype, initial in (("float64", 1.0), ("complex128", 1.0 + 2.0j)):
+        compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+            [form], options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+        )
+        A = np.full((element.dim, element.dim), initial, dtype=dtype)
+        ffi, c_type = module.ffi, dtype_to_c_type(dtype)
+        kernel = getattr(compiled[0].form_integrals[0], f"tabulate_tensor_{dtype}")
+        kernel(
+            ffi.cast(f"{c_type}*", A.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast("double*", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        tensors[dtype] = A
+    np.testing.assert_allclose(tensors["complex128"].real, tensors["float64"], atol=1e-13)
+    np.testing.assert_array_equal(tensors["complex128"].imag, 2.0)
+
+
 @pytest.mark.parametrize("dtype", ["float64", "complex128"])
 @pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
 @pytest.mark.parametrize("symmetric", [False, True])
