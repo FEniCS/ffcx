@@ -135,6 +135,20 @@ def merge_dtypes(dtypes: list[DataType]) -> DataType:
         raise ValueError(f"Can't get dtype for operation with {dtypes}")
 
 
+def extract_dtype(v: ufl.core.expr.Expr, vops: Sequence[LExpr]) -> DataType:
+    """Extract dtype from ufl expression v and its operands.
+
+    ``is_real`` in the argument factorisation must agree with this rule.
+    """
+    if isinstance(v, ufl.classes.Condition):
+        return DataType.BOOL
+    if isinstance(v, (ufl.classes.Real, ufl.classes.Imag)):
+        return DataType.REAL
+    dtype = merge_dtypes([op.dtype for op in vops])
+    # UFL arithmetic is not integer arithmetic, e.g. 1/2 is not zero
+    return DataType.REAL if dtype == DataType.INT else dtype
+
+
 class LNode:
     """Base class for all AST nodes."""
 

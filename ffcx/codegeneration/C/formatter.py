@@ -397,7 +397,7 @@ class Formatter(FormatterInterface):
     def _(self, c: L.MathFunction) -> str:
         """Format a mathematical function."""
         # Table of functions for the type of the call
-        dtype = self.real_type if c.dtype == L.DataType.REAL else self.scalar_type
+        dtype = self.scalar_type if c.dtype == L.DataType.SCALAR else self.real_type
         dtype_math_table = math_table[dtype.name]
 
         # Get a function from the table, if available, else just use bare name
