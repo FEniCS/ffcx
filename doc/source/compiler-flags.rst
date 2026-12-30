@@ -78,13 +78,13 @@ Pass a list of C compiler arguments as ``cffi_extra_compile_args`` to
        cffi_extra_compile_args=compiler_flags,
    )
 
-``compile_expressions`` accepts the same keyword argument. FFCx includes
-the compiler arguments in its JIT signature, so changing them produces a
-different cached module. Use ``cffi_verbose=True`` to see the compiler
-invocation. Select the C compiler through the build environment, for
-example by setting ``CC=clang`` before starting Python. The signature
-also includes ``CC``, ``CFLAGS``, ``CPPFLAGS``, ``LDFLAGS`` and
-``LDSHARED``, so changing one of these compiles the forms again.
+``compile_expressions`` accepts the same keyword argument. Select the C
+compiler through the build environment, for example by setting
+``CC=clang`` before starting Python. FFCx includes the compiler arguments
+and the ``ARCHFLAGS``, ``CC``, ``CFLAGS``, ``CPPFLAGS``, ``LDFLAGS`` and
+``LDSHARED`` environment variables in its JIT signature, so changing any
+of them produces a different cached module. Use ``cffi_verbose=True`` to
+see the compiler invocation.
 
 C compiler arguments are separate from FFCx code-generation options such
 as ``scalar_type`` and ``sum_factorization``, which belong in the

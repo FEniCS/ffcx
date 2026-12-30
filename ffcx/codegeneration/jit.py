@@ -172,7 +172,8 @@ def get_cached_module(
 
 
 # Environment variables that setuptools reads to build a C extension
-_BUILD_VARIABLES = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
+# (ARCHFLAGS on macOS only)
+_BUILD_VARIABLES = ("ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
 
 
 def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool) -> str:
