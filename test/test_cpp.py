@@ -288,43 +288,31 @@ def test_uninitialised_arrays(scalar_type):
     assert ("#include <cstddef>" in source) == is_complex
 
 
-def test_scalar_assignment():
-    """Scalars are added and copied in the forms that compilers optimise well."""
+def test_scalar_copy():
+    """Scalars are copied in the form that GCC optimises well."""
     format = Formatter(np.complex128)
-    A, a, b = (L.Symbol(name, L.DataType.SCALAR) for name in "Aab")
+    a, b = (L.Symbol(name, L.DataType.SCALAR) for name in "ab")
     x = L.Symbol("x", L.DataType.REAL)
     i = L.Symbol("i", L.DataType.INT)
-    assert format(L.AssignAdd(a[i], b[i] * x)) == "ffcx_add<T>(a[i], b[i] * x);\n"
-    assert format(L.AssignAdd(A[i], b[i] * x)) == "A[i] += b[i] * x;\n"
-    assert format(L.AssignAdd(a, b[i] * x)) == "a += b[i] * x;\n"
     assert format(L.Assign(a[i], b[i])) == "a[i] = ffcx_copy(b[i]);\n"
+    assert format(L.Assign(a[i], b[i] * x)) == "a[i] = b[i] * x;\n"
     assert format(L.Assign(a[i], x[i])) == "a[i] = x[i];\n"
-    # Only for kernels that are templates
-    format = Formatter(np.float64)
     assert format(L.AssignAdd(a[i], b[i])) == "a[i] += b[i];\n"
-    assert format(L.Assign(a[i], b[i])) == "a[i] = b[i];\n"
+    # Only for kernels that are templates
+    assert Formatter(np.float64)(L.Assign(a[i], b[i])) == "a[i] = b[i];\n"
 
 
-def test_assignment_helpers():
-    """The helpers are defined, outside of extern "C", only if needed."""
+def test_copy_helper():
+    """The copy helper is defined, outside of extern "C", only if needed."""
     W = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
     p, q = ufl.TrialFunction(W), ufl.TestFunction(W)
     elasticity = ufl.inner(ufl.sym(ufl.grad(p)), ufl.sym(ufl.grad(q))) * ufl.dx
-    hexahedron = ufl.Mesh(basix.ufl.element("Lagrange", "hexahedron", 1, shape=(3,)))
-    Q = ufl.FunctionSpace(hexahedron, basix.ufl.element("Lagrange", "hexahedron", 3))
-    laplace = ufl.inner(ufl.grad(ufl.TrialFunction(Q)), ufl.grad(ufl.TestFunction(Q))) * ufl.dx
-    for form, copy, add in (
-        (ufl.inner(f, v) * ufl.dx, False, False),
-        (elasticity, True, False),
-        (laplace, False, True),
-    ):
+    for form, copy in ((ufl.inner(f, v) * ufl.dx, False), (elasticity, True)):
         source = cpp_source([form], "complex128")
         assert ("= ffcx_copy(" in source) == copy
-        assert ("  ffcx_add<T>(" in source) == add
-        assert ("#include <type_traits>" in source) == (copy or add)
-        for used, name in ((copy, "T ffcx_copy("), (add, "void ffcx_add(")):
-            assert (name in source) == used
-            assert not used or source.index(name) < source.index('extern "C"')
+        assert ("#include <type_traits>" in source) == copy
+        assert ("T ffcx_copy(" in source) == copy
+        assert not copy or source.index("T ffcx_copy(") < source.index('extern "C"')
 
 
 @pytest.mark.parametrize("scalar_type", ["complex64", "complex128"])

@@ -176,25 +176,17 @@ class Formatter(CFormatter):
             f"{T} (&{name}){dims} = reinterpret_cast<{T} (&){dims}>({name}_storage);\n"
         )
 
-    @__call__.register(L.Assign)
-    @__call__.register(L.AssignAdd)
-    def _format_assignment(self, expr: L.Assign | L.AssignAdd) -> str:
+    @__call__.register
+    def _format_assign(self, expr: L.Assign) -> str:
         """Format an assignment.
 
-        Compilers can generate slower code for ``std::complex`` than for C's
-        complex types. For work arrays, operating on the real and imaginary
-        parts avoids this: Clang is slower for ``a += b``, and GCC for a copy.
-        For the element tensor ``A``, ``+=`` is the faster form.
+        GCC can generate slower code for a copy of a ``std::complex`` than of
+        a C complex number. Copying the real and imaginary parts avoids this.
         """
-        if not self.is_template or expr.lhs.dtype != L.DataType.SCALAR:
+        is_copy = isinstance(expr.rhs, L.ArrayAccess) and expr.rhs.dtype == L.DataType.SCALAR
+        if not self.is_template or expr.lhs.dtype != L.DataType.SCALAR or not is_copy:
             return super().__call__(expr)
-        lhs, rhs = self._format_operands(expr.lhs, expr.rhs)
-        if isinstance(expr, L.AssignAdd):
-            if isinstance(expr.lhs, L.ArrayAccess) and expr.lhs.array.name != "A":
-                return f"ffcx_add<{self.scalar_name}>({lhs}, {rhs});\n"
-        elif isinstance(expr.rhs, L.ArrayAccess) and expr.rhs.dtype == L.DataType.SCALAR:
-            rhs = f"ffcx_copy({rhs})"
-        return f"{lhs} {expr.op} {rhs};\n"
+        return f"{self(expr.lhs)} {expr.op} ffcx_copy({self(expr.rhs)});\n"
 
     @__call__.register
     def _format_kernel_call(self, call: L.CallOp) -> str:
