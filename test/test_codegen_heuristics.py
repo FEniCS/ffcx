@@ -284,15 +284,23 @@ def test_shared_factor_is_complex_only_when_needed(measure, dtype):
 
 
 @pytest.mark.parametrize(
-    "cell, degree, real_arrays, complex_arrays",
+    "cell, degree, factor, expected",
     [
-        ("triangle", 2, set(), {"rows", "row"}),
-        ("tetrahedron", 2, {"block"}, {"block", "row"}),
-        ("tetrahedron", 3, {"rows"}, {"rows", "row"}),
+        ("triangle", 2, "real", set()),
+        ("triangle", 2, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
+        ("tetrahedron", 2, "real", {"double A_block"}),
+        ("tetrahedron", 2, "complex", {"double _Complex A_block", "double _Complex A_row"}),
+        (
+            "tetrahedron",
+            2,
+            "mixed",
+            {"double A_block", "double _Complex A_block", "double _Complex A_row"},
+        ),
+        ("tetrahedron", 3, "real", {"double A_rows"}),
+        ("tetrahedron", 3, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
     ],
 )
-@pytest.mark.parametrize("is_complex", [False, True])
-def test_blocked_tensor_arrays(cell, degree, real_arrays, complex_arrays, is_complex):
+def test_blocked_tensor_arrays(cell, degree, factor, expected):
     """Real values of a blocked complex tensor are held in real arrays, if any.
 
     They are added to the tensor directly. A row buffer is for contiguous
@@ -302,14 +310,17 @@ def test_blocked_tensor_arrays(cell, degree, real_arrays, complex_arrays, is_com
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,)))
     space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(gdim,)))
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
-    k = ufl.Constant(domain) if is_complex else 2.0
-    form = k * ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    k = ufl.Constant(domain)
+    form = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    if factor == "complex":
+        form = k * form
+    elif factor == "mixed":
+        form += k * ufl.inner(u[0], v[0]) * ufl.dx
 
     options = ffcx.options.get_options({"scalar_type": "complex128"})
     (_, implementation), _ = compile_ufl_objects([form], options)
-    declarations = re.findall(r"(double.*) A_(row|rows|block)_\d+\[.*\];", implementation)
-    dtype, arrays = ("double _Complex", complex_arrays) if is_complex else ("double", real_arrays)
-    assert set(declarations) == {(dtype, name) for name in arrays}
+    declarations = re.findall(r"(double.* A_(?:row|rows|block))_\d+\[.*\];", implementation)
+    assert set(declarations) == expected
 
 
 @pytest.mark.parametrize("scalar_type", ["float64", "complex128"])

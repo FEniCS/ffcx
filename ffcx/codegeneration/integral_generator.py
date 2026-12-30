@@ -1199,10 +1199,11 @@ class IntegralGenerator:
         A is cheaper. Adding real values to a complex A is strided in any case,
         so the local arrays then pay off only for more blocks.
         """
-        # Real in complex kernels too, unless a factor is complex
-        dtype = L.merge_dtypes([L.DataType.REAL, *(rhs.dtype for _, rhs, _ in updates)])
+        if layout is None:
+            return None
+        dtype = L.merge_dtypes([rhs.dtype for _, rhs, _ in updates])
         min_blocks = 5 if self._is_real_in_complex_kernel(dtype) else 3
-        if len(updates) < min_blocks or layout is None:
+        if len(updates) < min_blocks:
             return None
         test, trial = indices
         n0, n1 = sizes
@@ -1300,13 +1301,7 @@ class IntegralGenerator:
         rhs = {pq: _map_expressions(updates[blocks[pq]][1], flatten) for pq in kept}
         if any(_references(r, test) or _references(r, trial) for r in rhs.values()):
             return None
-        # Real in complex kernels too, unless a factor is complex
-        locals_ = {
-            pq: self.new_temp_symbol(
-                "A_block_", dtype=L.merge_dtypes([L.DataType.REAL, rhs[pq].dtype])
-            )
-            for pq in kept
-        }
+        locals_ = {pq: self.new_temp_symbol("A_block_", rhs[pq].dtype) for pq in kept}
         compute = L.ForRange(
             entry,
             0,
@@ -1367,13 +1362,13 @@ class IntegralGenerator:
                 # index between the updates
                 start = L.MultiIndex([bs0 * test + row, bs1 * trial], shape).global_index
                 updates: list[L.LNode] = [
-                    L.AssignAdd(L.ArrayAccess(A, [start + offset]), value)
+                    L.AssignAdd(A[start + offset], value)
                     for offset, value in sorted(rows[row].items())
                 ]
                 code.append(L.ForRange(trial, 0, n1, updates))
             return [], code
 
-        buffer = self.new_temp_symbol("A_row_", dtype=dtype)
+        buffer = self.new_temp_symbol("A_row_")
         column = L.Symbol(f"{trial.name}b", L.DataType.INT)
         for row in sorted(rows):
             base = min(rows[row])
