@@ -22,6 +22,25 @@ import ffcx.ir.representation
 import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 
+# With and without a symmetric sub-element. Basix reports the reference value
+# of a symmetric element with the shape of the block, which UFL's inverse pull
+# back cannot fill, see https://github.com/FEniCS/basix/issues/1124
+_parametrize_symmetric = pytest.mark.parametrize(
+    "symmetric",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=NotImplementedError,
+                reason="Basix symmetric elements report a block-shaped reference value, "
+                "https://github.com/FEniCS/basix/issues/1124",
+            ),
+        ),
+    ],
+)
+
 # An affine triangle, for the coordinates of a cell
 affine_triangle = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]])
 
@@ -561,22 +580,140 @@ def test_interpolate_derivative_piola(compile_args, dtype, derivative, rank, fam
     np.testing.assert_allclose(A, A_ref @ interpolation, atol=tol)
 
 
-@pytest.mark.parametrize("family", ["N1curl", "RT"])
-def test_interpolate_derivative_piola_runtime_table(family):
-    """A table built for each cell is not mapped onto a Piola mapped target.
+def _assert_derivatives_exact(J, u, compile_args):
+    """Check the residual and Jacobian of a functional cubic in ``u`` on a triangle.
 
-    Differentiating a non-linear interpolated expression gives an interpolation
-    that is only linear in the argument, whose table is built for each cell.
-    That is only supported for an identity mapped target.
+    A four-point difference of ``J`` gives the residual exactly, and a central
+    difference of the residual, which is quadratic, gives the Jacobian.
+    """
+    V = u.ufl_function_space()
+    F = ufl.derivative(J, u, ufl.TestFunction(V))
+    H = ufl.derivative(F, u, ufl.TrialFunction(V))
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [J, F, H], cffi_extra_compile_args=compile_args
+    )
+    n = V.ufl_element().dim
+
+    def tabulate(form, w, size):
+        A = np.zeros(size)
+        return tabulate_tensor(
+            module, _integral(module, form), A, coordinates=affine_triangle, coefficients=w
+        )
+
+    def J_at(w):
+        return tabulate(compiled[0], w, 1)[0]
+
+    w = np.random.default_rng(0).uniform(0.5, 1.5, n)
+    unit = np.eye(n)
+    residual = tabulate(compiled[1], w, n)
+    residual_fd = np.array(
+        [(8 * (J_at(w + e) - J_at(w - e)) - (J_at(w + 2 * e) - J_at(w - 2 * e))) / 12 for e in unit]
+    )
+    jacobian = tabulate(compiled[2], w, n * n).reshape(n, n)
+    jacobian_fd = np.array(
+        [(tabulate(compiled[1], w + e, n) - tabulate(compiled[1], w - e, n)) / 2 for e in unit]
+    ).T
+    for value, value_fd in ((residual, residual_fd), (jacobian, jacobian_fd)):
+        assert np.abs(value_fd).max() > 1e-3
+        np.testing.assert_allclose(value, value_fd, atol=1e-11 * np.abs(value_fd).max())
+
+
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        (("Lagrange", 2, (2,)), ("N1curl", 1)),
+        (("Lagrange", 2, (2,)), ("RT", 1)),
+        (("DG", 1, (2,)), ("RT", 2)),
+        (("N1curl", 2, None), ("N1curl", 1)),
+    ],
+    ids=["P2-N1curl1", "P2-RT1", "DG1-RT2", "N1curl2-N1curl1"],
+)
+def test_interpolate_derivative_piola_runtime_table(compile_args, source, target):
+    """Derivatives of interpolations into a Piola mapped space, with tables built per cell.
+
+    ``J(u) = |I(u)|^2 + c . I(|u|^2 u)`` interpolates ``u`` itself, from a space
+    with another pull back unless both are N1curl, and an expression non-linear
+    in ``u``. Their derivatives have tables built for each cell, whose
+    interpolation matrix mixes the components of the expression.
     """
     cell = "triangle"
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
-    V_a = ufl.FunctionSpace(domain, basix.ufl.element(family, cell, 1))
-    V_t = ufl.FunctionSpace(domain, basix.ufl.element(family, cell, 2))
-    u, du = ufl.Coefficient(V_a), ufl.TestFunction(V_a)
-    J = ufl.derivative(ufl.Interpolate(ufl.inner(u, u) * u, V_t)[0] * ufl.dx, u, du)
-    with pytest.raises(NotImplementedError, match="only supported when the expression is"):
-        ffcx.analysis.analyze_ufl_objects([J], np.float64)
+    (family_s, degree_s, shape_s), (family_t, degree_t) = source, target
+    V = ufl.FunctionSpace(domain, basix.ufl.element(family_s, cell, degree_s, shape=shape_s))
+    W = ufl.FunctionSpace(domain, basix.ufl.element(family_t, cell, degree_t))
+    u = ufl.Coefficient(V)
+    Iu, Inonlinear = ufl.Interpolate(u, W), ufl.Interpolate(ufl.inner(u, u) * u, W)
+    c = ufl.as_vector((1.0, -2.0))
+    _assert_derivatives_exact(
+        (ufl.inner(Iu, Iu) + ufl.dot(c, Inonlinear)) * ufl.dx(degree=4), u, compile_args
+    )
+
+
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_derivative_enriched_runtime_table(compile_args, shape):
+    """Derivatives of interpolations into an enriched space, with tables built per cell.
+
+    The space is DG1 enriched with the cubic bubble, or the blocked vector of
+    it. The Legendre variant of DG1 has integral moments as its degrees of
+    freedom, so the interpolation matrix is not the identity.
+    ``J(u) = |I(u)|^2 + c . I(|u|^2 u)`` interpolates ``u`` itself, with a table
+    known at compile time, and an expression non-linear in ``u``, whose
+    derivatives have tables built for each cell.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    enriched = basix.ufl.enriched_element(
+        [
+            basix.ufl.element("DG", cell, 1, lagrange_variant=basix.LagrangeVariant.legendre),
+            basix.ufl.element("Bubble", cell, 3),
+        ]
+    )
+    if shape:
+        enriched = basix.ufl.blocked_element(enriched, shape=shape)
+    W = ufl.FunctionSpace(domain, enriched)
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=shape))
+    u = ufl.Coefficient(V)
+    Iu, Inonlinear = ufl.Interpolate(u, W), ufl.Interpolate(ufl.inner(u, u) * u, W)
+    c = ufl.as_vector((1.0, -2.0)) if shape else -2.0
+    _assert_derivatives_exact(
+        (ufl.inner(Iu, Iu) + ufl.inner(c, Inonlinear)) * ufl.dx(degree=6), u, compile_args
+    )
+
+
+@_parametrize_symmetric
+def test_interpolate_derivative_mixed_runtime_table(compile_args, symmetric):
+    """Derivatives of interpolations into a mixed space, with tables built per cell.
+
+    The space is vector DG1 x (RT x quadrature), with symmetric tensor P1 added
+    to the inner mixed element if ``symmetric``: a nested mixed element with a
+    blocked sub-element whose interpolation matrix is not the identity, a Piola
+    mapped sub-element, and a quadrature sub-element, whose rule the integral
+    takes. ``J(u) = |I(L u)|^2 + c . I(|u|^2 L u)``, with ``L`` linear, has
+    derivatives whose tables are built for each cell, each reading the block of
+    its sub-element.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    DG1 = basix.ufl.element(
+        "DG", cell, 1, shape=(2,), lagrange_variant=basix.LagrangeVariant.legendre
+    )
+    RT = basix.ufl.element("RT", cell, 1)
+    Q = basix.ufl.quadrature_element(cell, degree=2)
+    S = basix.ufl.element("Lagrange", cell, 1, shape=(2, 2), symmetry=True)
+    sub_elements = [RT, Q, S] if symmetric else [RT, Q]
+    W = ufl.FunctionSpace(
+        domain, basix.ufl.mixed_element([DG1, basix.ufl.mixed_element(sub_elements)])
+    )
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=(2,)))
+    u = ufl.Coefficient(V)
+    # DG1, RT and the quadrature space, then the symmetric tensor
+    components = [u[0], u[1], u[0], u[1], u[0]] + ([u[0], u[1], u[1], u[0]] if symmetric else [])
+    Lu = ufl.as_vector(components)
+    c = ufl.as_vector([float(i + 1) for i in range(len(components))])
+    ILu, Inonlinear = ufl.Interpolate(Lu, W), ufl.Interpolate(ufl.inner(u, u) * Lu, W)
+    _assert_derivatives_exact(
+        (ufl.inner(ILu, ILu) + ufl.dot(c, Inonlinear)) * ufl.dx, u, compile_args
+    )
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
@@ -1856,24 +1993,7 @@ def test_proxy_coefficients_are_not_form_coefficients():
     assert len(sub_kernels) == 1
 
 
-@pytest.mark.parametrize(
-    "symmetric",
-    [
-        False,
-        # Basix reports the reference value of a symmetric element with the
-        # shape of the block, which UFL's inverse pull back cannot fill, see
-        # https://github.com/FEniCS/basix/issues/1124
-        pytest.param(
-            True,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=NotImplementedError,
-                reason="Basix symmetric elements report a block-shaped reference value, "
-                "https://github.com/FEniCS/basix/issues/1124",
-            ),
-        ),
-    ],
-)
+@_parametrize_symmetric
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
     """Interpolating an expression into a mixed space.
@@ -1960,6 +2080,74 @@ def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
     for value, value_ref in ((A[0], A[1]), (A[2], A[3])):
         assert abs(value_ref) > 1e-3
         np.testing.assert_allclose(value, value_ref, rtol=500 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        ("vP1", "C"),
+        ("P1 x P1", "C"),
+        ("vP1 x P1", "C x P1"),
+        ("C", "P1 x P1"),
+        ("vP1 x P1", "P1 x P1 x P1"),
+        ("P1 x vP1", "vP1 x P1"),
+    ],
+)
+def test_interpolate_argument_between_layouts(compile_args, dtype, source, target):
+    """Interpolating an argument into a space laid out differently.
+
+    ``C`` is vector P1 as one element, which is not blocked, and ``vP1`` the
+    blocked one. Each target holds the source space, so ``c . I(v)`` is
+    ``c . v``. The table of ``I(v)`` is built at run time, as the components
+    of source and target are in sub-elements of different sizes. The tensor
+    is tabulated into an array of twice its size, to check what is written
+    past its end.
+    """
+    P = basix.create_element(basix.ElementFamily.P, basix.CellType.triangle, 1)
+    x = [list(xe) for xe in P.x]
+    M = [
+        [
+            np.concatenate([np.pad(m, ((0, 0), (c, 1 - c), (0, 0), (0, 0))) for c in range(2)])
+            for m in Me
+        ]
+        for Me in P.M
+    ]
+    C = basix.ufl.custom_element(
+        P.cell_type, [2], np.eye(2 * P.dim), x, M, 0, basix.MapType.identity,
+        basix.SobolevSpace.H1, False, 1, 1, basix.PolysetType.standard,
+    )  # fmt: skip
+    elements = {
+        "P1": basix.ufl.element("Lagrange", "triangle", 1),
+        "vP1": basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)),
+        "C": C,
+    }
+
+    def element(name):
+        sub_elements = [elements[part] for part in name.split(" x ")]
+        return sub_elements[0] if len(sub_elements) == 1 else basix.ufl.mixed_element(sub_elements)
+
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, element(source))
+    W = ufl.FunctionSpace(domain, element(target))
+    v = ufl.TestFunction(V)
+    c = ufl.as_vector([1.0 + i for i in range(v.ufl_shape[0])])
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [ufl.dot(c, ufl.Interpolate(v, W)) * ufl.dx, ufl.dot(c, v) * ufl.dx],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+    n = V.ufl_element().dim
+    coordinates = affine_triangle.astype(dtype_to_scalar_dtype(dtype))
+    b, b_ref = (
+        tabulate_tensor(
+            module, _integral(module, form), np.zeros(2 * n, dtype=dtype), coordinates=coordinates
+        )
+        for form in compiled
+    )
+    tol = 100 * np.finfo(dtype).eps
+    np.testing.assert_allclose(b[:n], b_ref[:n], rtol=tol, atol=tol)
+    np.testing.assert_array_equal(b[n:], 0)
 
 
 def _integrate_interpolation(target, compile_args, *reference_forms):
