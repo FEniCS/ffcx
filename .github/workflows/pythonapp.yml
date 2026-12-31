@@ -28,7 +28,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: ["windows-2022", "ubuntu-latest", "macos-latest"]
+        os: ["windows-2025", "ubuntu-latest", "macos-latest"]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     permissions:
       packages: write
