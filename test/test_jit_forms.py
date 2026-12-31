@@ -104,6 +104,46 @@ def test_laplace_bilinear_form_2d(dtype, expected_result, compile_args):
 
 
 @pytest.mark.parametrize(
+    "cell,vertices,dof_ordering,area,max_edge",
+    [
+        ("triangle", [[0, 0], [3, 0], [0, 4]], None, 6.0, 5.0),
+        ("quadrilateral", [[0, 0], [3, 0], [0, 4], [3, 4]], [1, 0, 2, 3], 12.0, 4.0),
+    ],
+)
+def test_discontinuous_coordinate_cell_lengths(
+    compile_args, cell, vertices, dof_ordering, area, max_edge
+):
+    element = basix.ufl.element(
+        "Lagrange", cell, 1, shape=(2,), discontinuous=True, dof_ordering=dof_ordering
+    )
+    mesh = ufl.Mesh(element)
+    quantities = (ufl.CellDiameter(mesh), ufl.MaxCellEdgeLength(mesh), ufl.MinCellEdgeLength(mesh))
+    forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [quantity * ufl.dx for quantity in quantities], cffi_extra_compile_args=compile_args
+    )
+
+    coords = np.zeros((len(vertices), 3))
+    coords[:, :2] = vertices
+    if dof_ordering is not None:
+        coords[dof_ordering] = coords.copy()
+
+    ffi = module.ffi
+    for form, expected in zip(forms, (5.0, max_edge, 3.0)):
+        result = np.zeros(1)
+        integral = form.form_integrals[form.form_integral_offsets[module.lib.cell]]
+        integral.tabulate_tensor_float64(
+            ffi.cast("double *", result.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast("double *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        np.testing.assert_allclose(result[0], area * expected)
+
+
+@pytest.mark.parametrize(
     "dtype,expected_result",
     [
         (
