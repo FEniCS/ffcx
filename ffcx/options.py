@@ -44,7 +44,12 @@ class Options(typing.TypedDict):
 
 
 FFCX_DEFAULT_OPTIONS = {
-    "language": (str, "C", "Language to output kernel in", None),
+    "language": (
+        str,
+        "C",
+        "Language to output kernel in: 'C', 'C++', 'numba' or the name of a backend module",
+        None,
+    ),
     "scalar_type": (
         str,
         "float64",
@@ -252,4 +257,8 @@ def get_language(options: Options) -> str:
     Applies for internal languages the alias conversion.
     """
     lang = options.get("language", FFCX_DEFAULT_OPTIONS["language"][1])
-    return {"C": "ffcx.codegeneration.C", "numba": "ffcx.codegeneration.numba"}.get(lang, lang)
+    return {
+        "C": "ffcx.codegeneration.C",
+        "C++": "ffcx.codegeneration.cpp",
+        "numba": "ffcx.codegeneration.numba",
+    }.get(lang, lang)

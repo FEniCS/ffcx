@@ -569,6 +569,25 @@ def test_interpolation_on_facet(compile_args, facet):
     np.testing.assert_allclose(A, A_ref, atol=1e-12)
 
 
+@pytest.mark.parametrize("degree", [1, 2])
+def test_interpolate_gradient_into_n1curl(compile_args, degree):
+    """Gradients of Lagrange functions lie in N1curl, so interpolating them is exact.
+
+    The interpolation of ``grad(v)`` has a table built for each cell, whose
+    interpolation matrix mixes the components of the expression.
+    """
+    mesh = domain()
+    V, W = space(mesh, "Lagrange", degree), space(mesh, "N1curl", degree)
+    v = ufl.TestFunction(V)
+    compiled, module = compile_expressions(
+        [(ufl.Interpolate(ufl.grad(v), W), POINTS), (ufl.grad(v), POINTS)], compile_args
+    )
+    shape = (len(POINTS), 2, V.ufl_element().dim)
+    A, A_ref = (tabulate(module, expression, shape) for expression in compiled)
+    assert np.abs(A_ref).max() > 0.1
+    np.testing.assert_allclose(A, A_ref, atol=1e-12)
+
+
 def test_unsupported_interpolations():
     """Interpolations that cannot be compiled are reported as such."""
     mesh = domain()
@@ -581,42 +600,35 @@ def test_unsupported_interpolations():
             [(ufl.Interpolate(u * v, V), np.array([[0.5]]))]
         )
 
-    # Mapping an expression that is only linear in the argument onto the
-    # reference cell of a Piola mapped space is not implemented
-    W = space(mesh, "N1curl", 1)
-    with pytest.raises(NotImplementedError, match="space is only supported"):
-        ffcx.codegeneration.jit.compile_expressions(
-            [(ufl.Interpolate(u * ufl.TestFunction(W), W), POINTS)]
-        )
-    # Including one whose argument is shaped differently from the space
-    with pytest.raises(NotImplementedError, match="space is only supported"):
-        ffcx.codegeneration.jit.compile_expressions([(ufl.Interpolate(ufl.grad(v), W), POINTS)])
 
-    # The dofs of a proxy coefficient are built from a single basix element
+def test_quadrature_function_at_other_points():
+    """A function in a quadrature space has values at its own points only.
+
+    It may be evaluated there, but evaluating it at as many other points, or
+    integrating it over facets, is reported rather than taking its values for
+    those at the other points.
+    """
+    mesh = domain()
+    element = basix.ufl.quadrature_element(CELL, degree=2)
+    Q, V = ufl.FunctionSpace(mesh, element), space(mesh, "Lagrange", 1)
     x = ufl.SpatialCoordinate(mesh)
-    symmetric = space(mesh, "Lagrange", 1, shape=(2, 2), symmetry=True)
-    mixed = ufl.FunctionSpace(
-        mesh,
-        basix.ufl.mixed_element(
-            [basix.ufl.element("Lagrange", CELL, 1), basix.ufl.element("N1curl", CELL, 1)]
-        ),
-    )
-    for target, expression in [
-        (symmetric, ufl.as_matrix([[x[0], x[1]], [x[1], 1.0]])),
-        (mixed, ufl.as_vector((x[0], x[1], 1.0))),
-    ]:
-        with pytest.raises(NotImplementedError, match="space is not supported"):
-            ffcx.codegeneration.jit.compile_expressions(
-                [(ufl.Interpolate(expression, target), POINTS)]
-            )
+    own = element.custom_quadrature()[0]
+    other = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    assert other.shape == own.shape
 
-    # As is the kernel evaluating an expression that is only linear in the
-    # argument at the interpolation points of the target
-    quadrature = ufl.FunctionSpace(mesh, basix.ufl.quadrature_element(CELL, degree=2))
-    real = ufl.FunctionSpace(mesh, basix.ufl.real_element(CELL, ()))
-    for target in [quadrature, real]:
-        with pytest.raises(NotImplementedError, match="space is not supported"):
-            ffcx.codegeneration.jit.compile_forms([ufl.Interpolate(u * v, target) * ufl.dx])
+    u, v = ufl.Coefficient(V), ufl.TestFunction(V)
+    # A coefficient, a proxy coefficient and a table built for each cell
+    for q in [ufl.Coefficient(Q), ufl.Interpolate(x[0] ** 2, Q), ufl.Interpolate(u * v, Q)]:
+        ffcx.codegeneration.jit.compile_expressions([(q, own)])
+        # Rounding the points to a coarser precision keeps them the same points
+        ffcx.codegeneration.jit.compile_expressions([(q, own.astype(np.float32))])
+        for points in [other, own + 1e-5]:
+            with pytest.raises(ValueError, match="cannot be evaluated at other points"):
+                ffcx.codegeneration.jit.compile_expressions([(q, points)])
+        with pytest.raises(ValueError, match="cannot be evaluated at other points"):
+            ffcx.codegeneration.jit.compile_forms([ufl.Interpolate(q * x[1], V) * ufl.dx])
+        with pytest.raises(ValueError, match="cannot be integrated over entities of dimension 1"):
+            ffcx.codegeneration.jit.compile_forms([q * ufl.ds])
 
 
 def test_sub_kernel_targets():
@@ -638,8 +650,9 @@ def test_sub_kernel_targets():
     interpolations = ffcx.analysis.sub_kernel_targets([processed])
     assert len(interpolations) == 2
     proxy, table = interpolations
-    assert isinstance(proxy, ffcx.analysis.ProxyCoefficient)
-    assert isinstance(table, ufl.Interpolate)
+    assert isinstance(proxy, ffcx.analysis.ProxyBlock)
+    assert isinstance(proxy.proxy, ffcx.analysis.ProxyCoefficient)
+    assert isinstance(table, ffcx.analysis.RuntimeTableBlock)
     assert set(analysis.sub_kernels) == {proxy, table}
 
     assert ffcx.analysis.sub_kernel_coefficients(proxy) == [u]
@@ -652,3 +665,31 @@ def test_sub_kernel_targets():
     # The kernels come before the expression that calls them
     for index in analysis.sub_kernels.values():
         assert index < len(analysis.expressions) - 1
+
+
+def test_sub_kernel_per_sub_element():
+    """Each sub-element of a mixed target has a sub-kernel of its own.
+
+    It evaluates only the components that the sub-element takes, at the
+    sub-element's own points, and reads only the coefficients they need.
+    """
+    mesh = domain()
+    P1 = basix.ufl.element("Lagrange", CELL, 1)
+    RT = basix.ufl.element("RT", CELL, 1)
+    V = ufl.FunctionSpace(mesh, basix.ufl.mixed_element([P1, RT]))
+    z, u = ufl.Coefficient(space(mesh, "Lagrange", 1)), ufl.Coefficient(space(mesh, "Lagrange", 2))
+    expression = ufl.Interpolate(ufl.as_vector([z, u, u * u]), V)
+    analysis = ffcx.analysis.analyze_ufl_objects([(expression, POINTS)], np.float64)
+    processed, _, _ = analysis.expressions[-1]
+
+    blocks = ffcx.analysis.sub_kernel_targets([processed])
+    assert [(b.element, b.dof_offset, b.component_offset) for b in blocks] == [
+        (P1, 0, 0),
+        (RT, P1.dim, 1),
+    ]
+    assert blocks[0].proxy is blocks[1].proxy
+    assert [ffcx.analysis.sub_kernel_coefficients(b) for b in blocks] == [[z], [u]]
+    for block in blocks:
+        evaluated, points, _ = analysis.expressions[analysis.sub_kernels[block]]
+        assert evaluated.ufl_shape == (block.element.reference_value_size,)
+        np.testing.assert_array_equal(points, block.element.basix_element.points)
