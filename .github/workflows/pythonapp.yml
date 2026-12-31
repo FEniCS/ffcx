@@ -70,6 +70,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Set macOS deployment target
+        if: runner.os == 'macOS'
+        # Xcode 27's libc++ no longer supports the target baked into Python 3.12.
+        run: echo "MACOSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion)" >> "$GITHUB_ENV"
+
       - name: Install dependencies (non-Python, Linux)
         if: runner.os == 'Linux'
         run: |
