@@ -20,9 +20,9 @@
 /// array of length zero is null. The number of degrees of freedom (dofs) of
 /// an element, num_dofs, counts all components of a blocked element.
 
-// Note for maintainers: ffcx/codegeneration/jit.py extracts declarations
-// from this file by pattern matching. Preserve the header declaration
-// markers, the comments on the complex guards and the form of the typedefs.
+// Note for maintainers: ffcx/codegeneration/jit.py passes the text between
+// the HEADER_DECL markers to CFFI, which does not support preprocessor
+// directives.
 
 #pragma once
 
@@ -68,10 +68,21 @@ extern "C"
 #endif // restrict
 #endif // __cplusplus
 
-// No complex kernels without C99 _Complex or with MSVC-compatible compilers,
-// as in DOLFINx. Generated code tests this macro, so it stays defined.
-#if defined(__STDC_NO_COMPLEX__) || defined(_MSC_VER)
-#define UFCX_NO_COMPLEX
+  // Complex types of the kernel arguments. These are structs with compilers
+  // that do not support C99 _Complex, which include MSVC. The structs, _Complex
+  // and std::complex have the same layout, and kernels take pointers only.
+#if defined(_MSC_VER) || defined(__STDC_NO_COMPLEX__)
+  typedef struct
+  {
+    float re, im;
+  } ufcx_complex64;
+  typedef struct
+  {
+    double re, im;
+  } ufcx_complex128;
+#else
+typedef float _Complex ufcx_complex64;
+typedef double _Complex ufcx_complex128;
 #endif
 
   /// Type of an integral, i.e. the mesh entities that it is over. The values
@@ -88,8 +99,6 @@ extern "C"
     ridge = 4,          ///< Entities of codimension 2, using data from one
                         ///< attached cell
   } ufcx_integral_type;
-
-  // </HEADER_DECL>
 
   /// Kernel that computes the element tensor of an integral over one entity,
   /// or the values of an expression on one entity, and adds the result to A.
@@ -162,23 +171,19 @@ extern "C"
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
 
-#ifndef UFCX_NO_COMPLEX
   /// Single precision complex version of ufcx_tabulate_tensor_float32.
   typedef void(ufcx_tabulate_tensor_complex64)(
-      float _Complex* restrict A, const float _Complex* restrict w,
-      const float _Complex* restrict c, const float* restrict coordinate_dofs,
+      ufcx_complex64* restrict A, const ufcx_complex64* restrict w,
+      const ufcx_complex64* restrict c, const float* restrict coordinate_dofs,
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
-#endif // UFCX_NO_COMPLEX
 
-#ifndef UFCX_NO_COMPLEX
   /// Double precision complex version of ufcx_tabulate_tensor_float32.
   typedef void(ufcx_tabulate_tensor_complex128)(
-      double _Complex* restrict A, const double _Complex* restrict w,
-      const double _Complex* restrict c, const double* restrict coordinate_dofs,
+      ufcx_complex128* restrict A, const ufcx_complex128* restrict w,
+      const ufcx_complex128* restrict c, const double* restrict coordinate_dofs,
       const int* restrict entity_local_index,
       const uint8_t* restrict quadrature_permutation, void* custom_data);
-#endif // UFCX_NO_COMPLEX
 
   /// Integral over one type of mesh entity. The integral type and subdomain ID
   /// are not stored here, but in the form, see ufcx_form::form_integrals.
@@ -193,10 +198,8 @@ extern "C"
     /// compiled for is set. The others are null.
     ufcx_tabulate_tensor_float32* tabulate_tensor_float32;
     ufcx_tabulate_tensor_float64* tabulate_tensor_float64;
-#ifndef UFCX_NO_COMPLEX
     ufcx_tabulate_tensor_complex64* tabulate_tensor_complex64;
     ufcx_tabulate_tensor_complex128* tabulate_tensor_complex128;
-#endif // UFCX_NO_COMPLEX
 
     /// Whether facet or ridge orientations must be passed to the kernel, see
     /// quadrature_permutation in ufcx_tabulate_tensor_float32.
@@ -229,10 +232,8 @@ extern "C"
     /// compiled for is set. The others are null.
     ufcx_tabulate_tensor_float32* tabulate_tensor_float32;
     ufcx_tabulate_tensor_float64* tabulate_tensor_float64;
-#ifndef UFCX_NO_COMPLEX
     ufcx_tabulate_tensor_complex64* tabulate_tensor_complex64;
     ufcx_tabulate_tensor_complex128* tabulate_tensor_complex128;
-#endif // UFCX_NO_COMPLEX
 
     /// Number of coefficients passed to the kernel
     int num_coefficients;
@@ -364,6 +365,8 @@ extern "C"
     int* form_integral_offsets;
 
   } ufcx_form;
+
+  // </HEADER_DECL>
 
 #ifdef __cplusplus
 #undef restrict

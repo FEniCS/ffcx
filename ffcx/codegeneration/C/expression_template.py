@@ -18,16 +18,7 @@ extern ufcx_expression* {name_from_uflfile};
 factory = """
 // Code for expression {factory_name}
 
-void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
-                                    const {scalar_type}* restrict w,
-                                    const {scalar_type}* restrict c,
-                                    const {geom_type}* restrict coordinate_dofs,
-                                    const int* restrict entity_local_index,
-                                    const uint8_t* restrict quadrature_permutation,
-                                    void* custom_data)
-{{
-{tabulate_expression}
-}}
+{kernel}
 
 {points_init}
 {value_shape_init}
@@ -38,7 +29,10 @@ void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
 
 ufcx_expression {factory_name} =
 {{
-  .tabulate_tensor_{np_scalar_type} = tabulate_tensor_{factory_name},
+  .tabulate_tensor_float32 = {tabulate_tensor_float32},
+  .tabulate_tensor_float64 = {tabulate_tensor_float64},
+  .tabulate_tensor_complex64 = {tabulate_tensor_complex64},
+  .tabulate_tensor_complex128 = {tabulate_tensor_complex128},
   .num_coefficients = {num_coefficients},
   .num_constants = {num_constants},
   .original_coefficient_positions = {original_coefficient_positions},
@@ -62,16 +56,7 @@ ufcx_expression* {name_from_uflfile} = &{factory_name};
 sub_kernel = """
 // Code for sub-kernel {factory_name}
 
-static void tabulate_tensor_{factory_name}({scalar_type}* restrict A,
-                                    const {scalar_type}* restrict w,
-                                    const {scalar_type}* restrict c,
-                                    const {geom_type}* restrict coordinate_dofs,
-                                    const int* restrict entity_local_index,
-                                    const uint8_t* restrict quadrature_permutation,
-                                    void* custom_data)
-{{
-{tabulate_expression}
-}}
+{kernel}
 
 // End of code for sub-kernel {factory_name}
 """

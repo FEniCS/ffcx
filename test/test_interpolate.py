@@ -6,9 +6,12 @@
 import itertools
 import re
 import sys
+import types
 
 import basix.ufl
+import cffi
 import numpy as np
+import numpy.typing as npt
 import pytest
 import ufl
 
@@ -18,6 +21,80 @@ import ffcx.compiler
 import ffcx.ir.representation
 import ffcx.options
 from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
+
+# With and without a symmetric sub-element. Basix reports the reference value
+# of a symmetric element with the shape of the block, which UFL's inverse pull
+# back cannot fill, see https://github.com/FEniCS/basix/issues/1124
+_parametrize_symmetric = pytest.mark.parametrize(
+    "symmetric",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=NotImplementedError,
+                reason="Basix symmetric elements report a block-shaped reference value, "
+                "https://github.com/FEniCS/basix/issues/1124",
+            ),
+        ),
+    ],
+)
+
+# An affine triangle, for the coordinates of a cell
+affine_triangle = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]])
+
+
+def tabulate_tensor(
+    module: types.ModuleType,
+    kernel: "cffi.FFI.CData",
+    A: npt.NDArray[np.inexact],
+    *,
+    coordinates: npt.NDArray[np.floating],
+    coefficients: npt.NDArray[np.inexact] | None = None,
+    constants: npt.NDArray[np.inexact] | None = None,
+    entities: npt.NDArray[np.intc] | None = None,
+    permutations: npt.NDArray[np.uint8] | None = None,
+) -> npt.NDArray[np.inexact]:
+    """Tabulate the tensor of an integral or expression kernel into ``A``.
+
+    The arrays must be contiguous, of the scalar type of ``A``, its real type
+    for the coordinates, and ``intc`` and ``uint8`` for the entities and
+    permutations.
+
+    Args:
+        module: The module the kernel was compiled into.
+        kernel: The integral or expression.
+        A: The tensor to fill, whose scalar type selects the kernel.
+        coordinates: The coordinates of the nodes of the cell.
+        coefficients: The values of the coefficients, or None.
+        constants: The values of the constants, or None.
+        entities: The local indices of the entities, or None.
+        permutations: The quadrature permutations of the entities, or None.
+
+    Returns:
+        ``A``.
+    """
+    ffi = module.ffi
+    xdtype = dtype_to_scalar_dtype(A.dtype)
+
+    def pointer(array: npt.NDArray | None, dtype: npt.DTypeLike, c_type: str) -> "cffi.FFI.CData":
+        if array is None:
+            return ffi.NULL
+        assert array.dtype == dtype and array.flags.c_contiguous
+        return ffi.cast(f"{c_type} *", array.ctypes.data)
+
+    c_type = dtype_to_c_type(A.dtype)
+    getattr(kernel, f"tabulate_tensor_{A.dtype.name}")(
+        pointer(A, A.dtype, c_type),
+        pointer(coefficients, A.dtype, c_type),
+        pointer(constants, A.dtype, c_type),
+        pointer(coordinates, xdtype, dtype_to_c_type(xdtype)),
+        pointer(entities, np.intc, "int"),
+        pointer(permutations, np.uint8, "uint8_t"),
+        ffi.NULL,
+    )
+    return A
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
@@ -63,46 +140,20 @@ def test_interpolate(compile_args, dtype, element):
     d[q_size : 2 * q_size] = [0.0, 0.0, scale * 1.0, 0.5 * scale, 0.5 * scale, 0.0]  # z
     d[2 * q_size : 3 * q_size] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]  # q
 
-    # Get kernel
-    ffi = module.ffi
-    form = compiled_forms[0]
-    offsets = form.form_integral_offsets
-    cell = module.lib.cell
-    assert offsets[cell + 1] - offsets[cell] == 1
-
-    default_integral = form.form_integrals[offsets[cell]]
-
-    A = np.zeros(1, dtype=dtype)
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    kernel = getattr(default_integral, f"tabulate_tensor_{dtype}")
-    kernel(
-        ffi.cast(f"{c_type} *", A.ctypes.data),
-        ffi.cast(f"{c_type} *", d.ctypes.data),
-        ffi.cast(f"{c_type} *", c.ctypes.data),
-        ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros((), dtype=dtype),
+        coefficients=d,
+        constants=c,
+        coordinates=coords,
     )
-
-    d_ref = np.zeros(q_size, dtype=dtype)
-    d_ref[:] = d[0:q_size]  # w
-    c_ref = c.copy()
-    form_ref = compiled_forms[1]
-    offsets_ref = form_ref.form_integral_offsets
-    assert offsets_ref[cell + 1] - offsets_ref[cell] == 1
-    ref_integral = form_ref.form_integrals[offsets_ref[cell]]
-
-    A_ref = np.zeros(1, dtype=dtype)
-    ref_kernel = getattr(ref_integral, f"tabulate_tensor_{dtype}")
-    ref_kernel(
-        ffi.cast(f"{c_type} *", A_ref.ctypes.data),
-        ffi.cast(f"{c_type} *", d_ref.ctypes.data),
-        ffi.cast(f"{c_type} *", c_ref.ctypes.data),
-        ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros((), dtype=dtype),
+        coefficients=d[0:q_size],
+        coordinates=coords,
     )
     tol = np.finfo(dtype).eps * 100
     np.testing.assert_allclose(A, A_ref, atol=tol)
@@ -147,29 +198,19 @@ def test_interpolate_argument(compile_args, dtype, elements):
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
 
-    def tabulate(form, size):
-        offsets = form.form_integral_offsets
-        assert offsets[cell_type + 1] - offsets[cell_type] == 1
-        integral = form.form_integrals[offsets[cell_type]]
-        A = np.zeros(size, dtype=dtype)
-        kernel = getattr(integral, f"tabulate_tensor_{dtype}")
-        kernel(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
-
-    A = tabulate(compiled_forms[0], element_a.dim)
-    A_ref = tabulate(compiled_forms[1], element_t.dim)
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros(element_a.dim, dtype=dtype),
+        coordinates=coords,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros(element_t.dim, dtype=dtype),
+        coordinates=coords,
+    )
 
     # Blocked elements interpolate each block component independently.
     def base_element(element):
@@ -228,25 +269,6 @@ def test_interpolate_argument_bilinear(compile_args, dtype, interpolated, family
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
-
-    def tabulate(form, shape):
-        offsets = form.form_integral_offsets
-        assert offsets[cell_type + 1] - offsets[cell_type] == 1
-        integral = form.form_integrals[offsets[cell_type]]
-        A = np.zeros(shape, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
 
     def interpolation_operator(element):
         """The operator into the target space, on the dofs of the blocked element."""
@@ -261,8 +283,18 @@ def test_interpolate_argument_bilinear(compile_args, dtype, interpolated, family
 
     M_0 = interpolation_operator(element_0) if interpolate_test else np.eye(element_0.dim)
     M_1 = interpolation_operator(element_1) if interpolate_trial else np.eye(element_1.dim)
-    A = tabulate(compiled_forms[0], (element_0.dim, element_1.dim))
-    A_ref = tabulate(compiled_forms[1], (M_0.shape[0], M_1.shape[0]))
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros((element_0.dim, element_1.dim), dtype=dtype),
+        coordinates=coords,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros((M_0.shape[0], M_1.shape[0]), dtype=dtype),
+        coordinates=coords,
+    )
 
     tol = np.finfo(dtype).eps * 100
     assert np.abs(A).max() > tol
@@ -309,27 +341,21 @@ def test_interpolate_argument_tensor_product(compile_args, degrees, rank):
     coords = np.array(
         [[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0], [2.3, 1.9, 0.0]], dtype=np.float64
     ).flatten()
-    ffi = module.ffi
-
-    def tabulate(form, shape):
-        offsets = form.form_integral_offsets
-        integral = form.form_integrals[offsets[module.lib.cell]]
-        A = np.zeros(shape, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{dtype_to_c_type(dtype)} *", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
 
     # The axis of the test function, for the bilinear form, then of the trial function
     test_axis = (element_t.dim,) if rank == 2 else ()
-    A = tabulate(compiled_forms[0], (*test_axis, element_a.dim))
-    A_ref = tabulate(compiled_forms[1], (*test_axis, element_t.dim))
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros((*test_axis, element_a.dim), dtype=dtype),
+        coordinates=coords,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros((*test_axis, element_t.dim), dtype=dtype),
+        coordinates=coords,
+    )
     interpolation = basix.compute_interpolation_operator(
         element_a.basix_element, element_t.basix_element
     )
@@ -358,24 +384,17 @@ def test_interpolate_derivative_with_test_function(compile_args):
     coords = np.array([[0.0, 0.0, 0.0], [2.0, 0.3, 0.0], [0.1, 1.5, 0.0]]).flatten()
     w_values = np.random.default_rng(0).random(V.ufl_element().dim)
     constants = np.zeros(1)
-    ffi = module.ffi
-
-    def tabulate(form):
-        offsets = form.form_integral_offsets
-        integral = form.form_integrals[offsets[module.lib.cell]]
-        A = np.zeros((V.ufl_element().dim,) * 2, dtype=dtype)
-        integral.tabulate_tensor_float64(
-            ffi.cast("double *", A.ctypes.data),
-            ffi.cast("double *", w_values.ctypes.data),
-            ffi.cast("double *", constants.ctypes.data),
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
+    A, A_ref = (
+        tabulate_tensor(
+            module,
+            _integral(module, form),
+            np.zeros((V.ufl_element().dim,) * 2, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_values,
+            constants=constants,
         )
-        return A
-
-    A, A_ref = tabulate(compiled_forms[0]), tabulate(compiled_forms[1])
+        for form in compiled_forms
+    )
     assert np.abs(A_ref).max() > 1e-8
     np.testing.assert_allclose(A, A_ref, atol=1e-13)
 
@@ -407,27 +426,16 @@ def test_interpolate_derivative(compile_args, dtype):
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
     w = np.array([0.2, 0.3, 0.4, 0.5, 0.6, 0.7], dtype=dtype)
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
-
-    tensors = []
-    for form in compiled_forms:
-        offsets = form.form_integral_offsets
-        assert offsets[cell_type + 1] - offsets[cell_type] == 1
-        integral = form.form_integrals[offsets[cell_type]]
-        A = np.zeros(element.dim, dtype=dtype)
-        kernel = getattr(integral, f"tabulate_tensor_{dtype}")
-        kernel(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.cast(f"{c_type} *", w.ctypes.data),
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
+    tensors = [
+        tabulate_tensor(
+            module,
+            _integral(module, form),
+            np.zeros(element.dim, dtype=dtype),
+            coordinates=coords,
+            coefficients=w,
         )
-        tensors.append(A)
+        for form in compiled_forms
+    ]
 
     tol = np.finfo(dtype).eps * 100
     assert np.abs(tensors[1]).max() > tol
@@ -476,30 +484,21 @@ def test_interpolate_derivative_in_form(compile_args, dtype, ngrads, rank):
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
-
-    def tabulate(form, shape):
-        offsets = form.form_integral_offsets
-        assert offsets[cell_type + 1] - offsets[cell_type] == 1
-        integral = form.form_integrals[offsets[cell_type]]
-        A = np.zeros(shape, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
 
     # The axis of the test function, for the Jacobian, then of the direction
     test_axis = (element_a.dim,) if rank == 2 else ()
-    A = tabulate(compiled_forms[0], (*test_axis, element_a.dim))
-    A_ref = tabulate(compiled_forms[1], (*test_axis, element_t.dim))
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros((*test_axis, element_a.dim), dtype=dtype),
+        coordinates=coords,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros((*test_axis, element_t.dim), dtype=dtype),
+        coordinates=coords,
+    )
 
     interpolation = basix.compute_interpolation_operator(
         element_a.basix_element, element_t.basix_element
@@ -557,30 +556,21 @@ def test_interpolate_derivative_piola(compile_args, dtype, derivative, rank, fam
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
-
-    def tabulate(form, shape):
-        offsets = form.form_integral_offsets
-        assert offsets[cell_type + 1] - offsets[cell_type] == 1
-        integral = form.form_integrals[offsets[cell_type]]
-        A = np.zeros(shape, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
 
     # The axis of the test function, for the Jacobian, then of the direction
     test_axis = (element_a.dim,) if rank == 2 else ()
-    A = tabulate(compiled_forms[0], (*test_axis, element_a.dim))
-    A_ref = tabulate(compiled_forms[1], (*test_axis, element_t.dim))
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros((*test_axis, element_a.dim), dtype=dtype),
+        coordinates=coords,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros((*test_axis, element_t.dim), dtype=dtype),
+        coordinates=coords,
+    )
 
     interpolation = basix.compute_interpolation_operator(
         element_a.basix_element, element_t.basix_element
@@ -590,22 +580,140 @@ def test_interpolate_derivative_piola(compile_args, dtype, derivative, rank, fam
     np.testing.assert_allclose(A, A_ref @ interpolation, atol=tol)
 
 
-@pytest.mark.parametrize("family", ["N1curl", "RT"])
-def test_interpolate_derivative_piola_runtime_table(family):
-    """A table built for each cell is not mapped onto a Piola mapped target.
+def _assert_derivatives_exact(J, u, compile_args):
+    """Check the residual and Jacobian of a functional cubic in ``u`` on a triangle.
 
-    Differentiating a non-linear interpolated expression gives an interpolation
-    that is only linear in the argument, whose table is built for each cell.
-    That is only supported for an identity mapped target.
+    A four-point difference of ``J`` gives the residual exactly, and a central
+    difference of the residual, which is quadratic, gives the Jacobian.
+    """
+    V = u.ufl_function_space()
+    F = ufl.derivative(J, u, ufl.TestFunction(V))
+    H = ufl.derivative(F, u, ufl.TrialFunction(V))
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [J, F, H], cffi_extra_compile_args=compile_args
+    )
+    n = V.ufl_element().dim
+
+    def tabulate(form, w, size):
+        A = np.zeros(size)
+        return tabulate_tensor(
+            module, _integral(module, form), A, coordinates=affine_triangle, coefficients=w
+        )
+
+    def J_at(w):
+        return tabulate(compiled[0], w, 1)[0]
+
+    w = np.random.default_rng(0).uniform(0.5, 1.5, n)
+    unit = np.eye(n)
+    residual = tabulate(compiled[1], w, n)
+    residual_fd = np.array(
+        [(8 * (J_at(w + e) - J_at(w - e)) - (J_at(w + 2 * e) - J_at(w - 2 * e))) / 12 for e in unit]
+    )
+    jacobian = tabulate(compiled[2], w, n * n).reshape(n, n)
+    jacobian_fd = np.array(
+        [(tabulate(compiled[1], w + e, n) - tabulate(compiled[1], w - e, n)) / 2 for e in unit]
+    ).T
+    for value, value_fd in ((residual, residual_fd), (jacobian, jacobian_fd)):
+        assert np.abs(value_fd).max() > 1e-3
+        np.testing.assert_allclose(value, value_fd, atol=1e-11 * np.abs(value_fd).max())
+
+
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        (("Lagrange", 2, (2,)), ("N1curl", 1)),
+        (("Lagrange", 2, (2,)), ("RT", 1)),
+        (("DG", 1, (2,)), ("RT", 2)),
+        (("N1curl", 2, None), ("N1curl", 1)),
+    ],
+    ids=["P2-N1curl1", "P2-RT1", "DG1-RT2", "N1curl2-N1curl1"],
+)
+def test_interpolate_derivative_piola_runtime_table(compile_args, source, target):
+    """Derivatives of interpolations into a Piola mapped space, with tables built per cell.
+
+    ``J(u) = |I(u)|^2 + c . I(|u|^2 u)`` interpolates ``u`` itself, from a space
+    with another pull back unless both are N1curl, and an expression non-linear
+    in ``u``. Their derivatives have tables built for each cell, whose
+    interpolation matrix mixes the components of the expression.
     """
     cell = "triangle"
     domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
-    V_a = ufl.FunctionSpace(domain, basix.ufl.element(family, cell, 1))
-    V_t = ufl.FunctionSpace(domain, basix.ufl.element(family, cell, 2))
-    u, du = ufl.Coefficient(V_a), ufl.TestFunction(V_a)
-    J = ufl.derivative(ufl.Interpolate(ufl.inner(u, u) * u, V_t)[0] * ufl.dx, u, du)
-    with pytest.raises(NotImplementedError, match="only supported when the expression is"):
-        ffcx.analysis.analyze_ufl_objects([J], np.float64)
+    (family_s, degree_s, shape_s), (family_t, degree_t) = source, target
+    V = ufl.FunctionSpace(domain, basix.ufl.element(family_s, cell, degree_s, shape=shape_s))
+    W = ufl.FunctionSpace(domain, basix.ufl.element(family_t, cell, degree_t))
+    u = ufl.Coefficient(V)
+    Iu, Inonlinear = ufl.Interpolate(u, W), ufl.Interpolate(ufl.inner(u, u) * u, W)
+    c = ufl.as_vector((1.0, -2.0))
+    _assert_derivatives_exact(
+        (ufl.inner(Iu, Iu) + ufl.dot(c, Inonlinear)) * ufl.dx(degree=4), u, compile_args
+    )
+
+
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_derivative_enriched_runtime_table(compile_args, shape):
+    """Derivatives of interpolations into an enriched space, with tables built per cell.
+
+    The space is DG1 enriched with the cubic bubble, or the blocked vector of
+    it. The Legendre variant of DG1 has integral moments as its degrees of
+    freedom, so the interpolation matrix is not the identity.
+    ``J(u) = |I(u)|^2 + c . I(|u|^2 u)`` interpolates ``u`` itself, with a table
+    known at compile time, and an expression non-linear in ``u``, whose
+    derivatives have tables built for each cell.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    enriched = basix.ufl.enriched_element(
+        [
+            basix.ufl.element("DG", cell, 1, lagrange_variant=basix.LagrangeVariant.legendre),
+            basix.ufl.element("Bubble", cell, 3),
+        ]
+    )
+    if shape:
+        enriched = basix.ufl.blocked_element(enriched, shape=shape)
+    W = ufl.FunctionSpace(domain, enriched)
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=shape))
+    u = ufl.Coefficient(V)
+    Iu, Inonlinear = ufl.Interpolate(u, W), ufl.Interpolate(ufl.inner(u, u) * u, W)
+    c = ufl.as_vector((1.0, -2.0)) if shape else -2.0
+    _assert_derivatives_exact(
+        (ufl.inner(Iu, Iu) + ufl.inner(c, Inonlinear)) * ufl.dx(degree=6), u, compile_args
+    )
+
+
+@_parametrize_symmetric
+def test_interpolate_derivative_mixed_runtime_table(compile_args, symmetric):
+    """Derivatives of interpolations into a mixed space, with tables built per cell.
+
+    The space is vector DG1 x (RT x quadrature), with symmetric tensor P1 added
+    to the inner mixed element if ``symmetric``: a nested mixed element with a
+    blocked sub-element whose interpolation matrix is not the identity, a Piola
+    mapped sub-element, and a quadrature sub-element, whose rule the integral
+    takes. ``J(u) = |I(L u)|^2 + c . I(|u|^2 L u)``, with ``L`` linear, has
+    derivatives whose tables are built for each cell, each reading the block of
+    its sub-element.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    DG1 = basix.ufl.element(
+        "DG", cell, 1, shape=(2,), lagrange_variant=basix.LagrangeVariant.legendre
+    )
+    RT = basix.ufl.element("RT", cell, 1)
+    Q = basix.ufl.quadrature_element(cell, degree=2)
+    S = basix.ufl.element("Lagrange", cell, 1, shape=(2, 2), symmetry=True)
+    sub_elements = [RT, Q, S] if symmetric else [RT, Q]
+    W = ufl.FunctionSpace(
+        domain, basix.ufl.mixed_element([DG1, basix.ufl.mixed_element(sub_elements)])
+    )
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=(2,)))
+    u = ufl.Coefficient(V)
+    # DG1, RT and the quadrature space, then the symmetric tensor
+    components = [u[0], u[1], u[0], u[1], u[0]] + ([u[0], u[1], u[1], u[0]] if symmetric else [])
+    Lu = ufl.as_vector(components)
+    c = ufl.as_vector([float(i + 1) for i in range(len(components))])
+    ILu, Inonlinear = ufl.Interpolate(Lu, W), ufl.Interpolate(ufl.inner(u, u) * Lu, W)
+    _assert_derivatives_exact(
+        (ufl.inner(ILu, ILu) + ufl.dot(c, Inonlinear)) * ufl.dx, u, compile_args
+    )
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
@@ -657,26 +765,20 @@ def test_interpolate_derivative_runtime_table(compile_args, dtype, ngrads, block
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
     w = np.arange(1, element_a.dim + 1, dtype=dtype) / 2
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
 
-    def tabulate(form, size, coefficients=None):
-        integral = form.form_integrals[form.form_integral_offsets[cell_type]]
-        A = np.zeros(size, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.NULL if coefficients is None else ffi.cast(f"{c_type} *", coefficients.ctypes.data),
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
-
-    A = tabulate(compiled_forms[0], element_a.dim, w)
-    A_ref = tabulate(compiled_forms[1], element_t.dim)
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros(element_a.dim, dtype=dtype),
+        coordinates=coords,
+        coefficients=w,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros(element_t.dim, dtype=dtype),
+        coordinates=coords,
+    )
 
     # Apply the interpolation by hand. Blocked elements interpolate each block
     # component with the scalar sub-element's functionals.
@@ -703,6 +805,184 @@ def test_interpolate_derivative_runtime_table(compile_args, dtype, ngrads, block
     tol = np.finfo(dtype).eps * 100
     assert np.abs(A).max() > tol
     np.testing.assert_allclose(A, interpolated.T @ A_ref, atol=tol, rtol=100 * tol)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "float32",
+        "float64",
+        *(
+            pytest.param(
+                dtype,
+                marks=pytest.mark.skipif(
+                    sys.platform.startswith("win32"),
+                    reason="win32 platform does not support C99 _Complex numbers",
+                ),
+            )
+            for dtype in ["complex64", "complex128"]
+        ),
+    ],
+)
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_runtime_table_conjugate(compile_args, dtype, shape):
+    """A table built for each cell is conjugated with the coefficients it holds.
+
+    With ``u = sum_j w_j phi_j``, the forms ``a = inner(I(f du), I(f v))`` and
+    ``L = inner(g, I(f v))``, whose tables are built for each cell, must give
+    ``conj(w) . A w = inner(I(f u), I(f u))`` and ``conj(w) . b = inner(g, I(f u))``,
+    in which ``I(f u)`` is a proxy coefficient. Likewise for ``inner(g, I(f I(f v)))``,
+    whose inner table is built in the sub-kernel of the outer one, and for
+    ``g . I(conj(I(f v)))``, whose conjugate is in the expression of the outer one.
+    The expressions ``conj(I(f v))`` and ``I(conj(I(f v)))``, tabulated as ``M``,
+    must give ``M conj(w)`` for ``v`` replaced by ``u``.
+    """
+    cell = "triangle"
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(2,)))
+    F = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 2, shape=shape))
+    T = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1, shape=shape))
+    # Created in the order of the coefficients of the compiled forms
+    f, u = ufl.Coefficient(F), ufl.Coefficient(V)
+    du, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    x = ufl.SpatialCoordinate(domain)
+    g = 1 + x[0] if shape == () else ufl.as_vector([1 + x[0], 2 - x[1]])
+
+    def interpolate(w):
+        return ufl.Interpolate(f * w, T)
+
+    forms = [
+        ufl.inner(interpolate(du), interpolate(v)) * ufl.dx,
+        ufl.inner(g, interpolate(v)) * ufl.dx,
+        ufl.inner(interpolate(u), interpolate(u)) * ufl.dx,
+        ufl.inner(g, interpolate(u)) * ufl.dx,
+        ufl.inner(g, interpolate(interpolate(v))) * ufl.dx,
+        ufl.inner(g, interpolate(interpolate(u))) * ufl.dx,
+        ufl.dot(g, ufl.Interpolate(ufl.conj(interpolate(v)), T)) * ufl.dx,
+        ufl.dot(g, ufl.Interpolate(ufl.conj(interpolate(u)), T)) * ufl.dx,
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+
+    xdtype = dtype_to_scalar_dtype(dtype)
+    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
+
+    rng = np.random.default_rng(0)
+
+    def values(n):
+        """Random values, complex in complex mode."""
+        real = rng.uniform(0.5, 1.5, n)
+        if np.issubdtype(dtype, np.complexfloating):
+            return (real + 1j * rng.uniform(-1, 1, n)).astype(dtype)
+        return real.astype(dtype)
+
+    n = V.ufl_element().dim
+    w_f, w = values(F.ufl_element().dim), values(n)
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled[0]),
+        np.zeros(n * n, dtype=dtype),
+        coordinates=coords,
+        coefficients=w_f,
+    ).reshape(n, n)
+    b = tabulate_tensor(
+        module,
+        _integral(module, compiled[1]),
+        np.zeros(n, dtype=dtype),
+        coordinates=coords,
+        coefficients=w_f,
+    )
+    w_fu = np.concatenate([w_f, w])
+    quadratic, linear = (
+        tabulate_tensor(
+            module,
+            _integral(module, compiled[2]),
+            np.zeros(1, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_fu,
+        )[0],
+        tabulate_tensor(
+            module,
+            _integral(module, compiled[3]),
+            np.zeros(1, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_fu,
+        )[0],
+    )
+    b_nested = tabulate_tensor(
+        module,
+        _integral(module, compiled[4]),
+        np.zeros(n, dtype=dtype),
+        coordinates=coords,
+        coefficients=w_f,
+    )
+    nested = tabulate_tensor(
+        module,
+        _integral(module, compiled[5]),
+        np.zeros(1, dtype=dtype),
+        coordinates=coords,
+        coefficients=w_fu,
+    )[0]
+    b_inner_conjugate = tabulate_tensor(
+        module,
+        _integral(module, compiled[6]),
+        np.zeros(n, dtype=dtype),
+        coordinates=coords,
+        coefficients=w_f,
+    )
+    inner_conjugate = tabulate_tensor(
+        module,
+        _integral(module, compiled[7]),
+        np.zeros(1, dtype=dtype),
+        coordinates=coords,
+        coefficients=w_fu,
+    )[0]
+
+    points = np.array([[0.2, 0.3], [0.6, 0.1]], dtype=xdtype)
+    expressions = [
+        ufl.conj(interpolate(v)),
+        ufl.conj(interpolate(u)),
+        ufl.Interpolate(ufl.conj(interpolate(v)), T),
+        ufl.Interpolate(ufl.conj(interpolate(u)), T),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_expressions(
+        [(expression, points) for expression in expressions],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+    # The tensors of the expressions in v are [point][component][dof]
+    size = points.shape[0] * T.ufl_element().reference_value_size
+    matrices = [
+        tabulate_tensor(
+            module,
+            compiled[i],
+            np.zeros(size * n, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_f,
+        ).reshape(size, n)
+        for i in (0, 2)
+    ]
+    expression_values = [
+        tabulate_tensor(
+            module,
+            compiled[i],
+            np.zeros(size, dtype=dtype),
+            coordinates=coords,
+            coefficients=w_fu,
+        )
+        for i in (1, 3)
+    ]
+
+    tol = 100 * np.finfo(dtype).eps
+    assert min(abs(quadratic), abs(linear), abs(nested), abs(inner_conjugate)) > 0.1
+    np.testing.assert_allclose(np.conj(w) @ A @ w, quadratic, rtol=tol)
+    np.testing.assert_allclose(np.conj(w) @ b, linear, rtol=tol)
+    np.testing.assert_allclose(np.conj(w) @ b_nested, nested, rtol=tol)
+    np.testing.assert_allclose(np.conj(w) @ b_inner_conjugate, inner_conjugate, rtol=tol)
+    for M, e in zip(matrices, expression_values):
+        assert np.abs(e).max() > 0.1
+        np.testing.assert_allclose(M @ np.conj(w), e, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
@@ -734,26 +1014,20 @@ def test_interpolate_derivative_mixed_shapes(compile_args, dtype, flat_component
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
     w = np.array([1.0, 2.0, 0.5, 1.5, 2.5, 0.25], dtype=dtype)
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
 
-    def tabulate(form, size, coefficients=None):
-        integral = form.form_integrals[form.form_integral_offsets[cell_type]]
-        A = np.zeros(size, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.NULL if coefficients is None else ffi.cast(f"{c_type} *", coefficients.ctypes.data),
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
-
-    A = tabulate(compiled_forms[0], element_a.dim, w)
-    A_ref = tabulate(compiled_forms[1], element_t.dim)
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros(element_a.dim, dtype=dtype),
+        coordinates=coords,
+        coefficients=w,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros(element_t.dim, dtype=dtype),
+        coordinates=coords,
+    )
 
     # Apply the interpolation by hand.
     scalar_t = element_t.sub_elements[0].basix_element
@@ -807,17 +1081,11 @@ def test_expression_two_arguments(compile_args, dtype):
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=xdtype).flatten()
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    A = np.zeros(points.shape[0] * element.dim**2, dtype=dtype)
-    getattr(expression, f"tabulate_tensor_{dtype}")(
-        ffi.cast(f"{c_type} *", A.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
+    A = tabulate_tensor(
+        module,
+        expression,
+        np.zeros(points.shape[0] * element.dim**2, dtype=dtype),
+        coordinates=coords,
     )
 
     phi = element.basix_element.tabulate(0, points)[0][:, :, 0]
@@ -875,27 +1143,16 @@ def test_interpolate_second_derivative(compile_args, dtype, ngrads, block_size):
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype).flatten()
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    cell_type = module.lib.cell
     n = element_a.dim
 
-    def tabulate(form, size, coefficients):
-        integral = form.form_integrals[form.form_integral_offsets[cell_type]]
-        A = np.zeros(size, dtype=dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.cast(f"{c_type} *", coefficients.ctypes.data),
-            ffi.NULL,
-            ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
-        )
-        return A
-
     w = (np.arange(1, n + 1) / 3).astype(dtype)
-    A = tabulate(compiled_forms[1], n * n, w).reshape(n, n)
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[1]),
+        np.zeros(n * n, dtype=dtype),
+        coordinates=coords,
+        coefficients=w,
+    ).reshape(n, n)
 
     # Finite difference of the residual, column by column.
     step = 1e-6 if dtype == "float64" else 1e-3
@@ -904,8 +1161,20 @@ def test_interpolate_second_derivative(compile_args, dtype, ngrads, block_size):
         direction = np.zeros(n, dtype=dtype)
         direction[k] = step
         expected[:, k] = (
-            tabulate(compiled_forms[0], n, w + direction)
-            - tabulate(compiled_forms[0], n, w - direction)
+            tabulate_tensor(
+                module,
+                _integral(module, compiled_forms[0]),
+                np.zeros(n, dtype=dtype),
+                coordinates=coords,
+                coefficients=w + direction,
+            )
+            - tabulate_tensor(
+                module,
+                _integral(module, compiled_forms[0]),
+                np.zeros(n, dtype=dtype),
+                coordinates=coords,
+                coefficients=w - direction,
+            )
         ) / (2 * step)
 
     scale = max(np.abs(expected).max(), 1e-30)
@@ -940,18 +1209,13 @@ def test_interpolated_table_not_preintegrated(compile_args, shape):
     )
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]])
     n = element_a.dim
-    A = np.zeros((n, n))
     w = np.linspace(0.5, 1.5, n)
-    ffi = module.ffi
-    integral_kernel = compiled_forms[0].form_integrals[0]
-    integral_kernel.tabulate_tensor_float64(
-        ffi.cast("double *", A.ctypes.data),
-        ffi.cast("double *", w.ctypes.data),
-        ffi.NULL,
-        ffi.cast("double *", coords.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
+    A = tabulate_tensor(
+        module,
+        compiled_forms[0].form_integrals[0],
+        np.zeros((n, n)),
+        coordinates=coords,
+        coefficients=w,
     )
 
     # int psi_k over the physical cell, whose Jacobian is constant
@@ -1046,23 +1310,16 @@ def test_interpolate_second_derivative_mixed_spaces(compile_args, dtype, degrees
 
     xdtype = dtype_to_scalar_dtype(dtype)
     coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]], dtype=xdtype)
-    c_type, c_xtype = dtype_to_c_type(dtype), dtype_to_c_type(xdtype)
-    ffi = module.ffi
-    form = compiled_forms[0]
-    integral = form.form_integrals[form.form_integral_offsets[module.lib.cell]]
     shape = (V_test.ufl_element().dim, V_trial.ufl_element().dim)
     size = shape[0] * shape[1]
     w = (np.arange(1, 4) / 3).astype(dtype)
     # Padded, so that a kernel writing past the element tensor is caught
-    A = np.zeros(2 * size, dtype=dtype)
-    getattr(integral, f"tabulate_tensor_{dtype}")(
-        ffi.cast(f"{c_type} *", A.ctypes.data),
-        ffi.cast(f"{c_type} *", w.ctypes.data),
-        ffi.NULL,
-        ffi.cast(f"{c_xtype} *", coords.ctypes.data),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled_forms[0]),
+        np.zeros(2 * size, dtype=dtype),
+        coordinates=coords,
+        coefficients=w,
     )
     assert not np.any(A[size:])
 
@@ -1116,7 +1373,6 @@ def test_shape_derivative_of_interpolation(compile_args, target):
     compiled_forms, module, _code = ffcx.codegeneration.jit.compile_forms(
         forms, cffi_extra_compile_args=compile_args
     )
-    ffi = module.ffi
     rng = np.random.default_rng(3)
     u_dofs = rng.uniform(0.5, 1.5, element.dim)
     vertices = np.array([[0.1, 0.2], [2.0, 0.3], [0.4, 1.7]])
@@ -1124,18 +1380,13 @@ def test_shape_derivative_of_interpolation(compile_args, target):
 
     def tabulate(form, t, size):
         """Tabulate on the cell with its vertices moved by ``t`` along the direction."""
-        coords = np.pad(vertices + t * direction, ((0, 0), (0, 1))).flatten()
-        A = np.zeros(size)
-        _integral(module, form).tabulate_tensor_float64(
-            ffi.cast("double *", A.ctypes.data),
-            ffi.cast("double *", u_dofs.ctypes.data),
-            ffi.NULL,
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.NULL,
-            ffi.NULL,
-            ffi.NULL,
+        return tabulate_tensor(
+            module,
+            _integral(module, form),
+            np.zeros(size),
+            coordinates=np.pad(vertices + t * direction, ((0, 0), (0, 1))),
+            coefficients=u_dofs,
         )
-        return A
 
     # The dofs of the coordinate space are the vertex displacements, interleaved
     num_dofs = direction.size
@@ -1225,27 +1476,6 @@ def _integral(module, form, subdomain_id=-1):
     raise KeyError(subdomain_id)
 
 
-def _tabulate_scalar(module, integral, coefficients=None, constants=None):
-    """Tabulate a functional on an affine triangle."""
-    ffi = module.ffi
-    coords = np.array([[0.1, 0.2, 0.0], [2.0, 0.3, 0.0], [0.4, 1.7, 0.0]]).flatten()
-    A = np.zeros(1)
-
-    def pointer(array):
-        return ffi.NULL if array is None else ffi.cast("double *", array.ctypes.data)
-
-    integral.tabulate_tensor_float64(
-        pointer(A),
-        pointer(coefficients),
-        pointer(constants),
-        pointer(coords),
-        ffi.NULL,
-        ffi.NULL,
-        ffi.NULL,
-    )
-    return A[0]
-
-
 def test_interpolation_shared_between_forms(compile_args):
     """An interpolation in two forms, or two that differ only in coefficients.
 
@@ -1267,11 +1497,35 @@ def test_interpolation_shared_between_forms(compile_args):
     rng = np.random.default_rng(1)
     u_values, w_values = rng.random(6), rng.random(6)
     both = np.concatenate([u_values, w_values])
-    A = _tabulate_scalar(module, _integral(module, compiled[0]), both)
-    B = _tabulate_scalar(module, _integral(module, compiled[1]), u_values)
-    A_ref = _tabulate_scalar(module, _integral(module, compiled[2]), both)
+    A = tabulate_tensor(
+        module,
+        _integral(module, compiled[0]),
+        np.zeros(()),
+        coordinates=affine_triangle,
+        coefficients=both,
+    )
+    B = tabulate_tensor(
+        module,
+        _integral(module, compiled[1]),
+        np.zeros(()),
+        coordinates=affine_triangle,
+        coefficients=u_values,
+    )
+    A_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled[2]),
+        np.zeros(()),
+        coordinates=affine_triangle,
+        coefficients=both,
+    )
     np.testing.assert_allclose(A, A_ref, rtol=1e-13)
-    w_ref = _tabulate_scalar(module, _integral(module, compiled[2]), np.r_[0 * u_values, w_values])
+    w_ref = tabulate_tensor(
+        module,
+        _integral(module, compiled[2]),
+        np.zeros(()),
+        coordinates=affine_triangle,
+        coefficients=np.r_[0 * u_values, w_values],
+    )
     np.testing.assert_allclose(B, 3 * (A_ref - w_ref), rtol=1e-13)
 
 
@@ -1295,7 +1549,15 @@ def test_interpolation_constants_in_form(compile_args):
     u_values = np.random.default_rng(2).random(6)
     constants = np.array([2.0, 3.0, -0.5, 0.25])
     A, A_ref = (
-        _tabulate_scalar(module, _integral(module, form), u_values, constants) for form in compiled
+        tabulate_tensor(
+            module,
+            _integral(module, form),
+            np.zeros(()),
+            coordinates=affine_triangle,
+            coefficients=u_values,
+            constants=constants,
+        )
+        for form in compiled
     )
     np.testing.assert_allclose(A, A_ref, rtol=1e-13)
 
@@ -1326,7 +1588,13 @@ def test_interpolation_in_one_of_several_integrals(compile_args):
     coefficients = np.concatenate([u_values, z_values])
 
     def reference(u, z):
-        return _tabulate_scalar(module, _integral(module, compiled[1]), np.concatenate([u, z]))
+        return tabulate_tensor(
+            module,
+            _integral(module, compiled[1]),
+            np.zeros(()),
+            coordinates=affine_triangle,
+            coefficients=np.concatenate([u, z]),
+        )
 
     for subdomain, expected, enabled in [
         (1, reference(0 * u_values, z_values), [False, True]),
@@ -1335,7 +1603,9 @@ def test_interpolation_in_one_of_several_integrals(compile_args):
     ]:
         integral = _integral(module, form, subdomain)
         assert [integral.enabled_coefficients[i] for i in range(2)] == enabled
-        A = _tabulate_scalar(module, integral, coefficients)
+        A = tabulate_tensor(
+            module, integral, np.zeros(()), coordinates=affine_triangle, coefficients=coefficients
+        )
         np.testing.assert_allclose(A, expected, rtol=1e-13)
 
 
@@ -1355,34 +1625,15 @@ def test_two_interpolations_in_one_integral(compile_args):
     rng = np.random.default_rng(5)
     coefficients = np.concatenate([rng.random(6), rng.random(3)])
     A, A_ref = (
-        _tabulate_scalar(module, _integral(module, form), coefficients) for form in compiled
+        tabulate_tensor(
+            module,
+            _integral(module, form),
+            np.zeros(()),
+            coordinates=affine_triangle,
+            coefficients=coefficients,
+        )
+        for form in compiled
     )
-    np.testing.assert_allclose(A, A_ref, rtol=1e-13)
-
-
-def test_interpolate_into_blocked_space_with_interpolation_matrix(compile_args):
-    """A blocked target space whose interpolation matrix is not the identity.
-
-    Each block component is interpolated with the matrix of the scalar
-    sub-element. A linear field lies in the space, so it is reproduced.
-    """
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
-    element = basix.ufl.element(
-        "DG", "triangle", 1, shape=(2,), lagrange_variant=basix.LagrangeVariant.legendre
-    )
-    assert not element.basix_element.interpolation_is_identity
-    V = ufl.FunctionSpace(domain, element)
-    x = ufl.SpatialCoordinate(domain)
-    f = ufl.as_vector((x[0] - 2 * x[1], 0.5 + x[1]))
-    forms = [
-        ufl.dot(ufl.Interpolate(f, V), ufl.as_vector((1.0, 3.0))) * ufl.dx,
-        ufl.dot(f, ufl.as_vector((1.0, 3.0))) * ufl.dx,
-    ]
-    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
-        forms, cffi_extra_compile_args=compile_args
-    )
-    A, A_ref = (_tabulate_scalar(module, _integral(module, form)) for form in compiled)
-    assert abs(A_ref) > 1e-3
     np.testing.assert_allclose(A, A_ref, rtol=1e-13)
 
 
@@ -1404,7 +1655,16 @@ def test_nested_interpolation_in_form(compile_args):
         forms, cffi_extra_compile_args=compile_args
     )
     z_values = np.random.default_rng(4).random(3)
-    A, A_ref = (_tabulate_scalar(module, _integral(module, form), z_values) for form in compiled)
+    A, A_ref = (
+        tabulate_tensor(
+            module,
+            _integral(module, form),
+            np.zeros(()),
+            coordinates=affine_triangle,
+            coefficients=z_values,
+        )
+        for form in compiled
+    )
     np.testing.assert_allclose(A, A_ref, rtol=1e-13)
 
 
@@ -1425,7 +1685,7 @@ def test_interpolation_on_interior_facet(compile_args):
     # with the same vertex order so neither side is permuted.
     coords = np.array(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float64
-    ).flatten()
+    )
     entity = np.array([0, 0], dtype=np.int32)
     perm = np.array([0, 0], dtype=np.uint8)
     # Far apart on the two sides, so reading the wrong side shows
@@ -1435,20 +1695,16 @@ def test_interpolation_on_interior_facet(compile_args):
         (compiled,), module, _ = ffcx.codegeneration.jit.compile_forms(
             [form], cffi_extra_compile_args=compile_args
         )
-        ffi = module.ffi
         offsets = compiled.form_integral_offsets
-        integral = compiled.form_integrals[offsets[module.lib.interior_facet]]
-        A = np.zeros(shape)
-        integral.tabulate_tensor_float64(
-            ffi.cast("double *", A.ctypes.data),
-            ffi.cast("double *", w.ctypes.data),
-            ffi.NULL,
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.cast("int *", entity.ctypes.data),
-            ffi.cast("uint8_t *", perm.ctypes.data),
-            ffi.NULL,
+        return tabulate_tensor(
+            module,
+            compiled.form_integrals[offsets[module.lib.interior_facet]],
+            np.zeros(shape),
+            coordinates=coords,
+            coefficients=w,
+            entities=entity,
+            permutations=perm,
         )
-        return A
 
     for side in ("+", "-"):
         # The table of an interpolated argument, into that side's block
@@ -1512,7 +1768,7 @@ def test_interpolation_on_cell_entities(compile_args, measure):
 
     coords = np.array(
         [[0.1, 0.2, 0.0], [2.0, 0.3, 0.1], [0.4, 1.7, 0.2], [0.3, 0.4, 1.5]], dtype=np.float64
-    ).flatten()
+    )
     w = np.random.default_rng(5).random(V.ufl_element().dim)
     perm = np.zeros(1, dtype=np.uint8)
 
@@ -1521,20 +1777,18 @@ def test_interpolation_on_cell_entities(compile_args, measure):
         (compiled,), module, _ = ffcx.codegeneration.jit.compile_forms(
             [form], cffi_extra_compile_args=compile_args
         )
-        ffi = module.ffi
         offsets = compiled.form_integral_offsets
         integral = compiled.form_integrals[offsets[getattr(module.lib, integral_type)]]
         tensors = np.zeros((num_entities, *np.atleast_1d(shape)))
         for entity, A in enumerate(tensors):
-            entity_index = np.array([entity], dtype=np.int32)
-            integral.tabulate_tensor_float64(
-                ffi.cast("double *", A.ctypes.data),
-                ffi.cast("double *", coefficients.ctypes.data),
-                ffi.NULL,
-                ffi.cast("double *", coords.ctypes.data),
-                ffi.cast("int *", entity_index.ctypes.data),
-                ffi.cast("uint8_t *", perm.ctypes.data),
-                ffi.NULL,
+            tabulate_tensor(
+                module,
+                integral,
+                A,
+                coordinates=coords,
+                coefficients=coefficients,
+                entities=np.array([entity], dtype=np.intc),
+                permutations=perm,
             )
         return tensors
 
@@ -1598,7 +1852,9 @@ def test_interpolation_on_cell_entities(compile_args, measure):
     ],
 )
 @pytest.mark.parametrize(
-    "target", [("Lagrange", 1), ("DG", 0), ("N1curl", 1)], ids=["P1", "DG0", "N1curl1"]
+    "target",
+    [("Lagrange", 1), ("DG", 0), ("N1curl", 1), "mixed"],
+    ids=["P1", "DG0", "N1curl1", "P1xN1curl1"],
 )
 def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     """A proxy coefficient on the '-' side of an interior facet, and on both sides.
@@ -1607,18 +1863,29 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
     interpolation, built by hand on each cell. The two cells differ in shape,
     so a Piola mapped target shows if the '-' dofs are built on the wrong
     cell, and their coefficients differ, so it shows if they are read from the
-    wrong side.
+    wrong side. A mixed target shows if the dofs of a sub-element are written
+    at the wrong offset on the '-' side.
     """
-    family, degree = target
-    vector = family == "N1curl"
+    N1curl = basix.ufl.element("N1curl", "triangle", 1)
+    if target == "mixed":
+        sub_elements = [basix.ufl.element("Lagrange", "triangle", 1), N1curl]
+        element_t = basix.ufl.mixed_element(sub_elements)
+    else:
+        element_t = basix.ufl.element(*target[:1], "triangle", target[1])
+        sub_elements = [element_t]
+    vector = target != ("Lagrange", 1) and target != ("DG", 0)
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
     element_f = basix.ufl.element("Lagrange", "triangle", 2, shape=(2,) if vector else None)
-    element_t = basix.ufl.element(family, "triangle", degree)
     V = ufl.FunctionSpace(domain, element_f)
     W = ufl.FunctionSpace(domain, element_t)
-    f, g, v = ufl.Coefficient(V), ufl.Coefficient(W), ufl.TestFunction(V)
-    expression = ufl.as_vector([f[0] * f[1], f[0] ** 2]) if vector else f**2
+    f, g = ufl.Coefficient(V), ufl.Coefficient(W)
+    if target == "mixed":
+        expression = ufl.as_vector([f[1] ** 2, f[0] * f[1], f[0] ** 2])
+    else:
+        expression = ufl.as_vector([f[0] * f[1], f[0] ** 2]) if vector else f**2
     interpolation = ufl.Interpolate(expression, W)
+    element_v = basix.ufl.element("Lagrange", "triangle", 2, shape=interpolation.ufl_shape or None)
+    v = ufl.TestFunction(ufl.FunctionSpace(domain, element_v))
 
     def forms(q):
         return [
@@ -1644,39 +1911,41 @@ def test_proxy_coefficient_restricted_to_minus(compile_args, dtype, target):
         f_dofs = [w + 1j * rng.uniform(-0.3, 0.3, w.size) for w in f_dofs]
 
     def interpolate_by_hand(cell, w):
-        """The dofs of the interpolation on a cell, from the reference element."""
-        points = element_t.basix_element.points
-        phi = element_f.basix_element.tabulate(0, points)[0][:, :, 0]
-        if not vector:
-            return element_t.basix_element.interpolation_matrix @ (phi @ w) ** 2
-        f0, f1 = phi @ w[0::2], phi @ w[1::2]
-        values = np.stack([f0 * f1, f0**2], axis=1)
-        # The covariant Piola pull back of an affine cell, J^T v
-        J = (cell[1:] - cell[0]).T
-        return element_t.basix_element.interpolation_matrix @ (values @ J).T.flatten()
+        """The dofs of the interpolation on a cell, from the reference elements."""
+        dofs = []
+        for element in sub_elements:
+            points = element.basix_element.points
+            phi = element_f.basix_element.tabulate(0, points)[0][:, :, 0]
+            matrix = element.basix_element.interpolation_matrix
+            if not vector:
+                dofs.append(matrix @ (phi @ w) ** 2)
+                continue
+            f0, f1 = phi @ w[0::2], phi @ w[1::2]
+            if element != N1curl:
+                dofs.append(matrix @ f1**2)
+                continue
+            values = np.stack([f0 * f1, f0**2], axis=1)
+            # The covariant Piola pull back of an affine cell, J^T v
+            J = (cell[1:] - cell[0]).T
+            dofs.append(matrix @ (values @ J).T.flatten())
+        return np.concatenate(dofs)
 
     g_dofs = [interpolate_by_hand(cell, w) for cell, w in zip(cells, f_dofs)]
     coords = np.hstack([np.pad(c, ((0, 0), (0, 1))).flatten() for c in cells])
     entity = np.zeros(2, dtype=np.int32)
     perm = np.zeros(2, dtype=np.uint8)
-    c_type = dtype_to_c_type(dtype)
-    ffi = module.ffi
 
     def tabulate(form, w):
         offsets = form.form_integral_offsets
-        integral = form.form_integrals[offsets[module.lib.interior_facet]]
-        A = np.zeros(2 * element_f.dim, dtype=dtype)
-        w = np.concatenate(w).astype(dtype)
-        getattr(integral, f"tabulate_tensor_{dtype}")(
-            ffi.cast(f"{c_type} *", A.ctypes.data),
-            ffi.cast(f"{c_type} *", w.ctypes.data),
-            ffi.NULL,
-            ffi.cast("double *", coords.ctypes.data),
-            ffi.cast("int *", entity.ctypes.data),
-            ffi.cast("uint8_t *", perm.ctypes.data),
-            ffi.NULL,
+        return tabulate_tensor(
+            module,
+            form.form_integrals[offsets[module.lib.interior_facet]],
+            np.zeros(2 * element_v.dim, dtype=dtype),
+            coordinates=coords,
+            coefficients=np.concatenate(w).astype(dtype),
+            entities=entity,
+            permutations=perm,
         )
-        return A
 
     for proxy_form, reference_form in zip(compiled_forms[:2], compiled_forms[2:]):
         A = tabulate(proxy_form, f_dofs)
@@ -1724,26 +1993,240 @@ def test_proxy_coefficients_are_not_form_coefficients():
     assert len(sub_kernels) == 1
 
 
-@pytest.mark.parametrize("kind", ["mixed", "symmetric", "quadrature", "real"])
-def test_unsupported_proxy_targets(kind):
-    """Interpolating an expression into a space without one basix element is reported.
+@_parametrize_symmetric
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_interpolate_into_mixed_space(compile_args, dtype, symmetric):
+    """Interpolating an expression into a mixed space.
 
-    The dofs of a proxy coefficient are built from a single basix element
-    without symmetry, see `ffcx.analysis.check_proxy_targets`.
+    The space is vector DG1 x (RT x quadrature), with symmetric tensor P1 added
+    to the inner mixed element if ``symmetric``. It holds a nested mixed element,
+    a blocked sub-element whose interpolation matrix is not the identity, a Piola
+    mapped sub-element, and a blocked quadrature sub-element, whose rule the integral
+    takes. As the reference interpolates into each sub-space, it holds several
+    proxy coefficients in one integral.
+
+    It is checked twice: with a quadratic field, which the sub-spaces do not
+    reproduce, against interpolations into each of them, the full tensor space
+    for the symmetric one; and with a field whose integral the interpolation
+    keeps, linear or the product x y at the quadrature points, against the exact
+    integral of the field, which involves no interpolation.
     """
-    P1 = basix.ufl.element("Lagrange", "triangle", 1)
-    target = {
-        "mixed": basix.ufl.mixed_element([P1, P1]),
-        "symmetric": basix.ufl.blocked_element(P1, shape=(2, 2), symmetry=True),
-        "quadrature": basix.ufl.quadrature_element("triangle", degree=2),
-        "real": basix.ufl.real_element("triangle"),
-    }[kind]
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
-    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
-    W = ufl.FunctionSpace(domain, target)
-    f = ufl.Coefficient(V)
-    expression = {(): f[0] * f[1], (2,): f, (2, 2): ufl.outer(f, f)}[W.value_shape]
-    q = ufl.Interpolate(expression, W)
+    x = ufl.SpatialCoordinate(domain)
+    DG1 = basix.ufl.element(
+        "DG", "triangle", 1, shape=(2,), lagrange_variant=basix.LagrangeVariant.legendre
+    )
+    assert not DG1.basix_element.interpolation_is_identity
+    RT = basix.ufl.element("RT", "triangle", 1)
+    Q = basix.ufl.quadrature_element("triangle", value_shape=(2,), degree=2)
+    S = basix.ufl.element("Lagrange", "triangle", 1, shape=(2, 2), symmetry=True)
+    sub_elements = [RT, Q, S] if symmetric else [RT, Q]
+    target = ufl.FunctionSpace(
+        domain, basix.ufl.mixed_element([DG1, basix.ufl.mixed_element(sub_elements)])
+    )
+    # The space of each part interpolated into for the reference
+    references = {
+        "DG1": DG1,
+        "RT": RT,
+        "Q": Q,
+        "S": basix.ufl.element("Lagrange", "triangle", 1, shape=(2, 2)),
+    }
+    names = ["DG1", "RT", "Q", "S"] if symmetric else ["DG1", "RT", "Q"]
+    quadratic = {
+        "DG1": ufl.as_vector((x[0] * x[1], x[1] ** 2)),
+        "RT": ufl.as_vector((x[0] ** 2, x[1])),
+        "Q": ufl.as_vector((x[0] ** 2 * x[1], x[0] * x[1] ** 2)),
+        "S": ufl.as_matrix([[x[0] * x[1], x[1] ** 2], [x[1] ** 2, x[0] ** 2]]),
+    }
+    # In DG1, RT and symmetric P1, and integrated exactly by the quadrature rule
+    reproduced = {
+        "DG1": ufl.as_vector((1 + 2 * x[0] - x[1], 3 - x[0])),
+        "RT": ufl.as_vector((1 + x[0] / 2, -2 + x[1] / 2)),
+        "Q": ufl.as_vector((x[0] * x[1], x[1] ** 2)),
+        "S": ufl.as_matrix([[1 + x[0], x[1]], [x[1], 2 - x[0]]]),
+    }
 
-    with pytest.raises(NotImplementedError, match="is not supported"):
-        ffcx.analysis.analyze_ufl_objects([ufl.inner(q, q) * ufl.dx], np.float64)
+    def combine(parts):
+        """The parts as one vector, their components one after the other."""
+        return ufl.as_vector(
+            [
+                part[i] if part.ufl_shape else part
+                for part in (parts[name] for name in names)
+                for i in itertools.product(*(range(n) for n in part.ufl_shape))
+            ]
+        )
+
+    C = ufl.as_vector([float(i + 1) for i in range(combine(quadratic).ufl_shape[0])])
+    interpolated = {
+        name: ufl.Interpolate(quadratic[name], ufl.FunctionSpace(domain, references[name]))
+        for name in names
+    }
+    forms = [
+        ufl.inner(ufl.Interpolate(combine(quadratic), target), C) * ufl.dx,
+        ufl.inner(combine(interpolated), C) * ufl.dx,
+        ufl.inner(ufl.Interpolate(combine(reproduced), target), C) * ufl.dx,
+        ufl.inner(combine(reproduced), C) * ufl.dx,
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    coordinates = affine_triangle.astype(dtype_to_scalar_dtype(dtype))
+    A = [
+        tabulate_tensor(
+            module, _integral(module, form), np.zeros((), dtype=dtype), coordinates=coordinates
+        )
+        for form in compiled
+    ]
+    for value, value_ref in ((A[0], A[1]), (A[2], A[3])):
+        assert abs(value_ref) > 1e-3
+        np.testing.assert_allclose(value, value_ref, rtol=500 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        ("vP1", "C"),
+        ("P1 x P1", "C"),
+        ("vP1 x P1", "C x P1"),
+        ("C", "P1 x P1"),
+        ("vP1 x P1", "P1 x P1 x P1"),
+        ("P1 x vP1", "vP1 x P1"),
+    ],
+)
+def test_interpolate_argument_between_layouts(compile_args, dtype, source, target):
+    """Interpolating an argument into a space laid out differently.
+
+    ``C`` is vector P1 as one element, which is not blocked, and ``vP1`` the
+    blocked one. Each target holds the source space, so ``c . I(v)`` is
+    ``c . v``. The table of ``I(v)`` is built at run time, as the components
+    of source and target are in sub-elements of different sizes. The tensor
+    is tabulated into an array of twice its size, to check what is written
+    past its end.
+    """
+    P = basix.create_element(basix.ElementFamily.P, basix.CellType.triangle, 1)
+    x = [list(xe) for xe in P.x]
+    M = [
+        [
+            np.concatenate([np.pad(m, ((0, 0), (c, 1 - c), (0, 0), (0, 0))) for c in range(2)])
+            for m in Me
+        ]
+        for Me in P.M
+    ]
+    C = basix.ufl.custom_element(
+        P.cell_type, [2], np.eye(2 * P.dim), x, M, 0, basix.MapType.identity,
+        basix.SobolevSpace.H1, False, 1, 1, basix.PolysetType.standard,
+    )  # fmt: skip
+    elements = {
+        "P1": basix.ufl.element("Lagrange", "triangle", 1),
+        "vP1": basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)),
+        "C": C,
+    }
+
+    def element(name):
+        sub_elements = [elements[part] for part in name.split(" x ")]
+        return sub_elements[0] if len(sub_elements) == 1 else basix.ufl.mixed_element(sub_elements)
+
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, element(source))
+    W = ufl.FunctionSpace(domain, element(target))
+    v = ufl.TestFunction(V)
+    c = ufl.as_vector([1.0 + i for i in range(v.ufl_shape[0])])
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [ufl.dot(c, ufl.Interpolate(v, W)) * ufl.dx, ufl.dot(c, v) * ufl.dx],
+        options={"scalar_type": dtype},
+        cffi_extra_compile_args=compile_args,
+    )
+    n = V.ufl_element().dim
+    coordinates = affine_triangle.astype(dtype_to_scalar_dtype(dtype))
+    b, b_ref = (
+        tabulate_tensor(
+            module, _integral(module, form), np.zeros(2 * n, dtype=dtype), coordinates=coordinates
+        )
+        for form in compiled
+    )
+    tol = 100 * np.finfo(dtype).eps
+    np.testing.assert_allclose(b[:n], b_ref[:n], rtol=tol, atol=tol)
+    np.testing.assert_array_equal(b[n:], 0)
+
+
+def _integrate_interpolation(target, compile_args, *reference_forms):
+    """Integrate ``c . I(g)`` on `affine_triangle`, with ``g = (x y, x y^2)``, and some forms."""
+    domain = target.ufl_domain()
+    x = ufl.SpatialCoordinate(domain)
+    g, c = ufl.as_vector((x[0] * x[1], x[0] * x[1] ** 2)), ufl.as_vector((1.0, 2.0))
+    forms = [ufl.dot(c, ufl.Interpolate(g, target)) * ufl.dx]
+    forms += [form(c, g) for form in reference_forms]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, cffi_extra_compile_args=compile_args
+    )
+    return [
+        tabulate_tensor(module, _integral(module, form), np.zeros(()), coordinates=affine_triangle)
+        for form in compiled
+    ]
+
+
+def test_interpolate_into_quadrature_space(compile_args):
+    """Interpolating an expression into a vector quadrature space.
+
+    The degrees of freedom of a quadrature space are the values at its points,
+    so the integral is that of the expression with the same rule.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    Q = basix.ufl.quadrature_element("triangle", value_shape=(2,), degree=2)
+    A, A_ref = _integrate_interpolation(
+        ufl.FunctionSpace(domain, Q), compile_args, lambda c, g: ufl.dot(c, g) * ufl.dx(degree=2)
+    )
+    assert abs(A_ref) > 1e-3
+    np.testing.assert_allclose(A, A_ref, rtol=1e-13)
+
+
+def test_interpolate_into_real_space(compile_args):
+    """Interpolating an expression into a vector real space.
+
+    A real space is DG0 on a cell: the interpolation is the value at the
+    midpoint of the cell, cell by cell, not a value for the whole domain.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    R = basix.ufl.real_element("triangle", (2,))
+    (A,) = _integrate_interpolation(ufl.FunctionSpace(domain, R), compile_args)
+    triangle = affine_triangle[:, :2]
+    x0, x1 = triangle.mean(axis=0)
+    area = abs(np.linalg.det(triangle[1:] - triangle[0])) / 2
+    np.testing.assert_allclose(A, (x0 * x1 + 2 * x0 * x1**2) * area, rtol=1e-13)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_interpolate_argument_into_quadrature_space(compile_args, dtype, shape):
+    """Interpolating an argument into a quadrature space.
+
+    The degrees of freedom are the values of the argument at the quadrature
+    points, which is where the integral holding the interpolation evaluates it,
+    so the form is that of the argument with the same rule.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    V = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=shape))
+    Q = basix.ufl.quadrature_element("triangle", value_shape=shape, degree=4)
+    points, weights = Q.custom_quadrature()
+    rule = {"quadrature_rule": "custom", "quadrature_points": points, "quadrature_weights": weights}
+    x = ufl.SpatialCoordinate(domain)
+    g = 1 + x[0] * x[1]
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    forms = [
+        g * ufl.inner(ufl.Interpolate(u, ufl.FunctionSpace(domain, Q)), v) * ufl.dx,
+        g * ufl.inner(u, v) * ufl.dx(metadata=rule),
+    ]
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    coordinates = affine_triangle.astype(dtype_to_scalar_dtype(dtype))
+
+    def tabulate(form):
+        A = np.zeros((V.ufl_element().dim, V.ufl_element().dim), dtype=dtype)
+        return tabulate_tensor(module, _integral(module, form), A, coordinates=coordinates)
+
+    A, A_ref = (tabulate(form) for form in compiled)
+    assert np.abs(A_ref).max() > 1e-3
+    tol = 50 * np.finfo(dtype).eps * np.abs(A_ref).max()
+    np.testing.assert_allclose(A, A_ref, rtol=0, atol=tol)

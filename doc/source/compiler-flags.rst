@@ -1,7 +1,7 @@
 Compiler flags
 ==============
 
-FFCx generates C kernels. The C compiler flags used to build those kernels
+FFCx generates C kernels by default. The C compiler flags used to build those kernels
 can have a substantial effect on performance. Set these flags through the
 JIT compilation interface, or through your build system when compiling
 generated C files.
@@ -33,10 +33,13 @@ following configurations on representative forms and polynomial degrees:
      - Evaluate when the application's numerical requirements allow it.
 
 On x86-64, ``-march=native`` can also be added to either O3 configuration.
-It can produce binaries that do not run on other processors. Omit it or
-select an explicit CPU target supported by every machine that will run the
-kernel, including machines sharing a JIT cache. Other architectures have
-their own CPU-target options.
+It can produce binaries that do not run on other processors. For generated
+files that you compile yourself, omit it or select an explicit CPU target
+supported by every machine that will run the kernel. The JIT signature
+includes the type of the host CPU when a flag such as ``-march=native``
+selects it, so machines with different CPUs can share a JIT cache and each
+type of CPU compiles its own module. Other architectures have their own
+CPU-target options.
 
 ``-ffp-contract=fast`` permits the compiler to combine multiplication and
 addition into a fused multiply-add (FMA) instruction when the target CPU
@@ -91,6 +94,8 @@ reusing a cache that was filled earlier. A process with different values
 does not find the cached module and compiles its own. Launchers may not
 forward the environment to other nodes.
 
+To compile the kernels as C++, see :doc:`cpp-kernels`.
+
 C compiler arguments are separate from FFCx code-generation options such
 as ``scalar_type`` and ``sum_factorization``, which belong in the
 ``options`` dictionary. :doc:`sum-factorisation` is used by default
@@ -127,7 +132,7 @@ corresponding file setting.
 Compiling generated C files
 ---------------------------
 
-The ``ffcx`` command generates C source and header files. Apply compiler
+By default, the ``ffcx`` command generates C source and header files. Apply compiler
 flags when building that source, for example in a CMake target:
 
 .. code-block:: cmake

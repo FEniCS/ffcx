@@ -76,6 +76,25 @@ def test_C(file, scalar_type, tmp_path):
 @pytest.mark.parametrize("file", ufl_files)
 @pytest.mark.parametrize("scalar_type", ["float64", "float32", "complex128", "complex64"])
 @skip_unsupported
+def test_cpp(file, scalar_type, tmp_path):
+    """Test C++ generation, including the generated header."""
+    include = demo_dir.parent / "ffcx/codegeneration"
+    opts = ["--language", "C++", "--scalar_type", scalar_type]
+    subprocess.run(["ffcx", *opts, file], cwd=tmp_path, check=True)
+    (tmp_path / "main.cpp").write_text(f'#include "{file.stem}.h"\n#include "{file.stem}.cpp"\n')
+    if sys.platform.startswith("win32"):
+        cmd = ["cl.exe", "/std:c++20", "/EHsc", "/I", str(include), "/c", "main.cpp"]
+    else:
+        cxx = os.environ.get("CXX", "c++")
+        # Unused parameters are fixed by the UFCx interface
+        warnings = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror"]
+        cmd = [cxx, "-std=c++20", *warnings, f"-I{include}", "-c", "main.cpp"]
+    subprocess.run(cmd, cwd=tmp_path, check=True)
+
+
+@pytest.mark.parametrize("file", ufl_files)
+@pytest.mark.parametrize("scalar_type", ["float64", "float32", "complex128", "complex64"])
+@skip_unsupported
 def test_numba(file, scalar_type, tmp_path):
     """Test numba generation."""
     opts = f"--language numba --scalar_type {scalar_type}"
