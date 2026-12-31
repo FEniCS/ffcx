@@ -40,9 +40,12 @@ from ufl.sorting import sorted_expr_sum
 
 from ffcx import naming
 from ffcx.analysis import (
+    ProxyBlock,
     ProxyCoefficient,
+    RuntimeTableBlock,
     UFLData,
     integral_sub_kernel_targets,
+    interpolation_points,
     required_coefficients,
     required_constants,
     sub_kernel_coefficients,
@@ -118,16 +121,13 @@ class QuadratureIR(typing.NamedTuple):
 class SubKernelIR(typing.NamedTuple):
     """Intermediate representation of a call to a sub-kernel.
 
-    The kernel is passed the coefficients and constants it reads packed into
-    contiguous arrays. The sub-kernel of an interpolation evaluates the
-    interpolated expression at the interpolation points of the target element,
-    and writes ``[point][component][dof]...``, with one dof axis for each
-    argument the expression is linear in.
+    See `ffcx.codegeneration.interpolation`. The kernel is passed the
+    coefficients and constants it reads packed into contiguous arrays, and
+    writes ``[point][component][dof]...``, with one dof axis per argument.
     """
 
-    #: What the sub-kernel builds: the degrees of freedom of a proxy
-    #: coefficient, or the table of an interpolation built for each cell
-    target: ProxyCoefficient | ufl.Interpolate
+    #: The block of a proxy coefficient or of an interpolation
+    target: ProxyBlock | RuntimeTableBlock
     #: Name of the sub-kernel, which each backend names its function from
     name: str
     #: The coefficients the kernel reads, in the order it reads them
@@ -408,7 +408,7 @@ def _compute_integral_ir(
     form_index: int,
     unique_elements: typing.Iterable[basix.ufl._ElementBase],
     integral_names: dict[tuple[int, int], str],
-    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+    kernel_names: dict[ProxyBlock | RuntimeTableBlock, str],
     object_names: dict[int, str],
     prefix: str,
     options: Options,
@@ -421,8 +421,7 @@ def _compute_integral_ir(
         form_index: Index of form in the sequence of forms.
         unique_elements: Set of unique elements in the form.
         integral_names: Map from `(form_index, integral_index)` to the name of the integral.
-        kernel_names: Map from a proxy coefficient, or an interpolation whose table is
-            built for each cell, to the name of its sub-kernel.
+        kernel_names: Map from a sub-kernel's target to its name.
         object_names: Map from object Python id to object name.
         prefix: Namespace prefix for generated code.
         options: Options for the intermediate representation. 'part': If the full tensor or
@@ -604,7 +603,8 @@ def _compute_integral_ir(
         proxy_coefficient_numbering: dict[ProxyCoefficient, int] = {}
         proxy_coefficient_offsets: dict[ProxyCoefficient, int] = {}
         _offset = 0
-        for i, proxy in enumerate(t for t in targets if isinstance(t, ProxyCoefficient)):
+        proxies = dict.fromkeys(t.proxy for t in targets if isinstance(t, ProxyBlock))
+        for i, proxy in enumerate(proxies):
             proxy_coefficient_numbering[proxy] = i
             proxy_coefficient_offsets[proxy] = _offset
             _offset += width * element_dimensions[proxy.ufl_element()]
@@ -660,28 +660,26 @@ def _compute_integral_ir(
 
 
 def _compute_sub_kernel_irs(
-    targets: typing.Iterable[ProxyCoefficient | ufl.Interpolate],
-    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+    targets: typing.Iterable[ProxyBlock | RuntimeTableBlock],
+    kernel_names: dict[ProxyBlock | RuntimeTableBlock, str],
 ) -> list[SubKernelIR]:
     """Compute intermediate representation of the sub-kernels a kernel calls.
 
     Args:
-        targets: The proxy coefficients and the interpolations whose table is
-            built for each cell.
+        targets: The blocks, see `ffcx.analysis.sub_kernel_targets`.
         kernel_names: Map from a target to the name of its sub-kernel.
     """
     sub_kernels: list[SubKernelIR] = []
     for target in targets:
-        element = target.ufl_element()
-        assert isinstance(element, basix.ufl._ElementBase)
+        element = target.element
         # The values of the expression at the points of the target element
         shape: tuple[int, ...] = (
-            element.basix_element.points.shape[0],
+            interpolation_points(element).shape[0],
             element.reference_value_size,
         )
-        if isinstance(target, ufl.Interpolate):
+        if isinstance(target, RuntimeTableBlock):
             # One dof axis for each argument the expression is linear in
-            shape += tuple(e.dim for e in interpolated_elements(target))
+            shape += tuple(e.dim for e in interpolated_elements(target.interpolation))
         sub_kernels.append(
             SubKernelIR(
                 target=target,
@@ -791,7 +789,7 @@ def _compute_expression_ir(
     options: Options,
     visualise: str | None,
     object_names: dict[int, str],
-    kernel_names: dict[ProxyCoefficient | ufl.Interpolate, str],
+    kernel_names: dict[ProxyBlock | RuntimeTableBlock, str],
 ) -> ExpressionIR:
     """Compute intermediate representation of an Expression.
 
@@ -855,7 +853,7 @@ def _compute_expression_ir(
     original_coefficients = required_coefficients(original_expr)
     coefficients = original_coefficients if is_sub_kernel else required_coefficients(expr)
     targets = sub_kernel_targets([expr])
-    proxies = [c for c in targets if isinstance(c, ProxyCoefficient)]
+    proxies = dict.fromkeys(t.proxy for t in targets if isinstance(t, ProxyBlock))
 
     coefficient_numbering: dict[ufl.Coefficient, int] = {}
     coefficient_offsets: dict[ufl.Coefficient, int] = {}

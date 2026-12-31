@@ -9,7 +9,7 @@
 Every language backend needs to implement/overload this functionality.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 import basix
@@ -34,10 +34,12 @@ class Formatter(Protocol):
 
 """File to source string.
 
+The second argument is the generated source of the kernels in the file.
+
 Note:
     Needs to be callable as file.generator.
 """
-file_generator = Callable[[Options], tuple[tuple[str, ...], tuple[str, ...]]]
+file_generator = Callable[[Options, Sequence[str]], tuple[tuple[str, ...], tuple[str, ...]]]
 
 """Form to source string.
 

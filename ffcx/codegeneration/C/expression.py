@@ -10,22 +10,30 @@ from __future__ import annotations
 import logging
 import textwrap
 
-import numpy as np
-
 from ffcx.codegeneration.backend import FFCXBackend
-from ffcx.codegeneration.C import expression_template
+from ffcx.codegeneration.C import expression_template, integral_template
 from ffcx.codegeneration.C.formatter import Formatter
 from ffcx.codegeneration.common import template_keys
 from ffcx.codegeneration.expression_generator import ExpressionGenerator
-from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.ir.representation import ExpressionIR
 from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: ExpressionIR, options: Options) -> tuple[str, str]:
-    """Generate UFCx code for an expression."""
+def generator(
+    ir: ExpressionIR, options: Options, formatter: type[Formatter] = Formatter
+) -> tuple[str, str]:
+    """Generate UFCx code for an expression.
+
+    Args:
+        ir: IR of the expression
+        options: dict of kernel generation options
+        formatter: Formatter for the C dialect to generate
+
+    Returns:
+        Tuple of declaration (header) and implementation (source) strings.
+    """
     logger.info("Generating code for expression:")
     assert len(ir.expression.integrand) == 1, "Expressions only support single quadrature rule"
     points = next(iter(ir.expression.integrand))[1].points
@@ -46,16 +54,18 @@ def generator(ir: ExpressionIR, options: Options) -> tuple[str, str]:
     d["factory_name"] = factory_name
     parts = eg.generate()
 
-    scalar_type = options["scalar_type"]
-    format = Formatter(scalar_type)
-    d["tabulate_expression"] = textwrap.indent(format(parts), "  ")
-    d["scalar_type"] = dtype_to_c_type(scalar_type)
-    d["geom_type"] = dtype_to_c_type(dtype_to_scalar_dtype(scalar_type))
+    format = formatter(options["scalar_type"])
+    kernel = integral_template.kernel.format(
+        kernel_name=f"tabulate_tensor_{factory_name}",
+        scalar_type=format.scalar_name,
+        geom_type=format.real_name,
+        tabulate_tensor=textwrap.indent(format(parts), "  "),
+    )
+    d["kernel"] = format.kernel_definition(f"static {kernel}" if ir.is_sub_kernel else kernel)
 
     if ir.is_sub_kernel:
         # Called by name from the kernels that hold the proxy coefficient,
         # which are generated after it in the same file, so nothing is declared.
-        d = {key: d[key] for key in template_keys(expression_template.sub_kernel)}
         return "", expression_template.sub_kernel.format_map(d)
 
     if len(ir.original_coefficient_positions) > 0:
@@ -93,7 +103,7 @@ def generator(ir: ExpressionIR, options: Options) -> tuple[str, str]:
     d["num_constants"] = len(ir.constant_names)
     d["num_points"] = points.shape[0]
     d["entity_dimension"] = points.shape[1]
-    d["np_scalar_type"] = np.dtype(scalar_type).name
+    d |= format.kernel_pointers(f"tabulate_tensor_{factory_name}")
 
     d["rank"] = len(ir.expression.tensor_shape)
 

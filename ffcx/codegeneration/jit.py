@@ -22,7 +22,8 @@ import sysconfig
 import tempfile
 import time
 from collections.abc import Sequence
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
+from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
@@ -35,56 +36,29 @@ import ffcx
 import ffcx.naming
 from ffcx.codegeneration import get_include_path
 from ffcx.codegeneration.C.file_template import libraries as _libraries
-from ffcx.options import Options, _OptionValue
+from ffcx.options import Options, _OptionValue, get_language
 
 logger = logging.getLogger("ffcx")
 root_logger = logging.getLogger()
 
-# Get declarations directly from ufcx.h
-file_dir = os.path.dirname(os.path.abspath(__file__))
-with open(file_dir + "/ufcx.h") as f:
-    ufcx_h = "".join(f.readlines())
-
-# Emulate C preprocessor on UFCX_NO_COMPLEX
-if sys.platform.startswith("win32"):
-    # Remove macro statements and content
-    ufcx_h = re.sub(
-        r"\#ifndef UFCX_NO_COMPLEX.*?\#endif // UFCX_NO_COMPLEX",
-        "",
-        ufcx_h,
-        flags=re.DOTALL,
-    )
-else:
-    # Remove only macros keeping content
-    ufcx_h = ufcx_h.replace("#ifndef UFCX_NO_COMPLEX", "")
-    ufcx_h = ufcx_h.replace("#endif // UFCX_NO_COMPLEX", "")
-
-header = ufcx_h.split("<HEADER_DECL>")[1].split("</HEADER_DECL>")[0].strip(" /\n")
-header = header.replace("{", "{{").replace("}", "}}")
-UFC_HEADER_DECL = header + "\n"
-
-UFC_FORM_DECL = "\n".join(re.findall("typedef struct ufcx_form.*?ufcx_form;", ufcx_h, re.DOTALL))
-
-UFC_INTEGRAL_DECL = "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_float32\).*?\);", ufcx_h, re.DOTALL)
-)
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_float64\).*?\);", ufcx_h, re.DOTALL)
-)
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_complex64\).*?\);", ufcx_h, re.DOTALL)
-)
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall(r"typedef void ?\(ufcx_tabulate_tensor_complex128\).*?\);", ufcx_h, re.DOTALL)
+# Declarations of ufcx.h for CFFI. The complex types are declared as _Complex,
+# which CFFI supports on all platforms, also where the compiler sees the
+# structs of ufcx.h.
+_ufcx_h = Path(get_include_path(), "ufcx.h").read_text()
+_UFCX_DECL = (
+    "typedef float _Complex ufcx_complex64;\ntypedef double _Complex ufcx_complex128;\n"
+    + _ufcx_h.split("// <HEADER_DECL>")[1].split("// </HEADER_DECL>")[0]
 )
 
-UFC_INTEGRAL_DECL += "\n".join(
-    re.findall("typedef struct ufcx_integral.*?ufcx_integral;", ufcx_h, re.DOTALL)
-)
-
-UFC_EXPRESSION_DECL = "\n".join(
-    re.findall("typedef struct ufcx_expression.*?ufcx_expression;", ufcx_h, re.DOTALL)
-)
+# CFFI checks the types of the struct members when its wrapper is compiled,
+# and spells the complex types with these macros. With MSVC they name types
+# of the C header <complex.h>, which are not those of ufcx.h.
+_CFFI_COMPLEX_TYPES = """
+#undef _cffi_float_complex_t
+#undef _cffi_double_complex_t
+#define _cffi_float_complex_t ufcx_complex64
+#define _cffi_double_complex_t ufcx_complex128
+"""
 
 
 def _compute_option_signature(options: Options) -> str:
@@ -130,10 +104,22 @@ def _load_extension_module(module_name: str, cache_dir: Path) -> ModuleType | No
     return None
 
 
+def _cache_markers(cache_dir: Path, module_name: str) -> tuple[Path, Path]:
+    """Get the files that lock a cache entry while it compiles, and mark it compiled."""
+    return cache_dir / f"{module_name}.lock", cache_dir / f"{module_name}.ready"
+
+
+def _unlock(cache_dir: Path, module_name: str) -> None:
+    """Unlock a cache entry that failed to compile, so that the next attempt does not time out."""
+    lock_name, _ = _cache_markers(cache_dir, module_name)
+    with suppress(OSError):
+        os.replace(lock_name, lock_name.with_suffix(".failed"))
+
+
 def get_cached_module(
     module_name: str, object_names: Sequence[str], cache_dir: str | os.PathLike[str], timeout: int
 ) -> _CompiledModule | tuple[None, None]:
-    """Look for an existing C file and wait for compilation, or if it does not exist, create it."""
+    """Wait for a cache entry to compile, or lock it if it does not exist."""
     cache_dir = Path(cache_dir)
 
     # Re-use an imported module rather than repeating the
@@ -142,19 +128,18 @@ def get_cached_module(
     if (cached := _loaded_modules.get(key)) is not None:
         return cached
 
-    c_filename = cache_dir.joinpath(module_name).with_suffix(".c")
-    ready_name = c_filename.with_suffix(".c.cached")
+    lock_name, ready_name = _cache_markers(cache_dir, module_name)
 
     # Ensure cache dir exists
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     try:
-        # Create C file with exclusive access
-        with open(c_filename, "x"):
+        # Lock with exclusive access
+        with open(lock_name, "x"):
             pass
         return None, None
     except FileExistsError:
-        logger.info("Cached C file already exists: " + str(c_filename))
+        logger.info("Cache entry is locked: " + str(lock_name))
 
         # Now, wait for ready
         for i in range(timeout):
@@ -171,13 +156,30 @@ def get_cached_module(
             time.sleep(1)
         raise TimeoutError(
             "JIT compilation timed out, probably due to a failed previous compile. "
-            f"Try cleaning cache (e.g. remove {c_filename}) or increase timeout option."
+            f"Try cleaning cache (e.g. remove {lock_name}) or increase timeout option."
         )
 
 
-# Environment variables that setuptools reads to build a C extension
-# (ARCHFLAGS on macOS only)
-_BUILD_VARIABLES = ("ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
+# Standard of the languages that can be compiled, by source suffix
+_standards = {".c": "c17", ".cpp": "c++20"}
+
+
+def _source_suffix(options: Options) -> str:
+    """Return the suffix of the generated source, which selects the compiler."""
+    suffix = import_module(get_language(options)).file.suffixes[-1]
+    if suffix not in _standards:
+        raise ValueError(f"JIT cannot compile code for language '{options['language']}'.")
+    return suffix
+
+
+# Environment variables that setuptools reads to build an extension, by source
+# suffix (ARCHFLAGS on macOS only). Depending on its version, it reads some of
+# those for C also for C++.
+_C_VARIABLES = ("ARCHFLAGS", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDSHARED")
+_BUILD_VARIABLES = {
+    ".c": _C_VARIABLES,
+    ".cpp": (*_C_VARIABLES, "CXX", "CXXFLAGS", "LDCXXSHARED"),
+}
 
 
 # Flags that select the CPU of the machine that compiles, e.g.
@@ -217,7 +219,9 @@ def _host_cpu() -> str:
     return cpu or platform.processor()
 
 
-def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool) -> str:
+def _compilation_signature(
+    cffi_extra_compile_args: list[str], cffi_debug: bool, options: Options
+) -> str:
     """Compute the compilation-inputs part of the signature.
 
     Used to avoid cache conflicts across Python versions, architectures, installs.
@@ -234,7 +238,7 @@ def _compilation_signature(cffi_extra_compile_args: list[str], cffi_debug: bool)
       compiled code may not run on a different CPU. Without such a flag,
       machines with different CPUs can share modules.
     """
-    variables = [os.environ.get(name) for name in _BUILD_VARIABLES]
+    variables = [os.environ.get(name) for name in _BUILD_VARIABLES[_source_suffix(options)]]
     # setuptools also uses the flags that Python was built with
     flags = str([cffi_extra_compile_args, variables, sysconfig.get_config_var("CFLAGS")])
     host_cpu = _host_cpu() if _HOST_CPU_FLAG.search(flags) else ""
@@ -301,7 +305,8 @@ def compile_forms(
     # Get a signature for these forms
     module_name = "libffcx_forms_" + ffcx.naming.compute_signature(
         forms,
-        _compute_option_signature(p) + _compilation_signature(cffi_extra_compile_args, cffi_debug),
+        _compute_option_signature(p)
+        + _compilation_signature(cffi_extra_compile_args, cffi_debug, p),
     )
 
     form_names = [ffcx.naming.form_name(form, i, module_name) for i, form in enumerate(forms)]
@@ -317,15 +322,7 @@ def compile_forms(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
-        decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + UFC_INTEGRAL_DECL
-            + UFC_FORM_DECL
-        )
-
-        form_template = "extern ufcx_form {name};\n"
-        for name in form_names:
-            decl += form_template.format(name=name)
+        decl = _UFCX_DECL + "".join(f"extern ufcx_form {name};\n" for name in form_names)
 
         impl = _compile_objects(
             decl,
@@ -340,14 +337,9 @@ def compile_forms(
             cffi_libraries,
             visualise=visualise,
         )
-    except Exception as e:
-        try:
-            # remove c file so that it will not timeout next time
-            c_filename = cache_dir.joinpath(module_name + ".c")
-            os.replace(c_filename, c_filename.with_suffix(".c.failed"))
-        except Exception:
-            pass
-        raise e
+    except Exception:
+        _unlock(cache_dir, module_name)
+        raise
 
     obj, module = _load_objects(cache_dir, module_name, form_names, persistent_cache)
     return obj, module, (decl, impl)
@@ -383,7 +375,8 @@ def compile_expressions(
 
     module_name = "libffcx_expressions_" + ffcx.naming.compute_signature(
         expressions,
-        _compute_option_signature(p) + _compilation_signature(cffi_extra_compile_args, cffi_debug),
+        _compute_option_signature(p)
+        + _compilation_signature(cffi_extra_compile_args, cffi_debug, p),
     )
     expr_names = [
         ffcx.naming.expression_name(expression, module_name) for expression in expressions
@@ -400,16 +393,7 @@ def compile_expressions(
         cache_dir = Path(tempfile.mkdtemp())
 
     try:
-        decl = (
-            UFC_HEADER_DECL.format(np.dtype(p["scalar_type"]).name)
-            + UFC_INTEGRAL_DECL
-            + UFC_FORM_DECL
-            + UFC_EXPRESSION_DECL
-        )
-
-        expression_template = "extern ufcx_expression {name};\n"
-        for name in expr_names:
-            decl += expression_template.format(name=name)
+        decl = _UFCX_DECL + "".join(f"extern ufcx_expression {name};\n" for name in expr_names)
 
         impl = _compile_objects(
             decl,
@@ -424,14 +408,9 @@ def compile_expressions(
             cffi_libraries,
             visualise=visualise,
         )
-    except Exception as e:
-        try:
-            # remove c file so that it will not timeout next time
-            c_filename = cache_dir.joinpath(module_name + ".c")
-            os.replace(c_filename, c_filename.with_suffix(".c.failed"))
-        except Exception:
-            pass
-        raise e
+    except Exception:
+        _unlock(cache_dir, module_name)
+        raise
 
     obj, module = _load_objects(cache_dir, module_name, expr_names, persistent_cache)
     return obj, module, (decl, impl)
@@ -456,25 +435,22 @@ def _compile_objects(
 
     # JIT uses module_name as prefix, which is needed to make names of all struct/function
     # unique across modules
-    code, _ = ffcx.compiler.compile_ufl_objects(
+    code, suffixes = ffcx.compiler.compile_ufl_objects(
         ufl_objects, namespace=module_name, options=options, visualise=visualise
     )
+    source_suffix = suffixes[-1]
+    std = _standards[source_suffix]
     code_body = code[1]
 
-    # Raise error immediately prior to compilation if no support for C99
-    # _Complex. Doing this here allows FFCx to be used for complex codegen on
-    # Windows.
     if sys.platform.startswith("win32"):
-        if np.issubdtype(options["scalar_type"], np.complexfloating):
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-        elif isinstance(options["scalar_type"], str) and "complex" in options["scalar_type"]:
-            raise NotImplementedError("win32 platform does not support C99 _Complex numbers")
-
-    # Compile in C17 mode
-    if sys.platform.startswith("win32"):
-        cffi_base_compile_args = ["-std:c17"]
+        if source_suffix == ".c" and np.issubdtype(options["scalar_type"], np.complexfloating):
+            raise NotImplementedError(
+                "win32 platform does not support C99 _Complex numbers. "
+                "Set the FFCx option 'language' to 'C++' for complex kernels."
+            )
+        cffi_base_compile_args = [f"-std:{std}"]
     else:
-        cffi_base_compile_args = ["-std=c17"]
+        cffi_base_compile_args = [f"-std={std}"]
 
     cffi_final_compile_args = cffi_base_compile_args + cffi_extra_compile_args
 
@@ -482,25 +458,25 @@ def _compile_objects(
 
     ffibuilder.set_source(
         module_name,
-        code_body,
+        code_body + _CFFI_COMPLEX_TYPES,
         include_dirs=[get_include_path()],
         extra_compile_args=cffi_final_compile_args,
         libraries=libraries,
+        source_extension=source_suffix,
     )
 
     ffibuilder.cdef(decl)
 
-    c_filename = cache_dir.joinpath(module_name + ".c")
-    ready_name = c_filename.with_suffix(".c.cached")
+    _, ready_name = _cache_markers(cache_dir, module_name)
 
     # Compile (ensuring that compile dir exists)
     cache_dir.mkdir(exist_ok=True, parents=True)
 
     logger.info(79 * "#")
-    logger.info("Calling JIT C compiler")
+    logger.info(f"Calling JIT {options['language']} compiler")
     logger.info(79 * "#")
 
-    t0 = time.time()
+    t0 = time.perf_counter()
     f = io.StringIO()
     # Temporarily set root logger handlers to string buffer only
     # since CFFI logs into root logger
@@ -512,7 +488,7 @@ def _compile_objects(
     if cffi_verbose:
         print(s)
 
-    logger.info(f"JIT C compiler finished in {time.time() - t0:.4f}")
+    logger.info(f"JIT compiler finished in {time.perf_counter() - t0:.4f}")
 
     # Create a "status ready" file. If this fails, it is an error,
     # because it should not exist yet.
