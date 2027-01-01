@@ -293,6 +293,11 @@ class Formatter(FormatterInterface):
         return f"tabulate_tensor_{call.func}({args});\n"
 
     @__call__.register
+    def _(self, arr: L.ArrayOffset) -> str:
+        """Format the entries of an array from an offset on."""
+        return f"{self(arr.array)} + {self(arr.offset)}"
+
+    @__call__.register
     def _(self, arr: L.ArrayAccess) -> str:
         """Format an array access."""
         name = self(arr.array)
