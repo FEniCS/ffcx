@@ -37,7 +37,7 @@ on:
 jobs:
   build:
     name: Build wheels and source distributions
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout FFCx
         uses: actions/checkout@v7
@@ -55,7 +55,7 @@ jobs:
     name: Upload to test PyPI (optional)
     if: ${{ github.event.inputs.test_pypi_publish == 'true' }}
     needs: [build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment:
       name: testpypi
       url: https://test.pypi.org/p/fenics-ffcx
@@ -77,7 +77,7 @@ jobs:
     name: Upload to PyPI (optional)
     if: ${{ github.event.inputs.pypi_publish == 'true' }}
     needs: [build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment:
       name: pypi
       url: https://pypi.org/p/fenics-ffcx
