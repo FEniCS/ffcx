@@ -1353,7 +1353,7 @@ class IntegralGenerator:
                 code.append(L.ForRange(trial, 0, n1, updates))
             return [], code
 
-        buffer = self.new_temp_symbol("A_row_")
+        buffer = self.new_temp_symbol("A_row_", dtype)
         column = L.Symbol(f"{trial.name}b", L.DataType.INT)
         for row in sorted(rows):
             base = min(rows[row])
@@ -1611,7 +1611,7 @@ class IntegralGenerator:
             if len(indices) == 2 and None not in layouts:
                 layout = _blocked_rows(cast(list[tuple[int, int, int, int]], layouts))
             if layout is not None:
-                # Interleave rows of A in a buffer, then add them contiguously.
+                # Add the local blocks to A row by row
                 rows = {
                     row: {column: values[g] for column, g in columns.items()}
                     for row, columns in layout[2].items()
