@@ -25,20 +25,11 @@ concurrency:
 
 jobs:
   build:
-    # Keep the check names required by the main ruleset when pinning runners.
-    name: build (${{ matrix.check-os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         os: ["windows-2025", "ubuntu-26.04", "xcode-27"]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        include:
-          - os: windows-2025
-            check-os: windows-2022
-          - os: ubuntu-26.04
-            check-os: ubuntu-latest
-          - os: xcode-27
-            check-os: macos-latest
     permissions:
       packages: write
     env:
