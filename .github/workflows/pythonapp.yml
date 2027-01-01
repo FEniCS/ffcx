@@ -34,16 +34,16 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         include:
           - os: windows-2025
-            check-os: windows-2022
+            check-os: windows
           - os: ubuntu-26.04
-            check-os: ubuntu-latest
+            check-os: ubuntu
           - os: xcode-27
-            check-os: macos-latest
+            check-os: macos
     permissions:
       packages: write
     env:
       # Measure coverage in one job only
-      COVERAGE: ${{ matrix.os == 'ubuntu-26.04' && matrix.python-version == '3.14' }}
+      COVERAGE: ${{ matrix.check-os == 'ubuntu' && matrix.python-version == '3.14' }}
       VCPKG_EXE: C:/vcpkg/vcpkg
       FEED_URL: https://nuget.pkg.github.com/FEniCS/index.json
       VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/FEniCS/index.json,readwrite"
