@@ -260,31 +260,45 @@ def test_shared_factor_is_complex_only_when_needed(measure, dtype):
     assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]
 
 
+_REAL_LOOP_ARRAYS = {"double fw", "double temp", "double A_local"}
+_COMPLEX_LOOP_ARRAYS = {
+    "double _Complex fw",
+    "double _Complex temp",
+    "double _Complex A_local",
+    "double _Complex A_row",
+}
+
+
 @pytest.mark.parametrize(
-    "cell, degree, factor, expected",
+    "cell, degree, geometry_degree, factor, expected",
     [
-        ("triangle", 2, "real", set()),
-        ("triangle", 2, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
-        ("tetrahedron", 2, "real", {"double A_block"}),
-        ("tetrahedron", 2, "complex", {"double _Complex A_block", "double _Complex A_row"}),
+        ("triangle", 2, 1, "real", set()),
+        ("triangle", 2, 1, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
+        ("tetrahedron", 2, 1, "real", {"double A_block"}),
+        ("tetrahedron", 2, 1, "complex", {"double _Complex A_block", "double _Complex A_row"}),
         (
             "tetrahedron",
             2,
+            1,
             "mixed",
             {"double A_block", "double _Complex A_block", "double _Complex A_row"},
         ),
-        ("tetrahedron", 3, "real", {"double A_rows"}),
-        ("tetrahedron", 3, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
+        ("tetrahedron", 3, 1, "real", {"double A_rows"}),
+        ("tetrahedron", 3, 1, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
+        # Curved cells need a quadrature loop
+        ("triangle", 2, 2, "real", _REAL_LOOP_ARRAYS),
+        ("triangle", 2, 2, "complex", _COMPLEX_LOOP_ARRAYS),
+        ("triangle", 2, 2, "mixed", _REAL_LOOP_ARRAYS | _COMPLEX_LOOP_ARRAYS),
     ],
 )
-def test_blocked_tensor_arrays(cell, degree, factor, expected):
-    """Real values of a blocked complex tensor are held in real arrays, if any.
+def test_blocked_tensor_arrays(cell, degree, geometry_degree, factor, expected):
+    """Real values of a blocked complex tensor are held in real variables, if any.
 
     They are added to the tensor directly. A row buffer is for contiguous
     updates, and the real parts of a complex tensor are not contiguous.
     """
     gdim = {"triangle": 2, "tetrahedron": 3}[cell]
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,)))
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, geometry_degree, shape=(gdim,)))
     space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(gdim,)))
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
     k = ufl.Constant(domain)
@@ -296,30 +310,9 @@ def test_blocked_tensor_arrays(cell, degree, factor, expected):
 
     options = ffcx.options.get_options({"scalar_type": "complex128"})
     (_, implementation), _ = compile_ufl_objects([form], options)
-    declarations = re.findall(r"(double.* A_(?:row|rows|block))_\d+\[.*\];", implementation)
+    pattern = r"^\s*(double(?: _Complex)? (?:fw|temp|A_row|A_rows|A_block|A_local))_?\d+\b"
+    declarations = re.findall(pattern, implementation, re.MULTILINE)
     assert set(declarations) == expected
-
-
-@pytest.mark.parametrize("factor", ["real", "complex", "mixed"])
-def test_quadrature_loop_arrays(factor):
-    """Arrays of the quadrature loop are complex only if they hold complex values."""
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
-    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", "triangle", 2, shape=(2,)))
-    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
-    k = ufl.Constant(domain)
-    form = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
-    if factor == "complex":
-        form = k * form
-    elif factor == "mixed":
-        form += k * ufl.inner(u[0], v[1]) * ufl.dx
-
-    options = ffcx.options.get_options({"scalar_type": "complex128"})
-    (_, implementation), _ = compile_ufl_objects([form], options)
-    pattern = r"^\s*(double(?: _Complex)?) (fw|temp_|A_local_)\d+\b"
-    types = {"real": ["double"], "complex": ["double _Complex"]}
-    types["mixed"] = types["real"] + types["complex"]
-    expected = {(t, name) for t in types[factor] for name in ("fw", "temp_", "A_local_")}
-    assert set(re.findall(pattern, implementation, re.M)) == expected
 
 
 @pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
