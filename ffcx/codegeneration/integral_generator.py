@@ -694,14 +694,15 @@ class IntegralGenerator:
         return self.scopes[(domain, quadrature_rule)].get(v)
 
     def new_temp_symbol(self, basename: str, dtype: L.DataType = L.DataType.SCALAR) -> L.Symbol:
-        """Create a new code symbol named basename + running counter."""
+        """Create a new code symbol named basename + running counter.
+
+        A symbol for integer values is real, as they can overflow an int.
+        """
         name = f"{basename}{self.symbol_counters[basename]:d}"
         self.symbol_counters[basename] += 1
-        return L.Symbol(name, dtype=dtype)
+        return L.Symbol(name, dtype=L.merge_dtypes([dtype, L.DataType.REAL]))
 
-    def get_temp_symbol(
-        self, tempname: str, key: _Key, dtype: L.DataType = L.DataType.SCALAR
-    ) -> tuple[L.Symbol, bool]:
+    def get_temp_symbol(self, tempname: str, key: _Key, dtype: L.DataType) -> tuple[L.Symbol, bool]:
         """Get a temporary symbol."""
         key = (tempname,) + key
         s = self.temp_symbols.get(key)
@@ -1571,7 +1572,8 @@ class IntegralGenerator:
             for g, (lhs, rhs) in enumerate(groups.values()):
                 if g in equivalent:
                     continue
-                local = self.new_temp_symbol("A_local_")
+                dtype = L.merge_dtypes([r.dtype for r in rhs])
+                local = self.new_temp_symbol("A_local_", dtype)
                 locals_[g] = local
                 label = f"{local.name}[{']['.join(names)}]"
                 prologue.append(L.Comment(f"{label} accumulates {entries[g]}."))
@@ -3545,14 +3547,12 @@ class IntegralGenerator:
                 elif isinstance(arg, (L.LiteralFloat, L.LiteralInt)):
                     arguments.append(arg)
                 else:
-                    dtype = L.merge_dtypes([arg.dtype, L.DataType.REAL])
-                    array = self.new_temp_symbol("call_arg", dtype=dtype)
+                    array = self.new_temp_symbol("call_arg", dtype=arg.dtype)
                     loops.append(L.ArrayDecl(array, sizes=points))
                     slice_.append(L.Assign(array[index], arg))
                     arguments.append(array[index])
             # A call with real arguments has a real value in complex kernels
-            dtype = L.merge_dtypes([call.dtype, L.DataType.REAL])
-            value = self.new_temp_symbol("call_value", dtype=dtype)
+            value = self.new_temp_symbol("call_value", dtype=call.dtype)
             loops.append(L.ArrayDecl(value, sizes=points))
             # Earlier calls may have stored all the arguments already
             if slice_:
@@ -4006,11 +4006,9 @@ class IntegralGenerator:
             if factor_index in fused_factor:
                 base, shared = fused_factor[factor_index]
                 scale_key = (quadrature_rule, expr_key(shared))
-                # Take the value's dtype: a real scale avoids complex products.
-                # An integer factor is stored as real, as it can overflow an int.
+                # Take the value's dtype: a real scale avoids complex products
                 value = L.float_product([shared, weight])
-                dtype = L.merge_dtypes([value.dtype, L.DataType.REAL])
-                combined, defined = self.get_temp_symbol("fwscale", scale_key, dtype)
+                combined, defined = self.get_temp_symbol("fwscale", scale_key, value.dtype)
                 if not defined:
                     self._record_value(combined, value)
                     intermediates += [L.VariableDecl(combined, value)]
@@ -4023,7 +4021,7 @@ class IntegralGenerator:
             else:
                 # Define and cache scalar temp variable
                 key = (quadrature_rule, factor_index, blockdata.all_factors_piecewise)
-                fw, defined = self.get_temp_symbol("fw", key)
+                fw, defined = self.get_temp_symbol("fw", key, fw_rhs.dtype)
                 if not defined:
                     input = [f, weight]
                     # filter only L.Symbol in input

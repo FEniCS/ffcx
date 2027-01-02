@@ -2678,10 +2678,10 @@ def test_form_rejects_ridge_geometry_outside_ridge_integral(measure):
         ffcx.codegeneration.jit.compile_forms([integrand * ufl.Measure(measure, domain=domain)])
 
 
-def _blocked_space(cell, degree):
-    """A vector Lagrange space on an affine simplex."""
+def _blocked_space(cell, degree, geometry_degree):
+    """A vector Lagrange space on a simplex."""
     dim = {"triangle": 2, "tetrahedron": 3}[cell]
-    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, geometry_degree, shape=(dim,)))
     return ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(dim,)))
 
 
@@ -2695,7 +2695,11 @@ def _add_to_tensors(forms, dtype, initial, compile_args, data=()):
     )
     space = forms[0].arguments()[0].ufl_function_space()
     n = space.ufl_element().dim
-    coords = np.array([[0, 0, 0], [1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
+    points = space.ufl_domain().ufl_coordinate_element().sub_elements[0].basix_element.points
+    vertices = np.array([[1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
+    coords = points @ vertices[: points.shape[1]]
+    # Curve the cell, if it has nodes that are not vertices
+    coords[:, 0] += 0.2 * points[:, 0] * (1 - points.sum(axis=1))
     data = np.array(data, dtype=dtype)
     ffi, c_type = module.ffi, dtype_to_c_type(dtype)
     tensors = []
@@ -2718,10 +2722,11 @@ _BLOCKED_CASES = [("triangle", 2), ("tetrahedron", 2), ("tetrahedron", 3)]
 
 
 @pytest.mark.parametrize("cell, degree", _BLOCKED_CASES)
+@pytest.mark.parametrize("geometry_degree", [1, 2])
 @pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
-def test_real_blocked_tensor_in_complex_kernel(cell, degree, compile_args):
+def test_real_blocked_tensor_in_complex_kernel(cell, degree, geometry_degree, compile_args):
     """A complex kernel without complex data adds the values of the real kernel."""
-    space = _blocked_space(cell, degree)
+    space = _blocked_space(cell, degree, geometry_degree)
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
     symmetric = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
     forms = [symmetric, symmetric + ufl.inner(u[0].dx(1), v[1].dx(0)) * ufl.dx]
@@ -2733,26 +2738,29 @@ def test_real_blocked_tensor_in_complex_kernel(cell, degree, compile_args):
 
 
 @pytest.mark.parametrize("cell, degree", _BLOCKED_CASES)
+@pytest.mark.parametrize("geometry_degree", [1, 2])
 @pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
-def test_real_and_complex_blocks(cell, degree, compile_args):
+def test_real_and_complex_blocks(cell, degree, geometry_degree, compile_args):
     """A complex factor in one block of a form that is otherwise real.
 
     The block is on or off the diagonal, and the factor is a constant or a
     coefficient. The expected tensors are assembled from real kernels.
     """
-    space = _blocked_space(cell, degree)
+    space = _blocked_space(cell, degree, geometry_degree)
     domain = space.ufl_domain()
     u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
     linear = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
     factors = [ufl.Constant(domain), ufl.Coefficient(linear)]
-    elasticity = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    # The same quadrature rule for the forms and their terms
+    dx = ufl.dx(degree=2 * degree)
+    elasticity = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * dx
     masses = [ufl.inner(u[0], v[component]) for component in range(2)]
-    forms = [elasticity + z * mass * ufl.dx for z in factors for mass in masses]
+    forms = [elasticity + z * mass * dx for z in factors for mass in masses]
 
     value = 0.7 - 1.9j
     # Dofs of a uniform coefficient, or the constant
     tensors = _add_to_tensors(forms, "complex128", 0.0, compile_args, [value] * 4)
-    real_forms = [elasticity, *(mass * ufl.dx for mass in masses)]
+    real_forms = [elasticity, *(mass * dx for mass in masses)]
     A_elasticity, *A_masses = _add_to_tensors(real_forms, "float64", 0.0, compile_args)
     for A, A_mass in zip(tensors, A_masses * len(factors), strict=True):
         np.testing.assert_allclose(A, A_elasticity + value * A_mass, atol=1e-13)
