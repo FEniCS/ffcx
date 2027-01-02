@@ -96,7 +96,7 @@ def test_cpp(file, scalar_type, tmp_path):
 @pytest.mark.parametrize("scalar_type", ["float64", "float32", "complex128", "complex64"])
 @skip_unsupported
 def test_numba(file, scalar_type, tmp_path):
-    """Test numba generation."""
+    """Test numba generation, and that the generated file is valid Python."""
     opts = f"--language numba --scalar_type {scalar_type}"
     subprocess.run(["ffcx", *opts.split(" "), file], cwd=tmp_path, check=True)
-    subprocess.run(["python", file], cwd=tmp_path, check=True)
+    subprocess.run(["python", f"{file.stem}_numba.py"], cwd=tmp_path, check=True)

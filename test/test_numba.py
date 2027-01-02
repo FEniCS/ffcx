@@ -211,3 +211,35 @@ def test_interpolation(dtype: str, element: tuple[str, int], tmp_path: Path) -> 
             None,
         )
         np.testing.assert_allclose(A, values, atol=10 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])  # TODO: complex limited by ctypes
+def test_not_condition(dtype: str, tmp_path: Path) -> None:
+    """Test a conditional with a negated condition."""
+    mesh = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    f = ufl.Coefficient(ufl.FunctionSpace(mesh, basix.ufl.element("DG", "triangle", 0)))
+    J = ufl.conditional(ufl.Not(ufl.gt(f, 1.0)), 2.0, 3.0) * ufl.dx
+
+    options = ffcx.options.get_options({"language": "numba", "scalar_type": dtype})
+    (source,), (suffix,) = compile_ufl_objects(
+        [J], options, object_names={id(J): "J"}, namespace="condition"
+    )
+    path = tmp_path / f"condition{suffix}"
+    path.write_text(source)
+    integral = load_module(path).form_condition_J.form_integrals[0]
+    dtype_r = dtype_to_scalar_dtype(dtype)
+    kernel = wrap_kernel(dtype, dtype_r)(integral.tabulate_tensor)
+
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=dtype_r)
+    for value, expected in [(0.5, 1.0), (2.0, 1.5)]:
+        A = np.zeros(1, dtype=dtype)
+        kernel.ctypes(
+            as_C_array(A),
+            as_C_array(np.array([value], dtype=dtype)),
+            as_C_array(np.empty(0, dtype=dtype)),
+            as_C_array(coords),
+            as_C_array(np.zeros(2, dtype=np.intc)),
+            as_C_array(np.zeros(2, dtype=np.uint8)),
+            None,
+        )
+        np.testing.assert_allclose(A, expected, rtol=10 * np.finfo(dtype).eps)
