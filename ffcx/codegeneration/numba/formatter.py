@@ -253,6 +253,8 @@ class Formatter(FormatterInterface):
         """Format a math function."""
         function_map = {
             "ln": "log",
+            "min_value": "fmin",
+            "max_value": "fmax",
             "acos": "arccos",
             "asin": "arcsin",
             "atan": "arctan",

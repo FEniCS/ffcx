@@ -211,3 +211,27 @@ def test_interpolation(dtype: str, element: tuple[str, int], tmp_path: Path) -> 
             None,
         )
         np.testing.assert_allclose(A, values, atol=10 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_min_max_value(dtype: str, tmp_path: Path) -> None:
+    mesh = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    u = ufl.Coefficient(ufl.FunctionSpace(mesh, basix.ufl.element("DG", "triangle", 0)))
+    J = ufl.min_value(ufl.max_value(u, -0.5), 0.75) * ufl.dx
+
+    options = ffcx.options.get_options({"language": "numba", "scalar_type": dtype})
+    (source,), (suffix,) = compile_ufl_objects(
+        [J], options, object_names={id(J): "J"}, namespace="bounds"
+    )
+    path = tmp_path / f"bounds{suffix}"
+    path.write_text(source)
+    integral = load_module(path).form_bounds_J.form_integrals[0]
+    kernel = wrap_kernel(dtype, dtype_to_scalar_dtype(dtype))(integral.tabulate_tensor)
+
+    coords = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=dtype)
+    for value, expected in [(-1.0, -0.5), (0.25, 0.25), (2.0, 0.75)]:
+        A = np.zeros(1, dtype=dtype)
+        w = np.array([value], dtype=dtype)
+        kernel.ctypes(as_C_array(A), as_C_array(w), None, as_C_array(coords), None, None, None)
+        # The reference triangle has area 1/2.
+        np.testing.assert_allclose(A, [0.5 * expected])
