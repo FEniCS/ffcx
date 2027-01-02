@@ -16,9 +16,18 @@ factory = """
 #
 {options}
 
+import math
+import sys
+
 import numba
 import numpy as np
-import math
+
+# Integer-order Bessel functions from the C maths library. The names have a
+# leading underscore on Windows.
+_bessel_prefix = "_" if sys.platform.startswith("win32") else ""
+_bessel_signature = numba.types.float64(numba.types.intc, numba.types.float64)
+jn = numba.types.ExternalFunction(_bessel_prefix + "jn", _bessel_signature)
+yn = numba.types.ExternalFunction(_bessel_prefix + "yn", _bessel_signature)
 
 # ufcx enums
 interval = 10

@@ -13,6 +13,7 @@ import basix.ufl
 import numpy as np
 import numpy.typing as npt
 import pytest
+import sympy
 import ufl
 
 import ffcx.main
@@ -211,3 +212,41 @@ def test_interpolation(dtype: str, element: tuple[str, int], tmp_path: Path) -> 
             None,
         )
         np.testing.assert_allclose(A, values, atol=10 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])  # TODO: complex limited by ctypes
+def test_bessel_functions(dtype: str, tmp_path: Path) -> None:
+    """Test integer-order Bessel functions."""
+    mesh = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    f = ufl.Coefficient(ufl.FunctionSpace(mesh, basix.ufl.element("DG", "triangle", 0)))
+    forms = {"J": ufl.bessel_J(1, f) * ufl.dx, "Y": ufl.bessel_Y(2, f) * ufl.dx}
+
+    options = ffcx.options.get_options({"language": "numba", "scalar_type": dtype})
+    (source,), (suffix,) = compile_ufl_objects(
+        list(forms.values()),
+        options,
+        object_names={id(form): name for name, form in forms.items()},
+        namespace="bessel",
+    )
+    path = tmp_path / f"bessel{suffix}"
+    path.write_text(source)
+    module = load_module(path)
+
+    dtype_r = dtype_to_scalar_dtype(dtype)
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=dtype_r)
+    value = 1.5
+    expected = {"J": sympy.besselj(1, value), "Y": sympy.bessely(2, value)}
+    for name, bessel in expected.items():
+        integral = getattr(module, f"form_bessel_{name}").form_integrals[0]
+        kernel = wrap_kernel(dtype, dtype_r)(integral.tabulate_tensor)
+        A = np.zeros(1, dtype=dtype)
+        kernel.ctypes(
+            as_C_array(A),
+            as_C_array(np.array([value], dtype=dtype)),
+            as_C_array(np.empty(0, dtype=dtype)),
+            as_C_array(coords),
+            as_C_array(np.zeros(2, dtype=np.intc)),
+            as_C_array(np.zeros(2, dtype=np.uint8)),
+            None,
+        )
+        np.testing.assert_allclose(A, 0.5 * float(bessel), rtol=10 * np.finfo(dtype).eps)
