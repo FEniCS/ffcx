@@ -16,7 +16,7 @@ declaration_pre = """
 
 #pragma once
 #include <ufcx.h>
-
+{extra_h_includes}
 #ifdef __cplusplus
 extern "C" {{
 #endif
@@ -45,12 +45,7 @@ implementation_pre = """
 #define _XOPEN_SOURCE 700
 #endif
 
-#include <math.h>
-#include <stdalign.h>
-#include <stdlib.h>
-#include <string.h>
-#include <ufcx.h>
-{extra_c_includes}
+{c_includes}
 
 // MSVC's CRT spells the integer-order Bessel functions with a leading
 // underscore and deprecates the POSIX names, so calling jn/yn directly

@@ -17,6 +17,7 @@ from ffcx.codegeneration import geometry
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.interpolation import generate_sub_kernels
 from ffcx.codegeneration.optimizer import prune_unused_tables
+from ffcx.codegeneration.symbols import table_dtype
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.integral import BlockDataT
 from ffcx.ir.representation import ExpressionIR
@@ -72,6 +73,7 @@ class ExpressionGenerator:
         parts: list[L.LNode] = []
 
         tables = self.ir.expression.unique_tables[self.quadrature_rule[0]]
+        table_types = self.ir.expression.unique_table_types[self.quadrature_rule[0]]
         # Tables built for each cell are declared and filled by
         # `generate_sub_kernels` instead.
         interpolated = self.ir.expression.interpolated_tables.get(self.quadrature_rule[0], {})
@@ -79,7 +81,7 @@ class ExpressionGenerator:
 
         for name in table_names:
             table = tables[name]
-            symbol = L.Symbol(name, dtype=L.DataType.REAL)
+            symbol = L.Symbol(name, dtype=table_dtype(table_types[name]))
             self.backend.symbols.element_tables[name] = symbol
             decl = L.ArrayDecl(symbol, sizes=table.shape, values=table, const=True)
             parts += [decl]

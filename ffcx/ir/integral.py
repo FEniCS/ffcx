@@ -14,7 +14,6 @@ from enum import Enum
 import basix
 import basix.ufl
 import numpy as np
-import numpy.typing as npt
 import ufl
 from ufl.algorithms.balancing import balance_modifiers
 from ufl.checks import is_cellwise_constant
@@ -33,6 +32,7 @@ from ffcx.ir.analysis.modified_terminals import (
 from ffcx.ir.analysis.visualise import visualise_graph
 from ffcx.ir.elementtables import (
     InterpolatedTableT,
+    TableArray,
     TensorProductTablePlaceholder,
     UniqueTableReferenceT,
     build_optimized_tables,
@@ -103,7 +103,6 @@ class BlockDataT(typing.NamedTuple):
     transposed: bool  # block is the transpose of another
     is_uniform: bool
     ma_data: tuple[ModifiedArgumentDataT, ...]  # used in "full", "safe" and "partial"
-    is_permuted: bool  # Do quad points on facets need to be permuted?
 
 
 class IntermediateIntegrandIR(typing.TypedDict):
@@ -121,7 +120,7 @@ class IntermediateIntegralIR(typing.TypedDict):
     """Intermediate IR for integrals."""
 
     needs_facet_permutations: bool
-    unique_tables: dict[basix.CellType | str, dict[str, npt.NDArray[np.float64]]]
+    unique_tables: dict[basix.CellType | str, dict[str, TableArray]]
     unique_table_types: dict[basix.CellType | str, dict[str, _table_types]]
     interpolated_tables: dict[basix.CellType | str, dict[str, InterpolatedTableT]]
     integrand: dict[tuple[basix.CellType | str, QuadratureRule], IntermediateIntegrandIR]
@@ -149,7 +148,7 @@ class CommonExpressionIR(typing.NamedTuple):
     ]  # For coefficients that are accessed via a proxy
 
     original_constant_offsets: dict[ufl.Constant, int]
-    unique_tables: dict[basix.CellType, dict[str, npt.NDArray[np.float64]]]
+    unique_tables: dict[basix.CellType, dict[str, TableArray]]
     unique_table_types: dict[basix.CellType, dict[str, _table_types]]
     interpolated_tables: dict[basix.CellType, dict[str, InterpolatedTableT]]
     integrand: dict[tuple[basix.CellType, QuadratureRule], IntermediateIntegrandIR]
@@ -166,7 +165,7 @@ class CommonExpressionIR(typing.NamedTuple):
 
 def _compute_integral_ir(
     expression: ufl.core.expr.Expr,
-    existing_tables: dict[str, npt.NDArray[np.float64]],
+    existing_tables: dict[str, TableArray],
     quadrature_rule: QuadratureRule,
     cell: ufl.Cell | None,
     integral_type: supported_integral_types | typing.Literal["expression"],
@@ -176,7 +175,7 @@ def _compute_integral_ir(
     graph_name: str,
     p: Options,
 ) -> tuple[
-    dict[str, npt.NDArray[np.float64]],
+    dict[str, TableArray],
     dict[str, _table_types],
     dict[str, InterpolatedTableT],
     ExpressionGraph,
@@ -239,7 +238,7 @@ def _compute_integral_ir(
     )
     # Fetch unique tables for this quadrature rule
     table_types: dict[str, _table_types] = {v.name: v.ttype for v in mt_table_reference.values()}
-    tables: dict[str, npt.NDArray[np.float64] | TensorProductTablePlaceholder] = {
+    tables: dict[str, TableArray | TensorProductTablePlaceholder] = {
         v.name: v.values for v in mt_table_reference.values()
     }
     # Tables that the generated code has to build for each cell.
@@ -363,7 +362,7 @@ def _compute_integral_ir(
     if visualise:
         visualise_graph(F, f"{graph_name}_F.{visualise}")
 
-    block_contributions = _block_contributions(F, argument_factorization, tables, rank, p)
+    block_contributions = _block_contributions(F, argument_factorization, rank, p)
 
     plan = None
     if sum_factorise:
@@ -391,7 +390,7 @@ def _compute_integral_ir(
         if plan is None:
             # The contraction doesn't pay, or its arrays don't fit the stack limit
             _strip_tensor_factors(F, tables, _argkeys)
-            block_contributions = _block_contributions(F, argument_factorization, tables, rank, p)
+            block_contributions = _block_contributions(F, argument_factorization, rank, p)
 
     # Figure out which table names are referenced
     active_table_names = set()
@@ -404,6 +403,8 @@ def _compute_integral_ir(
                     active_table_names.add(t.name)
             else:
                 active_table_names.add(tr.name)
+            if tr.quadrature_permutation_table is not None:
+                active_table_names.add(tr.quadrature_permutation_table.name)
 
     # Figure out which table names are referenced in blocks. A sum-factorised
     # contraction reads weighted tables instead of most argument tables.
@@ -412,9 +413,12 @@ def _compute_integral_ir(
     else:
         for contributions in block_contributions.values():
             for blockdata in contributions:
-                active_table_names.update(mad.tabledata.name for mad in blockdata.ma_data)
+                for mad in blockdata.ma_data:
+                    active_table_names.add(mad.tabledata.name)
+                    if mad.tabledata.quadrature_permutation_table is not None:
+                        active_table_names.add(mad.tabledata.quadrature_permutation_table.name)
 
-    active_tables: dict[str, npt.NDArray[np.float64]] = {}
+    active_tables: dict[str, TableArray] = {}
     active_table_types: dict[str, _table_types] = {}
 
     for name in active_table_names:
@@ -439,7 +443,7 @@ def _compute_integral_ir(
 
 def _strip_tensor_factors(
     F: ExpressionGraph,
-    tables: dict[str, npt.NDArray[np.float64] | TensorProductTablePlaceholder],
+    tables: dict[str, TableArray | TensorProductTablePlaceholder],
     argkeys: set[int],
     keep: Callable[[int, UniqueTableReferenceT], bool] = lambda i, tr: False,
 ) -> None:
@@ -459,7 +463,6 @@ def _strip_tensor_factors(
 def _block_contributions(
     F: ExpressionGraph,
     argument_factorization: dict[tuple[int, ...], list[tuple[int, int]]],
-    tables: dict[str, npt.NDArray[np.float64] | TensorProductTablePlaceholder],
     rank: int,
     p: Options,
 ) -> dict[tuple[tuple[int, ...], ...], list[BlockDataT]]:
@@ -506,10 +509,6 @@ def _block_contributions(
 
         # Check if each *each* factor corresponding to this argument is piecewise
         all_factors_piecewise = all(F.nodes[ifi[0]]["status"] == "piecewise" for ifi in fi_ci)
-        block_is_permuted = False
-        for name in unames:
-            if tables[name].shape[0] > 1:
-                block_is_permuted = True
         ma_data = []
         for i, ma in enumerate(ma_indices):
             ma_data.append(ModifiedArgumentDataT(ma, trs[i]))
@@ -525,7 +524,6 @@ def _block_contributions(
             block_is_transposed,
             block_is_uniform,
             tuple(ma_data),
-            block_is_permuted,
         )
 
         # Insert in expr_ir for this quadrature loop
@@ -630,7 +628,7 @@ def compute_integral_ir(
     """
     # Data that will populate the intermediate representation.
     needs_facet_permutations: bool = False
-    unique_tables: dict[basix.CellType | str, dict[str, npt.NDArray[np.float64]]] = {}
+    unique_tables: dict[basix.CellType | str, dict[str, TableArray]] = {}
     unique_table_types: dict[basix.CellType | str, dict[str, _table_types]] = {}
     interpolated_tables: dict[basix.CellType | str, dict[str, InterpolatedTableT]] = {}
     integrand_map: dict[tuple[basix.CellType | str, QuadratureRule], IntermediateIntegrandIR] = {}
