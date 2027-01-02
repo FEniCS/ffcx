@@ -25,16 +25,25 @@ concurrency:
 
 jobs:
   build:
+    # Keep the check names required by the main ruleset when pinning runners.
+    name: build (${{ matrix.check-os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: ["windows-2022", "ubuntu-latest", "macos-latest"]
+        os: ["windows-2025", "ubuntu-26.04", "xcode-27"]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - os: windows-2025
+            check-os: windows
+          - os: ubuntu-26.04
+            check-os: ubuntu
+          - os: xcode-27
+            check-os: macos
     permissions:
       packages: write
     env:
       # Measure coverage in one job only
-      COVERAGE: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14' }}
+      COVERAGE: ${{ matrix.check-os == 'ubuntu' && matrix.python-version == '3.14' }}
       VCPKG_EXE: C:/vcpkg/vcpkg
       FEED_URL: https://nuget.pkg.github.com/FEniCS/index.json
       VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/FEniCS/index.json,readwrite"
@@ -69,6 +78,11 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Set macOS deployment target
+        if: runner.os == 'macOS'
+        # Xcode 27's libc++ no longer supports the target baked into Python 3.12.
+        run: echo "MACOSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion)" >> "$GITHUB_ENV"
 
       - name: Install dependencies (non-Python, Linux)
         if: runner.os == 'Linux'

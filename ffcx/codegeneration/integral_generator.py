@@ -45,6 +45,7 @@ from ffcx.codegeneration.optimizer import (
 from ffcx.codegeneration.optimizer import (
     map_expressions as _map_expressions,
 )
+from ffcx.codegeneration.symbols import table_dtype
 from ffcx.ir.analysis.graph import ExpressionGraph
 from ffcx.ir.elementtables import UniqueTableReferenceT, piecewise_ttypes
 from ffcx.ir.integral import BlockDataT, CommonExpressionIR, TensorPart
@@ -637,6 +638,9 @@ class IntegralGenerator:
         # Element table name -> padded point count of a copy with point and
         # dof axes exchanged, read by loops that vectorise across points.
         self._transposed_tables: dict[str, int] = {}
+        # Compact table name -> name of its quadrature permutation table, for
+        # transposed copies that hold every permutation.
+        self._expanded_tables: dict[str, str] = {}
 
         # Scalar symbol name -> id of its value, equal for symbols with
         # structurally identical definitions (see _value_key). Used to prove
@@ -892,16 +896,21 @@ class IntegralGenerator:
                 parts += self.declare_table(name, tables[name])
 
         # Add leading comment if there are any tables
-        parts = L.commented_code_list(
-            parts,
-            [
-                "Precomputed reference basis values and derivatives.",
-                "Element tables, including FE_TF*: [permutation][entity][point][dof].",
-                "For bilinear forms, argument 0 is the test function "
-                "and argument 1 is the trial function.",
-            ],
+        comment = [
+            "Precomputed reference basis values and derivatives.",
+            "Element tables, including FE_TF*: [permutation][entity][point][dof].",
+        ]
+        table_types = self.ir.expression.unique_table_types[domain]
+        if "index" in table_types.values():
+            comment += [
+                "QPT*: [permutation][point], the point of permutation 0 that a table",
+                "with one permutation is read at.",
+            ]
+        comment.append(
+            "For bilinear forms, argument 0 is the test function "
+            "and argument 1 is the trial function."
         )
-        return parts
+        return L.commented_code_list(parts, comment)
 
     def _element_table_names(self, domain: basix.CellType) -> list[str]:
         """Return the names of the element tables to define."""
@@ -929,8 +938,10 @@ class IntegralGenerator:
             for (cell, _), integrand in self.ir.expression.integrand.items():
                 if cell == domain and integrand["sum_factorisation"] is not None:
                     names += list(integrand["sum_factorisation"].tables)
+        table_types = self.ir.expression.unique_table_types[domain]
         for name in names:
-            self.backend.symbols.element_tables[name] = L.Symbol(name, dtype=L.DataType.REAL)
+            dtype = table_dtype(table_types.get(name))
+            self.backend.symbols.element_tables[name] = L.Symbol(name, dtype=dtype)
 
     def _padded(self, name: str, values: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """Return table values zero-padded along the last axis as loops require."""
@@ -951,7 +962,11 @@ class IntegralGenerator:
         transposed: list[L.LNode] = []
         unique_tables = self.ir.expression.unique_tables[domain]
         for name, points in sorted(self._transposed_tables.items()):
-            values = np.swapaxes(np.asarray(unique_tables[name]), -1, -2)
+            values = np.asarray(unique_tables[name])
+            if (qpt := self._expanded_tables.get(name)) is not None:
+                # [entity][qp][point][dof] -> [qp][entity][point][dof]
+                values = np.moveaxis(values[0][:, np.asarray(unique_tables[qpt])], 1, 0)
+            values = np.swapaxes(values, -1, -2)
             pad = [(0, 0)] * (values.ndim - 1) + [(0, points - values.shape[-1])]
             symbol = L.Symbol(f"{name}_T", dtype=L.DataType.REAL)
             transposed.append(
@@ -3586,6 +3601,18 @@ class IntegralGenerator:
                 return None
             name = node.array.name
             *outer, point, dof = node.indices if len(node.indices) >= 2 else (None, None)
+            # A compact table is read at QPT[qp][iq] of its single permutation.
+            # Its transposed copy holds every permutation, read at [qp]...[iq].
+            if (
+                isinstance(point, L.ArrayAccess)
+                and point.array.name in tables
+                and len(point.indices) == 2
+                and _is_index(point.indices[1], index)
+                and not _references(point.indices[0], index)
+            ):
+                self._expanded_tables[name] = point.array.name
+                outer = [point.indices[0], *outer[1:]]
+                point = point.indices[1]
             if (
                 name in tables
                 and point is not None

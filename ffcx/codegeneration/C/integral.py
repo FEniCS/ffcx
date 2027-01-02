@@ -10,26 +10,30 @@ import logging
 import textwrap
 
 import basix
-import numpy as np
 
 from ffcx.codegeneration.backend import FFCXBackend
 from ffcx.codegeneration.C import integral_template as ufcx_integrals
 from ffcx.codegeneration.C.formatter import Formatter
 from ffcx.codegeneration.integral_generator import IntegralGenerator
-from ffcx.codegeneration.utils import dtype_to_c_type, dtype_to_scalar_dtype
 from ffcx.ir.representation import IntegralIR
 from ffcx.options import Options
 
 logger = logging.getLogger("ffcx")
 
 
-def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple[str, str]:
+def generator(
+    ir: IntegralIR,
+    domain: basix.CellType,
+    options: Options,
+    formatter: type[Formatter] = Formatter,
+) -> tuple[str, str]:
     """Generate C code for an integral.
 
     Args:
         ir: IR of the integral
         domain: basix cell type
         options: dict of kernel generation options
+        formatter: Formatter for the C dialect to generate
 
     Returns:
         Tuple of declaration (header) and implementation (source) strings.
@@ -47,13 +51,11 @@ def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple
         kernel_name = ir.kernel_name
     else:
         kernel_name = f"tabulate_tensor_{ir.kernel_name}_{domain.name}"
-    np_scalar_type = np.dtype(options["scalar_type"]).name
+    format = formatter(options["scalar_type"])
 
     # Format declaration
     kernel_declaration = (
-        f"extern ufcx_tabulate_tensor_{np_scalar_type} {kernel_name};"
-        if ir.kernel_name is not None
-        else ""
+        format.kernel_declaration(kernel_name) if ir.kernel_name is not None else ""
     )
     declaration = ufcx_integrals.declaration.format(
         factory_name=factory_name, kernel_declaration=kernel_declaration
@@ -69,70 +71,49 @@ def generator(ir: IntegralIR, domain: basix.CellType, options: Options) -> tuple
     parts = ig.generate(domain)
 
     # Format code as string
-    format = Formatter(options["scalar_type"])
     body = textwrap.indent(format(parts), "  ")
-
-    # Generate generic FFCx code snippets and add specific parts
-    code = {}
 
     if len(ir.enabled_coefficients) > 0:
         values = ", ".join("1" if i else "0" for i in ir.enabled_coefficients)
         sizes = len(ir.enabled_coefficients)
-        code["enabled_coefficients_init"] = (
-            f"bool enabled_coefficients_{ir.expression.name}_{domain.name}[{sizes}] = {{{values}}};"
-        )
-        code["enabled_coefficients"] = f"enabled_coefficients_{ir.expression.name}_{domain.name}"
+        enabled_coefficients = f"enabled_coefficients_{factory_name}"
+        enabled_coefficients_init = f"bool {enabled_coefficients}[{sizes}] = {{{values}}};"
     else:
-        code["enabled_coefficients_init"] = ""
-        code["enabled_coefficients"] = "NULL"
+        enabled_coefficients = "NULL"
+        enabled_coefficients_init = ""
 
-    code["tabulate_tensor"] = body
-
-    code["tabulate_tensor_float32"] = ".tabulate_tensor_float32 = NULL,"
-    code["tabulate_tensor_float64"] = ".tabulate_tensor_float64 = NULL,"
-    # The complex members only exist when the compiler supports C99
-    # complex numbers, so the generated code guards them the same way
-    # ufcx.h declares them. The guard is evaluated where the code is
-    # compiled, which need not be where it was generated.
-    code["tabulate_tensor_complex64"] = ".tabulate_tensor_complex64 = NULL,"
-    code["tabulate_tensor_complex128"] = ".tabulate_tensor_complex128 = NULL,"
-    code[f"tabulate_tensor_{np_scalar_type}"] = (
-        f".tabulate_tensor_{np_scalar_type} = {kernel_name},"
+    # A template cannot have the C interface of a named kernel, which calls
+    # it instead
+    definition_name, alias_name = kernel_name, hashed_kernel_name
+    if format.is_template:
+        definition_name, alias_name = alias_name, definition_name
+    kernel = ufcx_integrals.kernel.format(
+        kernel_name=definition_name,
+        scalar_type=format.scalar_name,
+        geom_type=format.real_name,
+        tabulate_tensor=body,
     )
-
-    if kernel_name == hashed_kernel_name:
+    if definition_name == alias_name:
         kernel_alias = ""
     else:
-        scalar_type = dtype_to_c_type(options["scalar_type"])
-        geom_type = dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"]))
-        kernel_alias = f"""void {hashed_kernel_name}({scalar_type}* restrict A,
-                                    const {scalar_type}* restrict w,
-                                    const {scalar_type}* restrict c,
-                                    const {geom_type}* restrict coordinate_dofs,
-                                    const int* restrict entity_local_index,
-                                    const uint8_t* restrict quadrature_permutation,
-                                    void* custom_data)
-{{
-  {kernel_name}(A, w, c, coordinate_dofs, entity_local_index,
-                quadrature_permutation, custom_data);
-}}"""
+        kernel_alias = ufcx_integrals.kernel.format(
+            kernel_name=alias_name,
+            scalar_type=format.interface_scalar_name,
+            geom_type=format.interface_real_name,
+            tabulate_tensor=f"  {definition_name}(A, w, c, coordinate_dofs, entity_local_index,\n"
+            "                quadrature_permutation, custom_data);",
+        )
 
     assert ir.expression.coordinate_element_hash is not None
     implementation = ufcx_integrals.factory.format(
         factory_name=factory_name,
-        enabled_coefficients=code["enabled_coefficients"],
-        enabled_coefficients_init=code["enabled_coefficients_init"],
-        tabulate_tensor=code["tabulate_tensor"],
+        enabled_coefficients=enabled_coefficients,
+        enabled_coefficients_init=enabled_coefficients_init,
+        kernel=format.kernel_definition(kernel),
         needs_facet_permutations="true" if ir.expression.needs_facet_permutations else "false",
-        scalar_type=dtype_to_c_type(options["scalar_type"]),
-        geom_type=dtype_to_c_type(dtype_to_scalar_dtype(options["scalar_type"])),
         coordinate_element_hash=f"UINT64_C({ir.expression.coordinate_element_hash})",
-        tabulate_tensor_float32=code["tabulate_tensor_float32"],
-        tabulate_tensor_float64=code["tabulate_tensor_float64"],
-        tabulate_tensor_complex64=code["tabulate_tensor_complex64"],
-        tabulate_tensor_complex128=code["tabulate_tensor_complex128"],
+        **format.kernel_pointers(definition_name),
         kernel_alias=kernel_alias,
-        kernel_name=kernel_name,
         domain=int(domain),
     )
 
