@@ -1193,16 +1193,21 @@ class IntegralGenerator:
         Updates of a blocked trial space interleave their components in each
         row of A, so updating A directly stores at a stride. Instead, for each
         test dof, every component block row is computed contiguously into a
-        small local array, and the rows of A are then updated through a row
-        buffer (see _row_buffer_updates). Returns ``None`` unless the blocks
-        fill whole contiguous row ranges of A, or if there are fewer than three
-        blocks, where a strided update of A is cheaper than the row buffer.
+        small local array, and the rows of A are then updated from it (see
+        _row_updates). Returns ``None`` unless the blocks fill whole contiguous
+        row ranges of A, or if there are so few blocks that a strided update of
+        A is cheaper. Adding real values to a complex A is strided in any case,
+        so the local arrays then pay off only for more blocks.
         """
-        if len(updates) < 3 or layout is None:
+        if layout is None:
+            return None
+        dtype = L.merge_dtypes([rhs.dtype for _, rhs, _ in updates])
+        min_blocks = 5 if self._is_real_in_complex_kernel(dtype) else 3
+        if len(updates) < min_blocks:
             return None
         test, trial = indices
         n0, n1 = sizes
-        local = self.new_temp_symbol("A_rows_")
+        local = self.new_temp_symbol("A_rows_", dtype=dtype)
         rows: dict[int, dict[int, L.LExpr]] = {
             row: {o: L.ArrayAccess(local, [L.LiteralInt(k), trial]) for o, k in cols.items()}
             for row, cols in layout[2].items()
@@ -1216,10 +1221,10 @@ class IntegralGenerator:
                 for k, (_, rhs, _) in enumerate(updates)
             ],
         )
-        declarations, updates_of_A = self._row_buffer_updates(indices, sizes, layout, rows)
+        declarations, updates_of_A = self._row_updates(indices, sizes, layout, rows)
         return [
-            L.Comment("Evaluate each block row contiguously for one test dof, then interleave"),
-            L.Comment("each row of A in a buffer and add it to A contiguously."),
+            L.Comment("Evaluate each block row contiguously for one test dof, then add the"),
+            L.Comment("block rows to the rows of A, which interleave them."),
             L.ArrayDecl(local, sizes=[len(updates), n1]),
             *declarations,
             L.ForRange(test, 0, n0, [compute, *updates_of_A]),
@@ -1296,7 +1301,7 @@ class IntegralGenerator:
         rhs = {pq: _map_expressions(updates[blocks[pq]][1], flatten) for pq in kept}
         if any(_references(r, test) or _references(r, trial) for r in rhs.values()):
             return None
-        locals_ = {pq: self.new_temp_symbol("A_block_") for pq in kept}
+        locals_ = {pq: self.new_temp_symbol("A_block_", rhs[pq].dtype) for pq in kept}
         compute = L.ForRange(
             entry,
             0,
@@ -1312,7 +1317,7 @@ class IntegralGenerator:
                     values[row][column] = L.ArrayAccess(locals_[p, q], [n * test + trial])
                 else:
                     values[row][column] = L.ArrayAccess(locals_[q, p], [n * trial + test])
-        declarations, update_rows = self._row_buffer_updates(indices, sizes, layout, values)
+        declarations, update_rows = self._row_updates(indices, sizes, layout, values)
         return [
             L.Comment("The tensor is symmetric: compute blocks of argument components on and"),
             L.Comment("above the diagonal, and read them transposed for blocks below it."),
@@ -1322,28 +1327,49 @@ class IntegralGenerator:
             L.ForRange(test, 0, n, update_rows),
         ]
 
-    def _row_buffer_updates(
+    def _is_real_in_complex_kernel(self, dtype: L.DataType) -> bool:
+        """Whether values of a type are real while the element tensor is complex."""
+        scalar_type = np.dtype(self.backend.access.options["scalar_type"])
+        return dtype == L.DataType.REAL and np.issubdtype(scalar_type, np.complexfloating)
+
+    def _row_updates(
         self,
         indices: list[L.Symbol],
         sizes: tuple[int, ...],
         layout: tuple[int, int, dict[int, dict[int, int]]],
         rows: dict[int, dict[int, L.LExpr]],
     ) -> tuple[list[L.LNode], list[L.LNode]]:
-        """Add blocked rows of A for one test dof through a row buffer.
+        """Add blocked rows of A for one test dof.
 
         ``rows`` maps each row offset of A, then each column offset, to the
         value for test and trial dofs ``indices``. Each row is interleaved in
         a buffer and then added to A contiguously, avoiding strided updates.
-        Returns the buffer declaration and the updates, to place inside a
-        loop over test dofs.
+        Real values are added to a complex A directly, since that only updates
+        the real parts, which are not contiguous. Returns the buffer
+        declaration, if any, and the updates, to place inside a loop over test
+        dofs.
         """
         shape = self.ir.expression.tensor_shape
+        A = self.backend.symbols.element_tensor
         bs0, bs1, _ = layout
         test, trial = indices
         n1 = sizes[1]
-        buffer = self.new_temp_symbol("A_row_")
-        column = L.Symbol(f"{trial.name}b", L.DataType.INT)
         code: list[L.LNode] = []
+        dtype = L.merge_dtypes([value.dtype for row in rows.values() for value in row.values()])
+        if self._is_real_in_complex_kernel(dtype):
+            for row in sorted(rows):
+                # Add the offset last, so that compilers share the rest of the
+                # index between the updates
+                start = L.MultiIndex([bs0 * test + row, bs1 * trial], shape).global_index
+                updates: list[L.LNode] = [
+                    L.AssignAdd(A[start + offset], value)
+                    for offset, value in sorted(rows[row].items())
+                ]
+                code.append(L.ForRange(trial, 0, n1, updates))
+            return [], code
+
+        buffer = self.new_temp_symbol("A_row_", dtype)
+        column = L.Symbol(f"{trial.name}b", L.DataType.INT)
         for row in sorted(rows):
             base = min(rows[row])
             code.append(
@@ -1358,14 +1384,7 @@ class IntegralGenerator:
                 )
             )
             target = L.MultiIndex([bs0 * test + row, column + base], shape)
-            code.append(
-                L.ForRange(
-                    column,
-                    0,
-                    bs1 * n1,
-                    [L.AssignAdd(self.backend.symbols.element_tensor[target], buffer[column])],
-                )
-            )
+            code.append(L.ForRange(column, 0, bs1 * n1, [L.AssignAdd(A[target], buffer[column])]))
         return [L.ArrayDecl(buffer, sizes=[bs1 * n1])], code
 
     def generate_quadrature_loop(
@@ -1607,13 +1626,13 @@ class IntegralGenerator:
             if len(indices) == 2 and None not in layouts:
                 layout = _blocked_rows(cast(list[tuple[int, int, int, int]], layouts))
             if layout is not None:
-                # Interleave rows of A in a buffer, then add them contiguously.
+                # Add the local blocks to A row by row
                 rows = {
                     row: {column: values[g] for column, g in columns.items()}
                     for row, columns in layout[2].items()
                 }
                 shape_ = (ranges[indices[0]], ranges[indices[1]])
-                declarations, scatter = self._row_buffer_updates(indices, shape_, layout, rows)
+                declarations, scatter = self._row_updates(indices, shape_, layout, rows)
                 prologue += declarations
                 scatter = [L.ForRange(indices[0], 0, ranges[indices[0]], scatter)]
             else:

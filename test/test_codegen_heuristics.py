@@ -283,6 +283,46 @@ def test_shared_factor_is_complex_only_when_needed(measure, dtype):
     assert re.findall(r"(double.*) fwscale0;", implementation) == [dtype]
 
 
+@pytest.mark.parametrize(
+    "cell, degree, factor, expected",
+    [
+        ("triangle", 2, "real", set()),
+        ("triangle", 2, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
+        ("tetrahedron", 2, "real", {"double A_block"}),
+        ("tetrahedron", 2, "complex", {"double _Complex A_block", "double _Complex A_row"}),
+        (
+            "tetrahedron",
+            2,
+            "mixed",
+            {"double A_block", "double _Complex A_block", "double _Complex A_row"},
+        ),
+        ("tetrahedron", 3, "real", {"double A_rows"}),
+        ("tetrahedron", 3, "complex", {"double _Complex A_rows", "double _Complex A_row"}),
+    ],
+)
+def test_blocked_tensor_arrays(cell, degree, factor, expected):
+    """Real values of a blocked complex tensor are held in real arrays, if any.
+
+    They are added to the tensor directly. A row buffer is for contiguous
+    updates, and the real parts of a complex tensor are not contiguous.
+    """
+    gdim = {"triangle": 2, "tetrahedron": 3}[cell]
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(gdim,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(gdim,)))
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    k = ufl.Constant(domain)
+    form = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    if factor == "complex":
+        form = k * form
+    elif factor == "mixed":
+        form += k * ufl.inner(u[0], v[0]) * ufl.dx
+
+    options = ffcx.options.get_options({"scalar_type": "complex128"})
+    (_, implementation), _ = compile_ufl_objects([form], options)
+    declarations = re.findall(r"(double.* A_(?:row|rows|block))_\d+\[.*\];", implementation)
+    assert set(declarations) == expected
+
+
 @pytest.mark.parametrize("scalar_type", ["float64", "complex128"])
 def test_shared_integer_factor_is_real(scalar_type):
     """An integer factor shared by all blocks is not stored as an int, which it can overflow."""

@@ -2678,6 +2678,86 @@ def test_form_rejects_ridge_geometry_outside_ridge_integral(measure):
         ffcx.codegeneration.jit.compile_forms([integrand * ufl.Measure(measure, domain=domain)])
 
 
+def _blocked_space(cell, degree):
+    """A vector Lagrange space on an affine simplex."""
+    dim = {"triangle": 2, "tetrahedron": 3}[cell]
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(dim,)))
+    return ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, degree, shape=(dim,)))
+
+
+def _add_to_tensors(forms, dtype, initial, compile_args, data=()):
+    """Add bilinear forms on one simplex to tensors filled with an initial value.
+
+    The forms are compiled together, with data as coefficients and constants.
+    """
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        forms, options={"scalar_type": dtype}, cffi_extra_compile_args=compile_args
+    )
+    space = forms[0].arguments()[0].ufl_function_space()
+    n = space.ufl_element().dim
+    coords = np.array([[0, 0, 0], [1.1, 0.03, 0], [0.1, 0.92, 0], [0.04, 0.08, 1.2]])
+    data = np.array(data, dtype=dtype)
+    ffi, c_type = module.ffi, dtype_to_c_type(dtype)
+    tensors = []
+    for form in compiled:
+        A = np.full((n, n), initial, dtype=dtype)
+        getattr(form.form_integrals[0], f"tabulate_tensor_{dtype}")(
+            ffi.cast(f"{c_type}*", A.ctypes.data),
+            ffi.cast(f"{c_type}*", data.ctypes.data),
+            ffi.cast(f"{c_type}*", data.ctypes.data),
+            ffi.cast("double*", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+        tensors.append(A)
+    return tensors
+
+
+_BLOCKED_CASES = [("triangle", 2), ("tetrahedron", 2), ("tetrahedron", 3)]
+
+
+@pytest.mark.parametrize("cell, degree", _BLOCKED_CASES)
+@pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
+def test_real_blocked_tensor_in_complex_kernel(cell, degree, compile_args):
+    """A complex kernel without complex data adds the values of the real kernel."""
+    space = _blocked_space(cell, degree)
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    symmetric = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    forms = [symmetric, symmetric + ufl.inner(u[0].dx(1), v[1].dx(0)) * ufl.dx]
+    expected = _add_to_tensors(forms, "float64", 1.0, compile_args)
+    tensors = _add_to_tensors(forms, "complex128", 1.0 + 2.0j, compile_args)
+    for A, A_real in zip(tensors, expected, strict=True):
+        np.testing.assert_allclose(A.real, A_real, atol=1e-13)
+        np.testing.assert_array_equal(A.imag, 2.0)
+
+
+@pytest.mark.parametrize("cell, degree", _BLOCKED_CASES)
+@pytest.mark.skipif(sys.platform.startswith("win32"), reason="missing _Complex")
+def test_real_and_complex_blocks(cell, degree, compile_args):
+    """A complex factor in one block of a form that is otherwise real.
+
+    The block is on or off the diagonal, and the factor is a constant or a
+    coefficient. The expected tensors are assembled from real kernels.
+    """
+    space = _blocked_space(cell, degree)
+    domain = space.ufl_domain()
+    u, v = ufl.TrialFunction(space), ufl.TestFunction(space)
+    linear = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    factors = [ufl.Constant(domain), ufl.Coefficient(linear)]
+    elasticity = ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
+    masses = [ufl.inner(u[0], v[component]) for component in range(2)]
+    forms = [elasticity + z * mass * ufl.dx for z in factors for mass in masses]
+
+    value = 0.7 - 1.9j
+    # Dofs of a uniform coefficient, or the constant
+    tensors = _add_to_tensors(forms, "complex128", 0.0, compile_args, [value] * 4)
+    real_forms = [elasticity, *(mass * ufl.dx for mass in masses)]
+    A_elasticity, *A_masses = _add_to_tensors(real_forms, "float64", 0.0, compile_args)
+    for A, A_mass in zip(tensors, A_masses * len(factors), strict=True):
+        np.testing.assert_allclose(A, A_elasticity + value * A_mass, atol=1e-13)
+
+
 @pytest.mark.parametrize("dtype", ["float64", "complex128"])
 @pytest.mark.parametrize("cell", ["triangle", "tetrahedron"])
 @pytest.mark.parametrize("symmetric", [False, True])
