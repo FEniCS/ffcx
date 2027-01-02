@@ -5,18 +5,17 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Code generation for the sub-kernels a kernel calls.
 
-A sub-kernel is generated ahead of the kernels that call it, in the same file,
-see `ffcx.analysis.analyze_ufl_objects`. Integral and expression kernels call
-their sub-kernels before anything that reads what they build:
+Each sub-element of the target of an interpolation has a sub-kernel, which
+evaluates the sub-element's components of the interpolated expression at its
+interpolation points. A kernel calls it before reading what it builds:
 
-- A proxy coefficient takes the place of an interpolation of an expression. Its
-  sub-kernel evaluates the expression at the interpolation points of the target
-  element, and the degrees of freedom are the interpolation matrix of the
-  target element applied to the values it writes.
-- An interpolation of an expression that is only linear in an argument has its
-  element table built for each cell, by contracting the values its sub-kernel
-  writes for each degree of freedom of the argument with the target element
-  table.
+- An expression without arguments becomes a proxy coefficient in the target
+  space, whose degrees of freedom are the interpolation matrix applied to the
+  values.
+- An expression with an argument has a table built at run time: the values
+  for each dof of the argument contracted with the target element table. The
+  exception is the argument itself into a matching element, whose table is
+  known at compile time, see `ffcx.analysis.RuntimeTableBlock`.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ import numpy as np
 import ufl
 
 import ffcx.codegeneration.lnodes as L
-from ffcx.analysis import ProxyCoefficient
+from ffcx.analysis import ProxyBlock, RuntimeTableBlock
 
 if typing.TYPE_CHECKING:
     from ffcx.codegeneration.backend import FFCXBackend
@@ -55,7 +54,7 @@ def generate_sub_kernels(
     proxies: list[SubKernelIR] = []
     tables: list[SubKernelIR] = []
     for kernel in sub_kernels:
-        if isinstance(kernel.target, ProxyCoefficient):
+        if isinstance(kernel.target, ProxyBlock):
             proxies.append(kernel)
         else:
             tables.append(kernel)
@@ -155,7 +154,9 @@ def _num_coordinate_dofs(kernel: SubKernelIR, backend: FFCXBackend) -> int:
     """
     element = backend.access.integration_domain_coordinate_element
     if element is None:
-        domain = ufl.domain.extract_unique_domain(kernel.target)
+        block = kernel.target
+        target = block.interpolation if isinstance(block, RuntimeTableBlock) else block.proxy
+        domain = ufl.domain.extract_unique_domain(target)
         assert isinstance(domain, ufl.Mesh)
         element = domain.ufl_coordinate_element()
     assert isinstance(element, basix.ufl._ElementBase)
@@ -179,13 +180,13 @@ def _proxy_coefficients(kernels: list[SubKernelIR], backend: FFCXBackend) -> lis
 
     parts: list[L.LNode] = [L.ArrayDecl(pw, sizes=size)]
     for i, kernel in enumerate(kernels):
-        proxy = kernel.target
-        assert isinstance(proxy, ProxyCoefficient)
+        block = kernel.target
+        assert isinstance(block, ProxyBlock)
         for side in range(sides):
             label = f"proxy{i}" if side == 0 else f"proxy{i}_{side}"
             values, declarations, statements = _call_kernel(kernel, label, backend, side)
-            offset = offsets[proxy] + side * proxy.ufl_element().dim
-            statements += _interpolate(proxy, values, pw, offset, label, declarations)
+            offset = offsets[block.proxy] + side * block.proxy.ufl_element().dim + block.dof_offset
+            statements += _interpolate(block.element, values, pw, offset, label, declarations)
             parts.append(
                 L.Section(f"Proxy coefficient {i}", statements, declarations, input=[], output=[])
             )
@@ -193,7 +194,7 @@ def _proxy_coefficients(kernels: list[SubKernelIR], backend: FFCXBackend) -> lis
 
 
 def _interpolate(
-    proxy: ProxyCoefficient,
+    element: basix.ufl._ElementBase,
     values: L.Symbol,
     dofs: L.Symbol,
     offset: int,
@@ -203,27 +204,32 @@ def _interpolate(
     """Apply the interpolation matrix of the target element.
 
     Args:
-        proxy: The proxy coefficient.
-        values: The values of the interpolated expression, ``[point][component]``.
-        dofs: The array to write the degrees of freedom of the proxy to.
-        offset: Where the degrees of freedom of the proxy start in ``dofs``.
+        element: The finite element interpolated into, which is not mixed.
+        values: The values of the interpolated expression at the interpolation
+            points, ``[point][component][block component]``.
+        dofs: The array to write the degrees of freedom to.
+        offset: Where the degrees of freedom of the element start in ``dofs``.
         label: Prefix of the names of the arrays declared.
         declarations: Declarations to add to.
     """
-    element = proxy.ufl_element()
+    j = L.Symbol("aj", dtype=L.DataType.INT)
+    # The dofs of a quadrature element are its values at its points, and so
+    # are those of a scalar element interpolating by point evaluation
+    if element.has_custom_quadrature or (
+        element.basix_element.interpolation_is_identity and element.basix_element.value_size == 1
+    ):
+        return [L.ForRange(j, 0, element.dim, [L.Assign(dofs[offset + j], values[j])])]
+
     # For a blocked element, this is the scalar sub-element that each block
     # component is interpolated with.
     basix_element = element.basix_element
     block_size = element.block_size
-    j = L.Symbol("aj", dtype=L.DataType.INT)
-    if basix_element.interpolation_is_identity:
-        return [L.ForRange(j, 0, element.dim, [L.Assign(dofs[offset + j], values[j])])]
 
     # The matrix is ordered [dof][component][point], while the values are
     # [point][component][block component].
     matrix = basix_element.interpolation_matrix
     num_dofs = matrix.shape[0]
-    value_size = int(np.prod(basix_element.value_shape, dtype=int))
+    value_size = basix_element.value_size
     matrix = matrix.reshape(num_dofs, value_size, -1).transpose(0, 2, 1).reshape(num_dofs, -1)
     M = L.Symbol(f"{label}_M", dtype=L.DataType.REAL)
     declarations.append(L.ArrayDecl(M, values=matrix, const=True))
@@ -248,15 +254,7 @@ def _interpolated_tables(
     backend: FFCXBackend,
     interpolated_tables: dict[str, InterpolatedTableT],
 ) -> list[L.LNode]:
-    """Generate the element tables that are built for each cell.
-
-    Interpolating an expression that is only linear in an argument brings
-    coefficients into the interpolation, so the argument's table depends on the
-    cell. The expression kernel evaluates the interpolated expression at the
-    target element's interpolation points for each dof of the argument, and
-    that is contracted with the target element table times the interpolation
-    matrix.
-    """
+    """Generate the element tables that are built at run time."""
     needed = {table.interpolation for table in interpolated_tables.values()}
     parts: list[L.LNode] = []
     evaluated = {}
@@ -277,7 +275,10 @@ def _interpolated_tables(
 
     for name, data in sorted(interpolated_tables.items()):
         values, (_, value_size, *dof_dims) = evaluated[data.interpolation]
-        num_quadrature_points, num_points = data.contraction.shape
+        # The contraction has a column for each component and point
+        num_quadrature_points, num_columns = data.contraction.shape
+        num_components = len(data.components)
+        num_points = num_columns // num_components
 
         table = L.Symbol(name, dtype=L.DataType.SCALAR)
         backend.symbols.element_tables[name] = table
@@ -285,11 +286,18 @@ def _interpolated_tables(
 
         aq = L.Symbol("aq", dtype=L.DataType.INT)
         ap = L.Symbol("ap", dtype=L.DataType.INT)
+        ac = L.Symbol("ac", dtype=L.DataType.INT)
+        component: L.LExpr | int
+        if num_components == 1:
+            component, column = data.components.start, ap
+        else:
+            # The contraction runs over the components, then the points
+            component, column = data.components.start + ac, ac * num_points + ap
         dof_indices = [L.Symbol(f"ad{axis}", dtype=L.DataType.INT) for axis in range(len(dof_dims))]
         table_sizes: tuple[int, ...]
         # The kernel writes the expression as [point][component][dof]... .
         block = int(np.prod(dof_dims))
-        flat_index = ap * (value_size * block) + data.flat_component * block
+        flat_index = ap * (value_size * block) + component * block
         stride = block
         for index, dim in zip(dof_indices, dof_dims):
             stride //= dim
@@ -309,12 +317,12 @@ def _interpolated_tables(
         for index in dof_indices:
             entry = entry[index]
 
-        body: list[L.LNode] = [
-            L.Assign(entry, 0.0),
-            L.ForRange(
-                ap, 0, num_points, [L.AssignAdd(entry, contraction[aq][ap] * values[flat_index])]
-            ),
-        ]
+        term: L.LNode = L.ForRange(
+            ap, 0, num_points, [L.AssignAdd(entry, contraction[aq][column] * values[flat_index])]
+        )
+        if num_components > 1:
+            term = L.ForRange(ac, 0, num_components, [term])
+        body: list[L.LNode] = [L.Assign(entry, 0.0), term]
         for index, dim in zip(reversed(dof_indices), reversed(dof_dims)):
             body = [L.ForRange(index, 0, dim, body)]
         parts.append(

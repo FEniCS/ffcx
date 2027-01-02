@@ -12,6 +12,7 @@ It is developed at https://github.com/FEniCS/ffcx.
    kernel-names
    sum-factorisation
    compiler-flags
+   cpp-kernels
 
 API reference
 =============

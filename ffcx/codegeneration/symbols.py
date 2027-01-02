@@ -62,6 +62,12 @@ def format_mt_name(basename: str, mt: ModifiedTerminal) -> str:
     return access
 
 
+def table_dtype(ttype: str | None) -> L.DataType:
+    """Get the data type of a table of type ``ttype``."""
+    # A quadrature permutation table holds point indices, not values
+    return L.DataType.INT if ttype == "index" else L.DataType.REAL
+
+
 class FFCXBackendSymbols:
     """FFCx specific symbol definitions. Provides non-ufl symbols."""
 
@@ -254,6 +260,28 @@ class FFCXBackendSymbols:
             return self.quadrature_permutation[1]
         return self.quadrature_permutation[0]
 
+    def canonical_point(
+        self, tabledata: UniqueTableReferenceT, qp: L.LExpr | int, iq: L.LExpr | int
+    ) -> tuple[L.LExpr | int, L.LExpr | int]:
+        """Get the permutation and point to read a table at.
+
+        A table with a quadrature permutation table holds only the canonical
+        points, so point ``iq`` of permutation ``qp`` is read at its canonical
+        point in permutation 0.
+
+        Args:
+            tabledata: The table to read.
+            qp: The quadrature permutation.
+            iq: The quadrature point.
+
+        Returns:
+            The permutation and point to index the values of ``tabledata`` with.
+        """
+        qpt = tabledata.quadrature_permutation_table
+        if qpt is None:
+            return qp, iq
+        return 0, self.element_tables[qpt.name][qp][iq]
+
     # TODO: Remove this, use table_access instead
     def element_table(
         self, tabledata: UniqueTableReferenceT, entity_type: entity_types, restriction: str | None
@@ -273,6 +301,8 @@ class FFCXBackendSymbols:
             qp = self.entity_permutation(restriction)
         else:
             qp = 0
+
+        qp, iq = self.canonical_point(tabledata, qp, iq)
 
         # Return direct access to element table, reusing symbol if possible
         if tabledata.name not in self.element_tables:
