@@ -39,7 +39,16 @@ class QuadratureRule:
         self.weights = weights
         self.tensor_factors = tensor_factors
         self.has_tensor_factors = tensor_factors is not None
-        self._hash: int | None = None
+
+        # Equal rules must have equal hashes, so equality and hash use the
+        # same exact data: the points and weights as float64
+        points64 = np.asarray(points, dtype=np.float64)
+        weights64 = np.asarray(weights, dtype=np.float64)
+        points_bytes, weights_bytes = points64.tobytes(), weights64.tobytes()
+        self._key = (points64.shape, points_bytes, weights64.shape, weights_bytes)
+        self.hash_obj = hashlib.sha1(points_bytes)
+        self.hash_obj.update(weights_bytes)
+        self._hash: int = int(self.hash_obj.hexdigest(), 16)
 
     @property
     def num_points(self) -> list[int]:
@@ -49,16 +58,17 @@ class QuadratureRule:
 
     def __hash__(self) -> int:
         """Hash."""
-        if self._hash is None:
-            self.hash_obj = hashlib.sha1(self.points.data)
-            self._hash = int(self.hash_obj.hexdigest(), 32)
         return self._hash
 
     def __eq__(self, other: object) -> bool:
-        """Check equality."""
+        """Check equality.
+
+        Rules are equal if their points and weights are exactly equal. Rules
+        at the same points with other weights are different rules.
+        """
         if not isinstance(other, QuadratureRule):
             return NotImplemented
-        return np.allclose(self.points, other.points) and np.allclose(self.weights, other.weights)
+        return self._key == other._key
 
     def id(self) -> str:
         """Return unique deterministic identifier.
@@ -67,7 +77,10 @@ class QuadratureRule:
             This identifier is used to provide unique names to tables and symbols
             in generated code.
         """
-        return self.hash_obj.hexdigest()[-3:]
+        # Rules with the same identifier share names in generated code: C
+        # fails to compile, and numba silently overwrites values. Eight hex
+        # digits make that unlikely.
+        return self.hash_obj.hexdigest()[-8:]
 
 
 def create_quadrature_points_and_weights(

@@ -3212,6 +3212,102 @@ def test_bessel_functions(compile_args):
     assert np.isclose(J[0], 0.5 * (b - a) * (f(a) + f(b)))
 
 
+@pytest.mark.parametrize(
+    ("cell", "measure_name", "scheme"),
+    [
+        ("triangle", "ds", "custom"),
+        ("triangle", "dP", "vertex"),
+        ("prism", "ds", "vertex"),
+        pytest.param(
+            "prism",
+            "ds",
+            "custom",
+            marks=pytest.mark.xfail(
+                raises=ValueError,
+                strict=True,
+                reason="One custom rule cannot fit both triangles and quadrilaterals",
+            ),
+        ),
+    ],
+)
+def test_rule_on_entities_of_a_cell(compile_args, cell, measure_name, scheme):
+    """Test a custom or vertex rule and a standard rule on the entities of a cell.
+
+    FFCx must give one kernel per entity type, and the kernel of the sum must
+    equal the sum of the kernels. The derivative makes UFL order the custom or
+    vertex rule first.
+    """
+    cell_type = basix.CellType[cell]
+    tdim = ufl.Cell(cell).topological_dimension
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", cell, 1, shape=(tdim,)))
+    space = ufl.FunctionSpace(domain, basix.ufl.element("Lagrange", cell, 1))
+    u, v = ufl.Coefficient(space), ufl.TestFunction(space)
+    measure = ufl.Measure(measure_name, domain=domain)
+    entity_dimension = {"ds": tdim - 1, "dP": 0}[measure_name]
+    if scheme == "custom":
+        metadata = {
+            "quadrature_rule": "custom",
+            "quadrature_points": np.array([[0.2, 0.3], [0.6, 0.1]])[:, :entity_dimension],
+            "quadrature_weights": np.array([0.4, 0.1]),
+        }
+    else:
+        metadata = {"quadrature_rule": "vertex", "quadrature_degree": 1}
+    standard = u * v * measure(degree=2)
+    with_other_rule = u.dx(0) * v * measure(metadata=metadata)
+    compiled_forms, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [standard + with_other_rule, standard, with_other_rule],
+        cffi_extra_compile_args=compile_args,
+    )
+
+    ffi = module.ffi
+    integral_type = getattr(module.lib, standard.integrals()[0].integral_type())
+    entity_types = basix.cell.subentity_types(cell_type)[entity_dimension]
+    geometry = basix.geometry(cell_type)
+    coefficients = 1.0 + geometry @ np.arange(1.0, tdim + 1.0) ** 2
+    coords = np.zeros((geometry.shape[0], 3))
+    coords[:, :tdim] = geometry
+
+    def element_vectors(form):
+        """The element vector of each kernel, on an entity of its type."""
+        offsets = form.form_integral_offsets
+        kernels = form.form_integrals[offsets[integral_type] : offsets[integral_type + 1]]
+        assert sorted(kernel.domain for kernel in kernels) == sorted(
+            {t.value for t in entity_types}
+        )
+        vectors = {}
+        for kernel in kernels:
+            entity = np.array([[t.value for t in entity_types].index(kernel.domain)], dtype=np.intc)
+            A = np.zeros(space.ufl_element().dim)
+            kernel.tabulate_tensor_float64(
+                ffi.cast("double *", A.ctypes.data),
+                ffi.cast("double *", coefficients.ctypes.data),
+                ffi.NULL,
+                ffi.cast("double *", coords.ctypes.data),
+                ffi.cast("int *", entity.ctypes.data),
+                ffi.NULL,
+                ffi.NULL,
+            )
+            vectors[kernel.domain] = A
+        return vectors
+
+    combined, *separate = (element_vectors(form) for form in compiled_forms)
+    for domain_type, vector in combined.items():
+        expected = sum(vectors[domain_type] for vectors in separate)
+        np.testing.assert_allclose(vector, expected, rtol=1e-13, atol=1e-14)
+
+
+def test_quadrature_rule_equality():
+    """Test that rules are equal, with equal hashes, only for equal points and weights."""
+    from ffcx.ir.representationutils import QuadratureRule
+
+    points, weights = basix.make_quadrature(basix.CellType.triangle, 2)
+    rule = QuadratureRule(points, weights)
+    same = QuadratureRule(points.copy(), weights.copy())
+    assert rule == same and hash(rule) == hash(same) and rule.id() == same.id()
+    assert rule != QuadratureRule(points, 2 * weights)
+    assert rule != QuadratureRule(points + 1e-12, weights)
+
+
 def test_point_facet_constant_factor(compile_args):
     """A constant factor on a point facet folds to a literal weighted factor."""
     domain = ufl.Mesh(basix.ufl.element("Lagrange", "interval", 1, shape=(1,)))
