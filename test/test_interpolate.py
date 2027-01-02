@@ -301,6 +301,41 @@ def test_interpolate_argument_bilinear(compile_args, dtype, interpolated, family
     np.testing.assert_allclose(A, M_0.T @ A_ref @ M_1, rtol=tol, atol=tol)
 
 
+@pytest.mark.parametrize("shapes", [((), (), ()), ((2,), ()), ((), (2,))])
+def test_interpolate_argument_into_own_mixed_space(compile_args, shapes):
+    """Interpolating an argument into its own mixed space gives it back.
+
+    The components are contracted together, with their offsets into the dofs of
+    the mixed element.
+    """
+    domain = ufl.Mesh(basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)))
+    element = basix.ufl.mixed_element(
+        [basix.ufl.element("Lagrange", "triangle", 1, shape=shape) for shape in shapes]
+    )
+    V = ufl.FunctionSpace(domain, element)
+    v = ufl.TestFunction(V)
+    c = ufl.as_vector((1.0, 2.0, 3.0))
+    compiled, module, _ = ffcx.codegeneration.jit.compile_forms(
+        [ufl.dot(c, w) * ufl.dx for w in (ufl.Interpolate(v, V), v)],
+        cffi_extra_compile_args=compile_args,
+    )
+    ffi = module.ffi
+    coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.1, 0.0], [0.2, 0.9, 0.0]])
+    b, b_ref = np.zeros((2, element.dim))
+    for form, tensor in zip(compiled, (b, b_ref), strict=True):
+        form.form_integrals[0].tabulate_tensor_float64(
+            ffi.cast("double *", tensor.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.cast("double *", coords.ctypes.data),
+            ffi.NULL,
+            ffi.NULL,
+            ffi.NULL,
+        )
+    assert np.abs(b_ref).min() > 1e-3
+    np.testing.assert_allclose(b, b_ref, rtol=1e-13)
+
+
 @pytest.mark.parametrize("degrees", [(2, 1), (1, 2), (3, 2)])
 @pytest.mark.parametrize("rank", [1, 2])
 def test_interpolate_argument_tensor_product(compile_args, degrees, rank):
